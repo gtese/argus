@@ -606,6 +606,7 @@ func collectUpdates(ctx context.Context, cfg Collector) (int, string) {
 		"--setopt=cachedir=/var/lib/argus-agent/dnf-cache",
 		"--setopt=logdir=/var/lib/argus-agent",
 		"--setopt=logfile=/var/lib/argus-agent/dnf.log",
+		"--setopt=persistdir=/var/lib/argus-agent/dnf-persist",
 		"--disablerepo=*",
 		"--enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local",
 		"check-update",
