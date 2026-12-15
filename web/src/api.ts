@@ -1,12 +1,17 @@
 import type {
   AlertRecord,
   AlertStatus,
+  ArchiveSegment,
+  ArchiveVerification,
   Device,
   DestinationRule,
   DestinationRuleType,
   EnrollmentToken,
   EventRecord,
+  FingerprintBundle,
+  FingerprintImport,
   OidcStatus,
+  RetentionStatus,
   SessionUser
 } from "./types";
 
@@ -58,6 +63,24 @@ async function request<T>(
   return (await response.json()) as T;
 }
 
+async function requestWithFallback<T>(
+  paths: string[],
+  init: RequestInit = {}
+): Promise<T> {
+  let lastError: unknown;
+  for (const path of paths) {
+    try {
+      return await request<T>(path, init);
+    } catch (reason) {
+      lastError = reason;
+      if (!(reason instanceof ApiError) || ![404, 405].includes(reason.status)) {
+        throw reason;
+      }
+    }
+  }
+  throw lastError;
+}
+
 export const api = {
   me: () => request<SessionUser>("/api/v1/me"),
 
@@ -74,9 +97,10 @@ export const api = {
 
   devices: () => request<Device[] | { devices?: Device[]; items?: Device[] }>("/api/v1/devices"),
 
-  events: (limit = 100, deviceId?: string) => {
+  events: (limit = 100, deviceId?: string, kind?: string) => {
     const query = new URLSearchParams({ limit: String(limit) });
     if (deviceId) query.set("device_id", deviceId);
+    if (kind) query.set("kind", kind);
     return request<EventRecord[] | { events?: EventRecord[]; items?: EventRecord[] }>(
       `/api/v1/events?${query.toString()}`
     );
@@ -152,5 +176,60 @@ export const api = {
     request<AlertRecord | void>(
       `/api/v1/alerts/${encodeURIComponent(id)}/close`,
       { method: "POST" }
-    )
+    ),
+
+  fingerprints: () =>
+    request<FingerprintBundle[] | { bundles?: FingerprintBundle[]; items?: FingerprintBundle[] }>(
+      "/api/v1/fingerprints"
+    ),
+
+  importFingerprintBundle: (input: FingerprintImport) =>
+    request<FingerprintBundle | { bundle?: FingerprintBundle }>(
+      "/api/v1/fingerprints/import",
+      {
+        method: "POST",
+        body: JSON.stringify(input)
+      }
+    ),
+
+  archiveStatus: () =>
+    request<RetentionStatus | { status?: RetentionStatus; retention?: RetentionStatus }>(
+      "/api/v1/archive/status"
+    ),
+
+  archiveSegments: () =>
+    request<{ segments?: ArchiveSegment[] }>("/api/v1/archive/segments?limit=500"),
+
+  verifyArchiveSegment: (id: string) =>
+    request<ArchiveSegment>(`/api/v1/archive/${encodeURIComponent(id)}/verify`, {
+      method: "POST"
+    }),
+
+  verifyArchive: async (): Promise<ArchiveVerification> => {
+    const payload = await api.archiveSegments();
+    const segments = Array.isArray(payload.segments) ? payload.segments : [];
+    const errors: string[] = [];
+    let checked = 0;
+    for (const segment of segments) {
+      try {
+        await api.verifyArchiveSegment(segment.id);
+        checked += 1;
+      } catch (reason) {
+        errors.push(
+          `${segment.file_name || segment.id}: ${reason instanceof Error ? reason.message : "校验失败"}`
+        );
+      }
+    }
+    const checkedAt = new Date().toISOString();
+    return {
+      verified: errors.length === 0,
+      checked,
+      failed: errors.length,
+      message: errors.length === 0
+        ? (segments.length === 0 ? "当前没有可校验的归档段" : "归档完整性校验通过")
+        : "部分归档段完整性校验失败",
+      checked_at: checkedAt,
+      errors
+    };
+  }
 };

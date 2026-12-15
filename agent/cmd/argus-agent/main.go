@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +24,7 @@ import (
 
 	"github.com/gtese/argus/agent/internal/agent"
 	"github.com/gtese/argus/agent/internal/behavior"
+	"github.com/gtese/argus/agent/internal/content"
 	"github.com/gtese/argus/agent/internal/enroll"
 	"github.com/gtese/argus/agent/internal/inventory"
 	"github.com/gtese/argus/agent/internal/state"
@@ -119,6 +125,11 @@ func runAgent(args []string) error {
 	interval := flags.Duration("interval", time.Minute, "inventory interval")
 	behaviorInterval := flags.Duration("behavior-interval", behavior.DefaultPollInterval, "session/process/network polling interval")
 	proxyIP := flags.String("proxy-ip", "172.16.10.253", "AI proxy IP used to mark via_proxy connections")
+	contentEnabled := flags.Bool("content-enabled", true, "enabled bounded plaintext DLP capture for supported tools")
+	libsslPath := flags.String("libssl-path", "", "optional path to OpenSSL libssl used by the content sensor")
+	fingerprintBundle := flags.String("fingerprint-bundle", "", "optional signed digest-only fingerprint bundle")
+	fingerprintPublicKey := flags.String("fingerprint-public-key", "", "Ed25519 public key for the fingerprint bundle")
+	fingerprintKeyFile := flags.String("fingerprint-key-file", "", "file containing the HMAC key for keyed fingerprints")
 	hostnameOverride := flags.String("hostname", "", "override hostname")
 	ipOverride := flags.String("ip", "", "override primary IP")
 	once := flags.Bool("once", false, "send one batch and exit")
@@ -166,11 +177,48 @@ func runAgent(args []string) error {
 		ProxyIP:      *proxyIP,
 		EmitInitial:  *once,
 	})
+	var contentCollector behavior.Collector
+	var contentInstance *content.Collector
+	var refreshFingerprints func(context.Context) error
+	if *contentEnabled {
+		scanner, pubKey, hmacKey, err := buildContentScanner(*fingerprintBundle, *fingerprintPublicKey, *fingerprintKeyFile)
+		if err != nil {
+			return err
+		}
+		contentInstance = content.NewCollector(scanner, content.CollectorOptions{
+			LibraryPath:  *libsslPath,
+			ProxyIP:      *proxyIP,
+			FlowResolver: behaviorCollector.RecentFlow,
+		})
+		contentCollector = contentInstance
+		if len(pubKey) == ed25519.PublicKeySize && len(hmacKey) >= 16 {
+			lastBundleKey := ""
+			refreshFingerprints = func(ctx context.Context) error {
+				bundle, found, err := fetchCurrentFingerprintBundle(ctx, httpClient, *serverURL, pubKey)
+				if err != nil || !found {
+					return err
+				}
+				bundleKey := bundle.Version + "\x00" + bundle.KeyID + "\x00" + bundle.Algorithm
+				if bundleKey == lastBundleKey {
+					return nil
+				}
+				next, err := content.NewScanner(content.ScannerOptions{HMACKey: hmacKey, Fingerprints: bundle.Fingerprints()})
+				if err != nil {
+					return err
+				}
+				contentInstance.SetScanner(next)
+				lastBundleKey = bundleKey
+				return nil
+			}
+		}
+	}
 	runner := &agent.Runner{
-		Store:     store,
-		Collector: collector,
-		Behavior:  behaviorCollector,
-		Sender:    agent.Uploader{ServerURL: *serverURL, Client: httpClient},
+		Store:               store,
+		Collector:           collector,
+		Behavior:            behaviorCollector,
+		Content:             contentCollector,
+		RefreshFingerprints: refreshFingerprints,
+		Sender:              agent.Uploader{ServerURL: *serverURL, Client: httpClient},
 		Options: agent.RunOptions{
 			DeviceID:     enrollment.DeviceID,
 			AgentVersion: Version,
@@ -186,6 +234,114 @@ func runAgent(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return runner.Run(ctx)
+}
+
+func buildContentScanner(bundlePath, publicKeyPath, keyPath string) (*content.Scanner, ed25519.PublicKey, []byte, error) {
+	key := make([]byte, 32)
+	var fingerprints []content.Fingerprint
+	var publicKey ed25519.PublicKey
+	var hmacKey []byte
+	if publicKeyPath != "" {
+		rawKey, err := os.ReadFile(publicKeyPath)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("read fingerprint public key: %w", err)
+		}
+		publicKey, err = decodeEd25519PublicKey(rawKey)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if keyPath != "" {
+		rawKey, err := readPrivateFile(keyPath, 4096)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("read fingerprint HMAC key: %w", err)
+		}
+		hmacKey, err = content.DecodeHMACKey(rawKey)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		key = append([]byte(nil), hmacKey...)
+	}
+	if bundlePath != "" {
+		if len(publicKey) != ed25519.PublicKeySize || len(hmacKey) < 16 {
+			return nil, nil, nil, errors.New("--fingerprint-bundle requires both --fingerprint-public-key and --fingerprint-key-file")
+		}
+		bundle, err := content.LoadSignedBundle(bundlePath, publicKey)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		fingerprints = bundle.Fingerprints()
+	} else if _, err := rand.Read(key); err != nil {
+		return nil, nil, nil, fmt.Errorf("generate content evidence key: %w", err)
+	}
+	scanner, err := content.NewScanner(content.ScannerOptions{HMACKey: key, Fingerprints: fingerprints})
+	return scanner, publicKey, hmacKey, err
+}
+
+func readPrivateFile(path string, max int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("file must be regular and have no group/other permissions")
+	}
+	if info.Size() <= 0 || info.Size() > max {
+		return nil, errors.New("file size is outside allowed bounds")
+	}
+	return os.ReadFile(path)
+}
+
+func decodeEd25519PublicKey(raw []byte) (ed25519.PublicKey, error) {
+	encoded := strings.TrimSpace(string(raw))
+	if decoded, err := hex.DecodeString(encoded); err == nil && len(decoded) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(decoded), nil
+	}
+	for _, decoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if decoded, err := decoding.DecodeString(encoded); err == nil && len(decoded) == ed25519.PublicKeySize {
+			return ed25519.PublicKey(decoded), nil
+		}
+	}
+	return nil, errors.New("fingerprint public key must encode exactly 32 bytes")
+}
+
+func fetchCurrentFingerprintBundle(ctx context.Context, client *http.Client, serverURL string, publicKey ed25519.PublicKey) (content.ImportedBundle, bool, error) {
+	endpoint := strings.TrimRight(serverURL, "/") + "/agent/v1/fingerprints/current"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return content.ImportedBundle{}, false, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return content.ImportedBundle{}, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return content.ImportedBundle{}, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return content.ImportedBundle{}, false, fmt.Errorf("fingerprint bundle endpoint returned HTTP %d", resp.StatusCode)
+	}
+	var wire struct {
+		Version   string    `json:"version"`
+		KeyID     string    `json:"key_id"`
+		Algorithm string    `json:"algorithm"`
+		IssuedAt  time.Time `json:"issued_at"`
+		Digests   []string  `json:"digests"`
+		Signature string    `json:"signature"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&wire); err != nil {
+		return content.ImportedBundle{}, false, fmt.Errorf("decode current fingerprint bundle: %w", err)
+	}
+	raw, err := json.Marshal(content.Bundle{
+		Version: wire.Version, KeyID: wire.KeyID, Algorithm: wire.Algorithm,
+		IssuedAt: wire.IssuedAt, Digests: wire.Digests, Signature: wire.Signature,
+	})
+	if err != nil {
+		return content.ImportedBundle{}, false, err
+	}
+	bundle, err := content.ParseSignedBundle(raw, publicKey)
+	return bundle, err == nil, err
 }
 
 func readEnrollmentToken(token, tokenFile string) (string, error) {

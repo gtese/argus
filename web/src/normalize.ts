@@ -210,6 +210,16 @@ export function eventKindLabel(kind?: string): string {
 }
 
 export function eventSummary(event: EventRecord): string {
+  if (event.kind === "content.match") {
+    const content = event.content || event.content_evidence || {};
+    const attributes = eventAttributes(event);
+    const contentType = content.content_type || content.content_class || attributes.content_type || attributes.content_class;
+    const rules = Array.isArray(content.rule_ids)
+      ? content.rule_ids.join(", ")
+      : attributes.rule_ids || attributes.rule_id;
+    const maskedHash = content.masked_hash || attributes.masked_hash;
+    return [contentType, rules, maskedHash].filter(Boolean).join(" · ") || "已匹配敏感内容规则，正文未保存";
+  }
   if (event.process?.executable) {
     return [event.process.executable, ...(event.process.args || []).slice(1, 4)].join(" ");
   }

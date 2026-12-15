@@ -8,6 +8,7 @@ import {
 import type { ReactNode } from "react";
 import { ApiError, api } from "./api";
 import { AlertsPage, WhitelistPage } from "./Operations";
+import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
 import {
   ActivityIcon,
   BellIcon,
@@ -275,13 +276,17 @@ function Console({
 }) {
   const [devices, setDevices] = useState<Device[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
+  const [contentEvents, setContentEvents] = useState<EventRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [enrollmentOpen, setEnrollmentOpen] = useState(false);
-  const [page, setPage] = useState<"overview" | "whitelist" | "alerts">("overview");
+  const [page, setPage] = useState<
+    "overview" | "content" | "whitelist" | "alerts" | "fingerprints" | "retention"
+  >("overview");
+  const [auditScope, setAuditScope] = useState<"all" | "content">("all");
 
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -324,6 +329,34 @@ function Console({
     return () => window.clearInterval(timer);
   }, [load]);
 
+  useEffect(() => {
+    if (auditScope !== "content") return;
+    let active = true;
+    void api.events(500, undefined, "content.match")
+      .then((payload) => {
+        if (!active) return;
+        setContentEvents(
+          flattenEvents(payload)
+            .filter((event) => event.kind === "content.match")
+            .sort((left, right) =>
+              Date.parse(right.collected_at || right.received_at || "") -
+              Date.parse(left.collected_at || left.received_at || "")
+            )
+        );
+      })
+      .catch((reason) => {
+        if (!active) return;
+        if (reason instanceof ApiError && reason.status === 401) {
+          onSignedOut();
+          return;
+        }
+        setError(reason instanceof Error ? reason.message : "无法加载内容审计事件");
+      });
+    return () => {
+      active = false;
+    };
+  }, [auditScope, onSignedOut]);
+
   const selectedDevice = devices.find((device) => deviceId(device) === selectedId) || null;
   const selectedInventory = selectedDevice
     ? inventoryFor(selectedDevice, events)
@@ -339,8 +372,10 @@ function Console({
   }).length;
   const visibleEvents = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return events;
-    return events.filter((event) => {
+    const source = auditScope === "content" ? contentEvents : events;
+    return source.filter((event) => {
+      if (auditScope === "content" && event.kind !== "content.match") return false;
+      if (!needle) return true;
       const haystack = [
         eventKindLabel(event.kind),
         event.hostname,
@@ -348,6 +383,10 @@ function Console({
         event.actor?.username,
         event.flow?.domain,
         event.flow?.destination_ip,
+        event.content?.content_type,
+        event.content?.content_class,
+        event.content?.rule_ids?.join(" "),
+        event.content?.masked_hash,
         eventSummary(event)
       ]
         .filter(Boolean)
@@ -355,7 +394,7 @@ function Console({
         .toLowerCase();
       return haystack.includes(needle);
     });
-  }, [events, query]);
+  }, [auditScope, contentEvents, events, query]);
 
   async function signOut() {
     try {
@@ -384,8 +423,17 @@ function Console({
           <button className={page === "whitelist" ? "active" : ""} onClick={() => setPage("whitelist")} type="button">
             外发白名单
           </button>
+          <button className={page === "content" ? "active" : ""} onClick={() => setPage("content")} type="button">
+            内容审计
+          </button>
           <button className={page === "alerts" ? "active" : ""} onClick={() => setPage("alerts")} type="button">
             告警中心
+          </button>
+          <button className={page === "fingerprints" ? "active" : ""} onClick={() => setPage("fingerprints")} type="button">
+            指纹库
+          </button>
+          <button className={page === "retention" ? "active" : ""} onClick={() => setPage("retention")} type="button">
+            归档保留
           </button>
         </nav>
         <div className="topbar-actions">
@@ -413,8 +461,14 @@ function Console({
       <main className="page">
         {page === "whitelist" ? (
           <WhitelistPage onSignedOut={onSignedOut} />
+        ) : page === "content" ? (
+          <ContentFindingsPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "alerts" ? (
           <AlertsPage devices={devices} onSignedOut={onSignedOut} />
+        ) : page === "fingerprints" ? (
+          <FingerprintsPage onSignedOut={onSignedOut} />
+        ) : page === "retention" ? (
+          <RetentionPage onSignedOut={onSignedOut} />
         ) : (
           <>
         <section className="hero-row" id="overview">
@@ -545,14 +599,32 @@ function Console({
               <span className="panel-kicker">RECENT AUDIT EVENTS</span>
               <h2>最近访问与盘点事件</h2>
             </div>
-            <label className="search-box">
-              <span className="sr-only">筛选事件</span>
-              <input
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="按服务器、账号、域名或进程筛选"
-                value={query}
-              />
-            </label>
+            <div className="audit-controls">
+              <div className="filter-tabs" aria-label="事件范围筛选">
+                <button
+                  className={`filter-tab ${auditScope === "all" ? "active" : ""}`}
+                  onClick={() => setAuditScope("all")}
+                  type="button"
+                >
+                  全部事件
+                </button>
+                <button
+                  className={`filter-tab ${auditScope === "content" ? "active" : ""}`}
+                  onClick={() => setAuditScope("content")}
+                  type="button"
+                >
+                  仅内容命中
+                </button>
+              </div>
+              <label className="search-box">
+                <span className="sr-only">筛选事件</span>
+                <input
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="按服务器、账号、域名、规则或进程筛选"
+                  value={query}
+                />
+              </label>
+            </div>
           </div>
           {loading ? (
             <LoadingRows />

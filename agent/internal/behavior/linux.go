@@ -39,6 +39,8 @@ type LinuxCollector struct {
 
 	processes       map[procKey]procInfo
 	flows           map[flowKey]flowState
+	recentFlows     map[int]recentFlow
+	recentMu        sync.Mutex
 	hints           *flowHintCache
 	ebpfCh          chan ebpfObservation
 	procInitialized bool
@@ -99,6 +101,7 @@ func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
 		coverage:    DefaultCoverage(),
 		processes:   make(map[procKey]procInfo),
 		flows:       make(map[flowKey]flowState),
+		recentFlows: make(map[int]recentFlow),
 		hints:       newFlowHintCache(DefaultMaxFlowHints, 10*time.Minute),
 		ebpfCh:      make(chan ebpfObservation, opts.MaxQueue),
 	}

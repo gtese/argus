@@ -21,13 +21,19 @@ type BatchSender interface {
 }
 
 type Runner struct {
-	Store     *state.Store
-	Collector SnapshotCollector
-	Sender    BatchSender
-	Options   RunOptions
-	Behavior  behavior.Collector
-	RetryMin  time.Duration
-	RetryMax  time.Duration
+	Store               *state.Store
+	Collector           SnapshotCollector
+	Sender              BatchSender
+	Options             RunOptions
+	Behavior            behavior.Collector
+	Content             behavior.Collector
+	RetryMin            time.Duration
+	RetryMax            time.Duration
+	RefreshFingerprints func(context.Context) error
+}
+
+type contentVisibilityProvider interface {
+	VisibilityFor(executable string) string
 }
 
 func (r *Runner) SendOnce(ctx context.Context) (v1.Batch, error) {
@@ -107,6 +113,16 @@ func (r *Runner) Run(ctx context.Context) error {
 			log.Printf("argus-agent: behavior collector start failed, continuing degraded: %v", err)
 		}
 	}
+	if r.Content != nil {
+		if err := r.Content.Start(ctx); err != nil {
+			log.Printf("argus-agent: content collector start failed, continuing degraded: %v", err)
+		}
+	}
+	if r.RefreshFingerprints != nil {
+		if err := r.RefreshFingerprints(ctx); err != nil {
+			log.Printf("argus-agent: initial fingerprint refresh failed, using existing scanner: %v", err)
+		}
+	}
 	interval := r.Options.Interval
 	if interval <= 0 {
 		interval = time.Minute
@@ -155,6 +171,11 @@ func (r *Runner) Run(ctx context.Context) error {
 		if err := r.Store.ClearPendingBatch(); err != nil {
 			return err
 		}
+		if r.RefreshFingerprints != nil {
+			if err := r.RefreshFingerprints(ctx); err != nil {
+				log.Printf("argus-agent: fingerprint refresh failed, retaining current scanner: %v", err)
+			}
+		}
 		retryDelay = retryMin
 		if !sleepContext(ctx, interval) {
 			return ctx.Err()
@@ -174,6 +195,36 @@ func (r *Runner) collectBehavior(ctx context.Context) ([]behavior.Record, behavi
 	}
 	if coverage.Mode == "" {
 		coverage.Mode = "unknown"
+	}
+	if r.Content != nil {
+		contentRecords, contentCoverage, err := r.Content.Collect(ctx)
+		if err != nil {
+			coverage.Degraded = true
+			coverage.Reasons = append(coverage.Reasons, "content_collector_error")
+		} else {
+			records = append(records, contentRecords...)
+			if contentCoverage.Mode != "" {
+				coverage.Mode += "+" + contentCoverage.Mode
+			}
+			for _, reason := range contentCoverage.Reasons {
+				coverage.Reasons = append(coverage.Reasons, "content_"+reason)
+			}
+			if contentCoverage.Degraded {
+				coverage.Degraded = true
+			}
+			coverage.Dropped += contentCoverage.Dropped
+		}
+		if provider, ok := r.Content.(contentVisibilityProvider); ok && !coverage.Degraded {
+			for i := range records {
+				if records[i].Kind != v1.EventKindNetworkConnect || records[i].Process == nil {
+					continue
+				}
+				if records[i].Attributes == nil {
+					records[i].Attributes = make(map[string]string)
+				}
+				records[i].Attributes["content_visibility"] = provider.VisibilityFor(records[i].Process.Executable)
+			}
+		}
 	}
 	return records, coverage
 }

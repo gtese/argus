@@ -28,6 +28,7 @@ type Record struct {
 	Actor      *v1.Actor
 	Process    *v1.Process
 	Flow       *v1.Flow
+	Content    *v1.ContentEvidence
 	Attributes map[string]string
 }
 

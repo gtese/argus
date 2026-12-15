@@ -118,6 +118,28 @@ func itoa16(value uint16) string {
 	return string(buf[i:])
 }
 
+type recentFlow struct {
+	flow  v1.Flow
+	at    time.Time
+	actor *v1.Actor
+	proc  *v1.Process
+}
+
+// RecentFlow returns the most recent observed network destination for a PID.
+// It lets the content sensor attach a valid destination to short-lived
+// processes whose /proc socket already disappeared by the time a perf chunk
+// is scanned.
+func (c *LinuxCollector) RecentFlow(pid int) *v1.Flow {
+	c.recentMu.Lock()
+	defer c.recentMu.Unlock()
+	item, ok := c.recentFlows[pid]
+	if !ok || c.opts.Now().UTC().Sub(item.at) > 15*time.Minute {
+		return nil
+	}
+	flow := item.flow
+	return &flow
+}
+
 func (c *LinuxCollector) networkRecord(item socketItem, now time.Time, source string) Record {
 	domain, domainSource := domainFromArgs(item.proc.process.Args, item.proc.process.Executable)
 	if hinted, ok := c.hints.lookup(item.socket, now); ok {
@@ -128,22 +150,39 @@ func (c *LinuxCollector) networkRecord(item socketItem, now time.Time, source st
 		visibility = v1.VisibilityKnown
 	}
 	viaProxy := c.opts.ProxyIP != "" && item.socket.remote.String() == c.opts.ProxyIP
+	flow := v1.Flow{
+		SourceIP:         item.socket.local.String(),
+		SourcePort:       item.socket.lport,
+		DestinationIP:    item.socket.remote.String(),
+		DestinationPort:  item.socket.rport,
+		Protocol:         item.socket.protocol,
+		Domain:           domain,
+		DomainSource:     domainSource,
+		DomainVisibility: visibility,
+		ViaProxy:         viaProxy,
+	}
+	c.recentMu.Lock()
+	c.recentFlows[item.proc.key.pid] = recentFlow{
+		flow: flow, at: now, actor: cloneActor(item.proc.actor),
+		proc: cloneProcess(item.proc.process),
+	}
+	for len(c.recentFlows) > 1024 {
+		var oldestPID int
+		var oldest time.Time
+		for pid, candidate := range c.recentFlows {
+			if oldest.IsZero() || candidate.at.Before(oldest) {
+				oldest, oldestPID = candidate.at, pid
+			}
+		}
+		delete(c.recentFlows, oldestPID)
+	}
+	c.recentMu.Unlock()
 	return Record{
 		ObservedAt: now,
 		Kind:       v1.EventKindNetworkConnect,
 		Actor:      cloneActor(item.proc.actor),
 		Process:    cloneProcess(item.proc.process),
-		Flow: &v1.Flow{
-			SourceIP:         item.socket.local.String(),
-			SourcePort:       item.socket.lport,
-			DestinationIP:    item.socket.remote.String(),
-			DestinationPort:  item.socket.rport,
-			Protocol:         item.socket.protocol,
-			Domain:           domain,
-			DomainSource:     domainSource,
-			DomainVisibility: visibility,
-			ViaProxy:         viaProxy,
-		},
+		Flow:       &flow,
 		Attributes: map[string]string{
 			"socket_state": item.socket.state,
 			"source":       source,
