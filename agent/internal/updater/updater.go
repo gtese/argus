@@ -26,6 +26,29 @@ const (
 
 type WatchdogSpawner func(context.Context, string, time.Duration) error
 
+type retryableError struct {
+	err error
+}
+
+func (e retryableError) Error() string { return e.err.Error() }
+func (e retryableError) Unwrap() error { return e.err }
+
+func retryable(err error) error {
+	if err == nil {
+		return nil
+	}
+	var existing retryableError
+	if errors.As(err, &existing) {
+		return err
+	}
+	return retryableError{err: err}
+}
+
+func isRetryable(err error) bool {
+	var target retryableError
+	return errors.As(err, &target)
+}
+
 type Config struct {
 	ServerURL        string
 	StateDir         string
@@ -137,11 +160,16 @@ func (u *Updater) reconcileStartup(state *State) error {
 			return saveState(u.cfg.StateDir, *state, now)
 		}
 		if _, err := os.Stat(filepath.Join(u.cfg.StateDir, "rollback-complete")); err == nil {
+			state.HighestPublishedAt = maxPublishedAt(state.HighestPublishedAt, state.AttemptedPublished)
+			state.HighestReleaseSeq = maxReleaseSequence(state.HighestReleaseSeq, state.AttemptedReleaseSeq)
 			state.Status = StatusRolledBack
 			state.LastError = "new version failed activation and was rolled back"
 			state.RollbackCount++
 			state.CurrentVersion = compiled
 			state.ActivationDeadline = time.Time{}
+			state.Attempts = 0
+			state.Retryable = false
+			state.NextAttemptAt = time.Time{}
 			_ = os.Remove(filepath.Join(u.cfg.StateDir, "rollback-complete"))
 			_ = os.Remove(filepath.Join(u.cfg.StateDir, "upgrade-watchdog.sh"))
 			state.BackupDirectory = ""
@@ -162,6 +190,9 @@ func (u *Updater) reconcileStartup(state *State) error {
 		removeBackupDirectory(filepath.Join(u.cfg.StateDir, "update-backup"))
 		removeStagingDirectory(filepath.Join(u.cfg.StateDir, "update-staging"))
 		_ = os.Remove(filepath.Join(u.cfg.StateDir, "upgrade-watchdog.sh"))
+	}
+	if state.Status == StatusFailed && !state.Retryable {
+		state.NextAttemptAt = time.Time{}
 	}
 	return saveState(u.cfg.StateDir, *state, now)
 }
@@ -221,36 +252,90 @@ func (u *Updater) CheckNow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case compare == 0:
+	if compare == 0 {
 		return nil
-	case compare < 0:
-		if !u.cfg.AllowRollback || release.Manifest.Version != state.PreviousVersion {
+	}
+	if release.Manifest.Version == state.AttemptedVersion && state.Status == StatusRolledBack {
+		return nil
+	}
+	if err := u.validateReleaseIntent(state, release.Manifest, compare); err != nil {
+		return err
+	}
+	if compare < 0 {
+		if !u.cfg.AllowRollback || release.Manifest.Version != state.PreviousVersion ||
+			release.Manifest.Rollback == nil ||
+			release.Manifest.Rollback.FromVersion != u.cfg.CurrentVersion ||
+			release.Manifest.Rollback.ToVersion != release.Manifest.Version {
 			return fmt.Errorf("refusing release downgrade from %s to %s", u.cfg.CurrentVersion, release.Manifest.Version)
 		}
 	}
-	if release.Manifest.Version == state.AttemptedVersion &&
-		(state.Status == StatusRolledBack || state.Status == StatusFailed) {
-		return nil
+	if release.Manifest.Rollback != nil && compare >= 0 {
+		return errors.New("rollback manifest must target a lower version")
+	}
+	if release.Manifest.Version == state.AttemptedVersion && state.Status == StatusFailed {
+		if !state.Retryable || u.cfg.Now().Before(state.NextAttemptAt) {
+			return nil
+		}
 	}
 	staging, err := u.downloadAndVerify(ctx, release.Manifest)
 	if err != nil {
-		u.recordFailure(release.Manifest.Version, err)
+		u.recordFailure(release.Manifest.Version, release.Manifest, err)
 		return err
 	}
 	if err := u.install(ctx, state, release.Manifest, staging); err != nil {
-		u.recordFailure(release.Manifest.Version, err)
+		u.recordFailure(release.Manifest.Version, release.Manifest, err)
 		return err
 	}
 	return nil
 }
 
-func (u *Updater) recordFailure(version string, cause error) {
+func (u *Updater) validateReleaseIntent(state State, manifest Manifest, compare int) error {
+	now := u.cfg.Now().UTC()
+	if !state.HighestPublishedAt.IsZero() && !manifest.PublishedAt.After(state.HighestPublishedAt) {
+		return errors.New("release manifest published_at is not newer than the last accepted release")
+	}
+	if state.HighestReleaseSeq > 0 &&
+		(manifest.ReleaseSequence == 0 || manifest.ReleaseSequence <= state.HighestReleaseSeq) {
+		return errors.New("release sequence does not advance the last accepted release")
+	}
+	if manifest.PublishedAt.After(now.Add(MaxReleaseFutureSkew)) {
+		return errors.New("release manifest is published too far in the future")
+	}
+	if compare < 0 && manifest.Rollback == nil {
+		return errors.New("downgrade requires an explicit signed rollback intent")
+	}
+	if compare > 0 && manifest.Rollback != nil {
+		return errors.New("rollback intent cannot authorize an upgrade")
+	}
+	return nil
+}
+
+func (u *Updater) recordFailure(version string, manifest Manifest, cause error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.state.Status = StatusFailed
 	u.state.AttemptedVersion = version
+	u.state.AttemptedPublished = manifest.PublishedAt
+	u.state.AttemptedReleaseSeq = manifest.ReleaseSequence
+	if u.state.PreviousVersion == "" {
+		u.state.PreviousVersion = u.state.CurrentVersion
+	}
 	u.state.LastError = cause.Error()
+	u.state.Retryable = isRetryable(cause)
+	u.state.Attempts++
+	if u.state.Retryable {
+		exponent := u.state.Attempts
+		if exponent > 7 {
+			exponent = 7
+		}
+		delay := 30 * time.Second * time.Duration(1<<(exponent-1))
+		if delay > time.Hour {
+			delay = time.Hour
+		}
+		u.state.NextAttemptAt = u.cfg.Now().Add(delay).UTC()
+	} else {
+		u.state.NextAttemptAt = time.Time{}
+	}
 	_ = saveState(u.cfg.StateDir, u.state, u.cfg.Now())
 }
 
@@ -270,10 +355,15 @@ func (u *Updater) install(ctx context.Context, state State, manifest Manifest, s
 	}
 	state.Status = StatusActivating
 	state.AttemptedVersion = manifest.Version
+	state.AttemptedPublished = manifest.PublishedAt
+	state.AttemptedReleaseSeq = manifest.ReleaseSequence
 	state.PreviousVersion = state.CurrentVersion
 	state.BackupDirectory = backupDir
 	state.LastError = ""
 	state.ActivationDeadline = u.cfg.Now().Add(u.cfg.ActivationWindow).UTC()
+	state.Attempts = 0
+	state.Retryable = false
+	state.NextAttemptAt = time.Time{}
 	if err := saveState(u.cfg.StateDir, state, u.cfg.Now()); err != nil {
 		removeStagingDirectory(staging)
 		_ = os.Remove(script)
@@ -286,6 +376,9 @@ func (u *Updater) install(ctx context.Context, state State, manifest Manifest, s
 		state.LastError = err.Error()
 		state.BackupDirectory = ""
 		state.ActivationDeadline = time.Time{}
+		state.Retryable = true
+		state.Attempts++
+		state.NextAttemptAt = u.cfg.Now().Add(30 * time.Second).UTC()
 		_ = saveState(u.cfg.StateDir, state, u.cfg.Now())
 		return err
 	}
@@ -309,6 +402,20 @@ func removeStagingDirectory(dir string) {
 	_ = os.Remove(dir)
 }
 
+func maxPublishedAt(left, right time.Time) time.Time {
+	if right.After(left) {
+		return right
+	}
+	return left
+}
+
+func maxReleaseSequence(left, right uint64) uint64 {
+	if right > left {
+		return right
+	}
+	return left
+}
+
 // ConfirmHeartbeat is called only after the server accepts a heartbeat from
 // the newly activated binary.
 func (u *Updater) ConfirmHeartbeat(version string) error {
@@ -319,13 +426,20 @@ func (u *Updater) ConfirmHeartbeat(version string) error {
 	}
 	now := u.cfg.Now()
 	if version == u.state.AttemptedVersion {
+		u.state.HighestPublishedAt = maxPublishedAt(u.state.HighestPublishedAt, u.state.AttemptedPublished)
+		u.state.HighestReleaseSeq = maxReleaseSequence(u.state.HighestReleaseSeq, u.state.AttemptedReleaseSeq)
 		u.state.PreviousVersion = u.state.CurrentVersion
 		u.state.CurrentVersion = version
 		u.state.AttemptedVersion = ""
+		u.state.AttemptedPublished = time.Time{}
+		u.state.AttemptedReleaseSeq = 0
 		u.state.Status = StatusIdle
 		u.state.LastError = ""
 		u.state.BackupDirectory = ""
 		u.state.ActivationDeadline = time.Time{}
+		u.state.Attempts = 0
+		u.state.Retryable = false
+		u.state.NextAttemptAt = time.Time{}
 		if err := saveState(u.cfg.StateDir, u.state, now); err != nil {
 			return err
 		}
@@ -337,13 +451,17 @@ func (u *Updater) ConfirmHeartbeat(version string) error {
 		return nil
 	}
 	if _, err := os.Stat(filepath.Join(u.cfg.StateDir, "rollback-complete")); err == nil {
+		u.state.HighestPublishedAt = maxPublishedAt(u.state.HighestPublishedAt, u.state.AttemptedPublished)
+		u.state.HighestReleaseSeq = maxReleaseSequence(u.state.HighestReleaseSeq, u.state.AttemptedReleaseSeq)
 		u.state.Status = StatusRolledBack
 		u.state.LastError = "new version failed activation and was rolled back"
 		u.state.RollbackCount++
 		u.state.CurrentVersion = version
-		u.state.AttemptedVersion = ""
 		u.state.BackupDirectory = ""
 		u.state.ActivationDeadline = time.Time{}
+		u.state.Attempts = 0
+		u.state.Retryable = false
+		u.state.NextAttemptAt = time.Time{}
 		_ = os.Remove(filepath.Join(u.cfg.StateDir, "rollback-complete"))
 		_ = os.Remove(filepath.Join(u.cfg.StateDir, "upgrade-watchdog.sh"))
 		return saveState(u.cfg.StateDir, u.state, now)
@@ -359,18 +477,22 @@ func (u *Updater) fetchCurrentRelease(ctx context.Context) (SignedRelease, bool,
 	}
 	resp, err := u.cfg.Client.Do(req)
 	if err != nil {
-		return SignedRelease{}, false, fmt.Errorf("check current release: %w", err)
+		return SignedRelease{}, false, retryable(fmt.Errorf("check current release: %w", err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNoContent {
 		return SignedRelease{}, false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return SignedRelease{}, false, fmt.Errorf("release endpoint returned HTTP %d", resp.StatusCode)
+		err := fmt.Errorf("release endpoint returned HTTP %d", resp.StatusCode)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return SignedRelease{}, false, retryable(err)
+		}
+		return SignedRelease{}, false, err
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*MaxManifestBytes+1))
 	if err != nil {
-		return SignedRelease{}, false, err
+		return SignedRelease{}, false, retryable(err)
 	}
 	if len(body) > 2*MaxManifestBytes {
 		return SignedRelease{}, false, errors.New("release response is too large")
@@ -471,11 +593,15 @@ func (u *Updater) downloadArtifact(ctx context.Context, version, name, digest, s
 	}
 	resp, err := u.cfg.Client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", name, err)
+		return retryable(fmt.Errorf("download %s: %w", name, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s returned HTTP %d", name, resp.StatusCode)
+		err := fmt.Errorf("download %s returned HTTP %d", name, resp.StatusCode)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return retryable(err)
+		}
+		return err
 	}
 	path := filepath.Join(staging, name)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -492,7 +618,7 @@ func (u *Updater) downloadArtifact(ctx context.Context, version, name, digest, s
 	}
 	closeErr := file.Close()
 	if copyErr != nil {
-		return fmt.Errorf("download %s: %w", name, copyErr)
+		return retryable(fmt.Errorf("download %s: %w", name, copyErr))
 	}
 	if closeErr != nil {
 		return closeErr

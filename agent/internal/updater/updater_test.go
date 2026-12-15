@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -36,6 +37,10 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T, version string, publicKey ed25519.PublicKey, privateKey ed25519.PrivateKey) fixture {
+	return newFixtureWith(t, version, publicKey, privateKey, nil)
+}
+
+func newFixtureWith(t *testing.T, version string, publicKey ed25519.PublicKey, privateKey ed25519.PrivateKey, mutate func(*Manifest)) fixture {
 	t.Helper()
 	agent := append([]byte("\x7fELF"), bytes.Repeat([]byte("A"), 128)...)
 	service := []byte("[Unit]\nDescription=Argus\n[Service]\nExecStart=/usr/local/bin/argus-agent\n")
@@ -46,8 +51,11 @@ func newFixture(t *testing.T, version string, publicKey ed25519.PublicKey, priva
 	}
 	manifest := Manifest{
 		Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH,
-		PublishedAt: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC),
+		PublishedAt: time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC),
 		AgentSHA256: digest(agent), ServiceSHA256: digest(service), CASHA256: digest(ca),
+	}
+	if mutate != nil {
+		mutate(&manifest)
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -238,12 +246,21 @@ func TestCheckNowStagesSignedReleaseAndConfirmsOnHeartbeat(t *testing.T) {
 	if state := restarted.State(); state.Status != StatusActivating || state.CurrentVersion != "1.0.0" {
 		t.Fatalf("activation state after restart = %+v", state)
 	}
+	if err := restarted.ConfirmHeartbeat("1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if state := restarted.State(); state.Status != StatusActivating {
+		t.Fatalf("old-version heartbeat confirmed activation: %+v", state)
+	}
 	if err := restarted.ConfirmHeartbeat("1.1.0"); err != nil {
 		t.Fatal(err)
 	}
 	state = restarted.State()
 	if state.Status != StatusIdle || state.CurrentVersion != "1.1.0" || state.PreviousVersion != "1.0.0" {
 		t.Fatalf("confirmed state = %+v", state)
+	}
+	if !state.HighestPublishedAt.Equal(f.release.Manifest.PublishedAt) {
+		t.Fatalf("highest published_at = %s, want %s", state.HighestPublishedAt, f.release.Manifest.PublishedAt)
 	}
 	if _, err := os.Stat(filepath.Join(env.cfg.StateDir, "activation-confirmed")); err != nil {
 		t.Fatalf("activation marker missing: %v", err)
@@ -347,6 +364,90 @@ func TestInterruptedDownloadLeavesCurrentVersion(t *testing.T) {
 	env.assertOldTargets(t)
 }
 
+func TestTransientDownloadFailureRetriesWithBackoff(t *testing.T) {
+	publicKey, privateKey, _ := ed25519.GenerateKey(rand.Reader)
+	f := newFixture(t, "1.1.0", publicKey, privateKey)
+	var attempts atomic.Int32
+	server := startReleaseServer(t, f, func(w http.ResponseWriter, r *http.Request, name string) bool {
+		if name == agentArtifact && attempts.Add(1) == 1 {
+			http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	})
+	env := newTestEnv(t, server, publicKey)
+	now := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
+	env.cfg.Now = func() time.Time { return now }
+	updater, err := New(env.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updater.CheckNow(context.Background()); err == nil {
+		t.Fatal("expected first download to fail")
+	}
+	state := updater.State()
+	if state.Status != StatusFailed || !state.Retryable || state.NextAttemptAt.IsZero() {
+		t.Fatalf("retry state = %+v", state)
+	}
+	if err := updater.CheckNow(context.Background()); err != nil {
+		t.Fatalf("backoff check returned error: %v", err)
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("retry happened before backoff: attempts=%d", attempts.Load())
+	}
+	now = state.NextAttemptAt.Add(time.Second)
+	if err := updater.CheckNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("release was not retried: attempts=%d", attempts.Load())
+	}
+	if state := updater.State(); state.Status != StatusActivating {
+		t.Fatalf("state after retry = %+v", state)
+	}
+}
+
+func TestRolledBackVersionIsNotAutomaticallyRetried(t *testing.T) {
+	publicKey, privateKey, _ := ed25519.GenerateKey(rand.Reader)
+	f := newFixture(t, "1.1.0", publicKey, privateKey)
+	var currentRequests atomic.Int32
+	server := startReleaseServer(t, f, func(w http.ResponseWriter, r *http.Request, name string) bool {
+		if r.URL.Path == "/agent/v1/releases/current" {
+			currentRequests.Add(1)
+		}
+		return false
+	})
+	env := newTestEnv(t, server, publicKey)
+	updater, err := New(env.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updater.CheckNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(env.cfg.StateDir, "rollback-complete"),
+		[]byte("rollback\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := updater.ConfirmHeartbeat("1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	state := updater.State()
+	if state.Status != StatusRolledBack || state.AttemptedVersion != "1.1.0" {
+		t.Fatalf("rollback state = %+v", state)
+	}
+	env.spawned = ""
+	if err := updater.CheckNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if env.spawned != "" || updater.State().Status != StatusRolledBack {
+		t.Fatalf("rolled back version was staged again: spawned=%q state=%+v", env.spawned, updater.State())
+	}
+}
+
 func TestDowngradeRejectedUnlessExplicitlyAllowed(t *testing.T) {
 	publicKey, privateKey, _ := ed25519.GenerateKey(rand.Reader)
 	f := newFixture(t, "1.1.0", publicKey, privateKey)
@@ -365,7 +466,10 @@ func TestDowngradeRejectedUnlessExplicitlyAllowed(t *testing.T) {
 
 func TestSignedRollbackRequiresOptInAndPreviousVersion(t *testing.T) {
 	publicKey, privateKey, _ := ed25519.GenerateKey(rand.Reader)
-	f := newFixture(t, "1.9.0", publicKey, privateKey)
+	f := newFixtureWith(t, "1.9.0", publicKey, privateKey, func(manifest *Manifest) {
+		manifest.ReleaseSequence = 7
+		manifest.Rollback = &RollbackIntent{FromVersion: "2.0.0", ToVersion: "1.9.0"}
+	})
 	server := startReleaseServer(t, f, nil)
 	env := newTestEnv(t, server, publicKey)
 	env.cfg.CurrentVersion = "2.0.0"
@@ -394,6 +498,34 @@ func TestSignedRollbackRequiresOptInAndPreviousVersion(t *testing.T) {
 	}
 }
 
+func TestRollbackManifestReplayIsRejected(t *testing.T) {
+	publicKey, privateKey, _ := ed25519.GenerateKey(rand.Reader)
+	f := newFixtureWith(t, "1.9.0", publicKey, privateKey, func(manifest *Manifest) {
+		manifest.ReleaseSequence = 9
+		manifest.Rollback = &RollbackIntent{FromVersion: "2.0.0", ToVersion: "1.9.0"}
+	})
+	server := startReleaseServer(t, f, nil)
+	env := newTestEnv(t, server, publicKey)
+	env.cfg.CurrentVersion = "2.0.0"
+	env.cfg.AllowRollback = true
+	now := env.cfg.Now()
+	if err := saveState(env.cfg.StateDir, State{
+		CurrentVersion: "2.0.0", PreviousVersion: "1.9.0", Status: StatusIdle,
+		HighestPublishedAt: f.release.Manifest.PublishedAt,
+		HighestReleaseSeq:  f.release.Manifest.ReleaseSequence,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	updater, err := New(env.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updater.CheckNow(context.Background()); err == nil || !strings.Contains(err.Error(), "not newer") {
+		t.Fatalf("replayed rollback error = %v", err)
+	}
+	env.assertOldTargets(t)
+}
+
 func TestWatchdogScriptIsValidAndReferencesBackups(t *testing.T) {
 	root := t.TempDir()
 	cfg := Config{StateDir: root, BinaryPath: "/usr/local/bin/argus-agent", UnitPath: "/etc/systemd/system/argus-agent.service", CAPath: "/etc/pki/ca-trust/source/anchors/argus-tri-ca.crt"}
@@ -412,6 +544,7 @@ func TestWatchdogScriptIsValidAndReferencesBackups(t *testing.T) {
 	for _, want := range []string{
 		"activation-confirmed", "rollback-complete", "require_staged", "sha256sum",
 		"backup_target", "install_atomic", "restore_file", "systemctl restart argus-agent.service", "agent.bak",
+		"sync",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("watchdog missing %q", want)

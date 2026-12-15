@@ -17,7 +17,7 @@ func TestParseSignedReleaseVerifiesExactBytes(t *testing.T) {
 	}
 	manifest := Manifest{
 		Version: "1.2.3", OS: runtime.GOOS, Arch: runtime.GOARCH,
-		PublishedAt:   time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC),
+		PublishedAt:   time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC),
 		AgentSHA256:   string(make([]byte, 0)) + repeatHex("a"),
 		ServiceSHA256: repeatHex("b"), CASHA256: repeatHex("c"),
 	}
@@ -48,13 +48,49 @@ func TestParseSignedReleaseRejectsUnknownFieldsAndWrongPlatform(t *testing.T) {
 	sign := func(raw []byte) []byte {
 		return []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, raw)))
 	}
-	wrongPlatform := []byte(`{"version":"1.0.0","os":"plan9","arch":"mips","published_at":"2026-12-15T12:00:00Z","agent_sha256":"` + repeatHex("a") + `","service_sha256":"` + repeatHex("b") + `","ca_sha256":"` + repeatHex("c") + `"}`)
+	wrongPlatform := []byte(`{"version":"1.0.0","os":"plan9","arch":"mips","published_at":"2026-12-15T10:00:00Z","agent_sha256":"` + repeatHex("a") + `","service_sha256":"` + repeatHex("b") + `","ca_sha256":"` + repeatHex("c") + `"}`)
 	if _, err := ParseSignedRelease(wrongPlatform, sign(wrongPlatform), publicKey); err == nil {
 		t.Fatal("wrong platform accepted")
 	}
-	unknown := []byte(`{"version":"1.0.0","os":"` + runtime.GOOS + `","arch":"` + runtime.GOARCH + `","published_at":"2026-12-15T12:00:00Z","agent_sha256":"` + repeatHex("a") + `","service_sha256":"` + repeatHex("b") + `","ca_sha256":"` + repeatHex("c") + `","extra":true}`)
+	unknown := []byte(`{"version":"1.0.0","os":"` + runtime.GOOS + `","arch":"` + runtime.GOARCH + `","published_at":"2026-12-15T10:00:00Z","agent_sha256":"` + repeatHex("a") + `","service_sha256":"` + repeatHex("b") + `","ca_sha256":"` + repeatHex("c") + `","extra":true}`)
 	if _, err := ParseSignedRelease(unknown, sign(unknown), publicKey); err == nil {
 		t.Fatal("unknown field accepted")
+	}
+}
+
+func TestParseSignedReleaseRejectsTrailingJSONAndFuturePublication(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := Manifest{
+		Version: "1.2.3", OS: runtime.GOOS, Arch: runtime.GOARCH,
+		PublishedAt: time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC),
+		AgentSHA256: repeatHex("a"), ServiceSHA256: repeatHex("b"), CASHA256: repeatHex("c"),
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailing := append(append([]byte(nil), raw...), []byte(` {"second":true}`)...)
+	if _, err := ParseSignedRelease(
+		trailing,
+		[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, trailing))),
+		publicKey,
+	); err == nil {
+		t.Fatal("trailing JSON accepted")
+	}
+	manifest.PublishedAt = time.Now().UTC().Add(2 * time.Hour)
+	future, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseSignedRelease(
+		future,
+		[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, future))),
+		publicKey,
+	); err == nil {
+		t.Fatal("future-dated release accepted")
 	}
 }
 

@@ -64,11 +64,24 @@ func (r *Runner) SendOnce(ctx context.Context) (v1.Batch, error) {
 		return v1.Batch{}, err
 	}
 	if r.OnHeartbeatSent != nil {
-		if err := r.OnHeartbeatSent(r.Options.AgentVersion); err != nil {
-			return v1.Batch{}, fmt.Errorf("confirm agent activation: %w", err)
+		if version := acceptedHeartbeatVersion(batch); version != "" {
+			if err := r.OnHeartbeatSent(version); err != nil {
+				return v1.Batch{}, fmt.Errorf("confirm agent activation: %w", err)
+			}
 		}
 	}
 	return batch, nil
+}
+
+func acceptedHeartbeatVersion(batch v1.Batch) string {
+	for _, event := range batch.Events {
+		if event.Kind == v1.EventKindClientHeartbeat && event.Attributes != nil {
+			if version := event.Attributes["agent_version"]; version != "" {
+				return version
+			}
+		}
+	}
+	return ""
 }
 
 func (r *Runner) loadOrBuildPending(ctx context.Context, cursor state.Cursor) (v1.Batch, error) {
@@ -183,8 +196,10 @@ func (r *Runner) Run(ctx context.Context) error {
 			return err
 		}
 		if r.OnHeartbeatSent != nil {
-			if err := r.OnHeartbeatSent(r.Options.AgentVersion); err != nil {
-				log.Printf("argus-agent: update activation confirmation failed: %v", err)
+			if version := acceptedHeartbeatVersion(batch); version != "" {
+				if err := r.OnHeartbeatSent(version); err != nil {
+					log.Printf("argus-agent: update activation confirmation failed: %v", err)
+				}
 			}
 		}
 		if r.RefreshFingerprints != nil {
