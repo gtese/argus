@@ -1,0 +1,14 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+bin/
+dist/
+coverage/
+*.test
+*.out
+node_modules/
+web/dist/
+*.pem
+*.key
+*.pfx
