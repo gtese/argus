@@ -25,6 +25,7 @@ type RunOptions struct {
 	Key          *ecdsa.PrivateKey
 	Now          func() time.Time
 	Update       UpdateStatus
+	Spool        SpoolStatus
 }
 
 type UpdateStatus struct {
@@ -33,6 +34,17 @@ type UpdateStatus struct {
 	TargetVersion   string
 	RollbackCount   uint64
 	Error           string
+}
+
+type SpoolStatus struct {
+	Bytes           int64
+	MaxBytes        int64
+	DroppedEvents   uint64
+	DroppedHigh     uint64
+	DroppedLow      uint64
+	CorruptEntries  uint64
+	OldestDroppedAt time.Time
+	NewestDroppedAt time.Time
 }
 
 var randomReader io.Reader = rand.Reader
@@ -61,6 +73,35 @@ func BuildBatchWithBehavior(snapshot inventory.Snapshot, records []behavior.Reco
 	if err != nil {
 		return v1.Batch{}, err
 	}
+	return BuildBatchFromEvents(events, sequence, previousHash, options)
+}
+
+// BuildBatchFromEvents assigns the current chain sequence to already-collected
+// events. Event IDs and collection timestamps remain unchanged, so a batch can
+// be rebuilt or replayed exactly after a crash.
+func BuildBatchFromEvents(events []v1.Event, sequence uint64, previousHash string, options RunOptions) (v1.Batch, error) {
+	if sequence == 0 {
+		return v1.Batch{}, errors.New("sequence must be positive")
+	}
+	if options.DeviceID == "" || options.Key == nil {
+		return v1.Batch{}, errors.New("device ID and signing key are required")
+	}
+	nowFn := options.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	ordered := make([]v1.Event, len(events))
+	for i, source := range events {
+		event := source
+		event.SchemaVersion = v1.SchemaVersion
+		event.DeviceID = options.DeviceID
+		event.Sequence = sequence + uint64(i)
+		if err := event.Validate(); err != nil {
+			return v1.Batch{}, fmt.Errorf("validate queued event: %w", err)
+		}
+		ordered[i] = event
+	}
 	batchID, err := newID(now)
 	if err != nil {
 		return v1.Batch{}, fmt.Errorf("generate batch ID: %w", err)
@@ -70,12 +111,12 @@ func BuildBatchWithBehavior(snapshot inventory.Snapshot, records []behavior.Reco
 		BatchID:       batchID,
 		DeviceID:      options.DeviceID,
 		PrevChainHash: previousHash,
-		Events:        events,
+		Events:        ordered,
 	}
 	if err := batch.Validate(); err != nil {
 		return v1.Batch{}, fmt.Errorf("validate batch: %w", err)
 	}
-	hash, err := v1.ChainHash(previousHash, events)
+	hash, err := v1.ChainHash(previousHash, ordered)
 	if err != nil {
 		return v1.Batch{}, fmt.Errorf("compute chain hash: %w", err)
 	}
@@ -147,6 +188,18 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 				message = message[:256]
 			}
 			heartbeatAttributes["update_error"] = message
+		}
+	}
+	if options.Spool.MaxBytes > 0 {
+		heartbeatAttributes["spool_bytes"] = strconv.FormatInt(options.Spool.Bytes, 10)
+		heartbeatAttributes["spool_max_bytes"] = strconv.FormatInt(options.Spool.MaxBytes, 10)
+		heartbeatAttributes["spool_dropped_events"] = strconv.FormatUint(options.Spool.DroppedEvents, 10)
+		heartbeatAttributes["spool_dropped_high"] = strconv.FormatUint(options.Spool.DroppedHigh, 10)
+		heartbeatAttributes["spool_dropped_low"] = strconv.FormatUint(options.Spool.DroppedLow, 10)
+		heartbeatAttributes["spool_corrupt_entries"] = strconv.FormatUint(options.Spool.CorruptEntries, 10)
+		if !options.Spool.OldestDroppedAt.IsZero() {
+			heartbeatAttributes["spool_oldest_dropped_at"] = options.Spool.OldestDroppedAt.UTC().Format(time.RFC3339Nano)
+			heartbeatAttributes["spool_newest_dropped_at"] = options.Spool.NewestDroppedAt.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	specs := []struct {

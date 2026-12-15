@@ -8,6 +8,7 @@ import (
 
 	"github.com/gtese/argus/agent/internal/behavior"
 	"github.com/gtese/argus/agent/internal/inventory"
+	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
@@ -32,6 +33,7 @@ type Runner struct {
 	RefreshFingerprints func(context.Context) error
 	OnHeartbeatSent     func(version string) error
 	UpdateStatus        func() UpdateStatus
+	Spool               *spool.Store
 }
 
 type contentVisibilityProvider interface {
@@ -41,6 +43,9 @@ type contentVisibilityProvider interface {
 func (r *Runner) SendOnce(ctx context.Context) (v1.Batch, error) {
 	if r.Store == nil || r.Collector == nil || r.Sender == nil {
 		return v1.Batch{}, fmt.Errorf("runner dependencies are incomplete")
+	}
+	if r.Spool != nil {
+		return r.sendSpoolOnce(ctx)
 	}
 	cursor, err := r.Store.LoadCursor()
 	if err != nil {
@@ -146,6 +151,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		if err := r.RefreshFingerprints(ctx); err != nil {
 			log.Printf("argus-agent: initial fingerprint refresh failed, using existing scanner: %v", err)
 		}
+	}
+	if r.Spool != nil {
+		return r.runSpool(ctx)
 	}
 	interval := r.Options.Interval
 	if interval <= 0 {
