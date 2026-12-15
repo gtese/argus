@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -14,12 +15,15 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	v1 "github.com/gtese/argus/contracts/v1"
 	"github.com/gtese/argus/server/internal/auth"
+	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
 	"github.com/gtese/argus/server/internal/store"
 )
@@ -32,6 +36,7 @@ type Service struct {
 	EnrollmentTTL time.Duration
 	OfflineAfter  time.Duration
 	AllowedOrigin string
+	OIDC          *argusoidc.Manager
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -46,12 +51,21 @@ func NewAdminHandler(service Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.HandleFunc("GET /api/v1/auth/oidc/status", s.oidcStatus)
+	mux.HandleFunc("GET /api/v1/auth/oidc/login", s.oidcLogin)
+	mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.oidcCallback)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/v1/me", s.requireSession(s.me))
 	mux.HandleFunc("GET /api/v1/dashboard", s.requireSession(s.dashboard))
 	mux.HandleFunc("GET /api/v1/devices", s.requireSession(s.listDevices))
 	mux.HandleFunc("GET /api/v1/events", s.requireSession(s.listEvents))
 	mux.HandleFunc("POST /api/v1/enrollment-tokens", s.requireSession(s.createEnrollmentToken))
+	mux.HandleFunc("GET /api/v1/whitelist", s.requireSession(s.listWhitelist))
+	mux.HandleFunc("POST /api/v1/whitelist", s.requireSession(s.createWhitelistRule))
+	mux.HandleFunc("DELETE /api/v1/whitelist/{id}", s.requireSession(s.deleteWhitelistRule))
+	mux.HandleFunc("GET /api/v1/alerts", s.requireSession(s.listAlerts))
+	mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.requireSession(s.acknowledgeAlert))
+	mux.HandleFunc("POST /api/v1/alerts/{id}/close", s.requireSession(s.closeAlert))
 	return securityHeaders(s.originGuard(mux))
 }
 
@@ -132,24 +146,107 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.succeed(key)
-	issued, err := s.Sessions.Issue(s.Now())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "could not create session")
+	if !s.issueSession(w, r, admin.Username, "local") {
 		return
 	}
+	s.audit(r.Context(), admin.Username, "auth.login", "", "allowed", nil)
+	writeJSON(w, http.StatusOK, map[string]any{"username": admin.Username})
+}
+
+func (s *server) issueSession(w http.ResponseWriter, r *http.Request, username, method string) bool {
+	now := s.Now()
+	issued, err := s.Sessions.Issue(now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not create session")
+		return false
+	}
 	if err := s.Store.CreateSession(r.Context(), store.Session{
-		TokenHash: issued.TokenHash, Username: admin.Username, ExpiresAt: issued.ExpiresAt,
+		TokenHash: issued.TokenHash, Username: username, AuthMethod: method, ExpiresAt: issued.ExpiresAt,
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not save session")
-		return
+		return false
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: auth.CookieName, Value: issued.CookieToken, Path: "/", HttpOnly: true,
 		Secure: true, SameSite: http.SameSiteLaxMode, Expires: issued.ExpiresAt,
-		MaxAge: int(time.Until(issued.ExpiresAt).Seconds()),
+		MaxAge: int(issued.ExpiresAt.Sub(now).Seconds()),
 	})
-	s.audit(r.Context(), admin.Username, "auth.login", "", "allowed", nil)
-	writeJSON(w, http.StatusOK, map[string]any{"username": admin.Username})
+	return true
+}
+
+const oidcStateCookie = "argus_oidc_state"
+
+func (s *server) oidcStatus(w http.ResponseWriter, _ *http.Request) {
+	enabled := s.OIDC != nil && s.OIDC.Enabled()
+	loginURL := ""
+	if enabled {
+		loginURL = s.OIDC.LoginURL()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": enabled, "login_url": loginURL})
+}
+
+func (s *server) oidcLogin(w http.ResponseWriter, r *http.Request) {
+	if s.OIDC == nil || !s.OIDC.Enabled() {
+		writeError(w, http.StatusNotFound, "oidc_disabled", "OIDC login is not enabled")
+		return
+	}
+	start, err := s.OIDC.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "oidc_unavailable", "identity provider is unavailable")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: oidcStateCookie, Value: start.State, Path: "/api/v1/auth/oidc/", HttpOnly: true,
+		Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: 600,
+	})
+	http.Redirect(w, r, start.AuthorizationURL, http.StatusFound)
+}
+
+func (s *server) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	clearStateCookie := func() {
+		http.SetCookie(w, &http.Cookie{
+			Name: oidcStateCookie, Value: "", Path: "/api/v1/auth/oidc/", HttpOnly: true,
+			Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: -1,
+		})
+	}
+	if s.OIDC == nil || !s.OIDC.Enabled() {
+		clearStateCookie()
+		writeError(w, http.StatusNotFound, "oidc_disabled", "OIDC login is not enabled")
+		return
+	}
+	state := r.URL.Query().Get("state")
+	stateCookie, err := r.Cookie(oidcStateCookie)
+	if err != nil || state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(stateCookie.Value)) != 1 {
+		clearStateCookie()
+		s.audit(r.Context(), "oidc", "auth.login", "", "denied", map[string]any{"reason": "state"})
+		writeError(w, http.StatusBadRequest, "invalid_state", "OIDC state is invalid or expired")
+		return
+	}
+	clearStateCookie()
+	if providerError := r.URL.Query().Get("error"); providerError != "" {
+		s.OIDC.Cancel(state)
+		s.audit(r.Context(), "oidc", "auth.login", "", "denied", map[string]any{"reason": "provider_error"})
+		writeError(w, http.StatusUnauthorized, "oidc_denied", "identity provider rejected login")
+		return
+	}
+	identity, err := s.OIDC.Complete(r.Context(), state, r.URL.Query().Get("code"))
+	if err != nil {
+		status, code, message := http.StatusBadGateway, "oidc_unavailable", "identity provider request failed"
+		switch {
+		case errors.Is(err, argusoidc.ErrInvalidState), errors.Is(err, argusoidc.ErrInvalidToken):
+			status, code, message = http.StatusBadRequest, "invalid_oidc_response", "OIDC response is invalid"
+		case errors.Is(err, argusoidc.ErrForbidden):
+			status, code, message = http.StatusForbidden, "forbidden", "account lacks the sec:admin role"
+		}
+		s.audit(r.Context(), "oidc", "auth.login", "", "denied", map[string]any{"reason": code})
+		writeError(w, status, code, message)
+		return
+	}
+	if !s.issueSession(w, r, identity.Username, "oidc") {
+		return
+	}
+	s.audit(r.Context(), identity.Username, "auth.login", "", "allowed", map[string]any{"method": "oidc", "subject": identity.Subject})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
@@ -225,6 +322,175 @@ func (s *server) createEnrollmentToken(w http.ResponseWriter, r *http.Request, u
 	})
 }
 
+func (s *server) listWhitelist(w http.ResponseWriter, r *http.Request, _ string) {
+	rules, err := s.Store.ListDestinationRules(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not list destination rules")
+		return
+	}
+	sort.Slice(rules, func(i, j int) bool {
+		if rules[i].CreatedAt.Equal(rules[j].CreatedAt) {
+			return rules[i].ID < rules[j].ID
+		}
+		return rules[i].CreatedAt.Before(rules[j].CreatedAt)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+}
+
+func (s *server) createWhitelistRule(w http.ResponseWriter, r *http.Request, username string) {
+	var request struct {
+		Type   string `json:"type"`
+		Value  string `json:"value"`
+		Label  string `json:"label"`
+		Reason string `json:"reason"`
+	}
+	if err := readJSON(w, r, 16<<10, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+		return
+	}
+	request.Type = strings.ToLower(strings.TrimSpace(request.Type))
+	request.Label = strings.TrimSpace(request.Label)
+	request.Reason = strings.TrimSpace(request.Reason)
+	if request.Reason == "" || len(request.Reason) > 500 || len(request.Label) > 200 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "reason is required and fields must be bounded")
+		return
+	}
+	value, err := store.NormalizeRule(request.Type, request.Value)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_rule", err.Error())
+		return
+	}
+	rule, err := s.Store.CreateDestinationRule(r.Context(), store.DestinationRule{
+		RuleType: request.Type, Value: value, Label: request.Label, Reason: request.Reason,
+		CreatedBy: username, CreatedAt: s.Now(),
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "duplicate_rule", "destination rule already exists")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not save destination rule")
+		}
+		return
+	}
+	s.audit(r.Context(), username, "whitelist.create", rule.ID, "allowed", map[string]any{
+		"type": rule.RuleType, "value": rule.Value, "reason": rule.Reason,
+	})
+	writeJSON(w, http.StatusCreated, rule)
+}
+
+func (s *server) deleteWhitelistRule(w http.ResponseWriter, r *http.Request, username string) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		writeError(w, http.StatusBadRequest, "invalid_rule_id", "rule id must be a UUID")
+		return
+	}
+	var request struct {
+		Reason string `json:"reason"`
+	}
+	if err := readJSON(w, r, 16<<10, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+		return
+	}
+	request.Reason = strings.TrimSpace(request.Reason)
+	if request.Reason == "" || len(request.Reason) > 500 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "reason is required")
+		return
+	}
+	rule, err := s.Store.DeleteDestinationRule(r.Context(), id, username, request.Reason, s.Now())
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "destination rule not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not delete destination rule")
+		}
+		return
+	}
+	s.audit(r.Context(), username, "whitelist.delete", rule.ID, "allowed", map[string]any{
+		"type": rule.RuleType, "value": rule.Value, "reason": request.Reason,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) listAlerts(w http.ResponseWriter, r *http.Request, _ string) {
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	if status == "" {
+		status = "all"
+	}
+	switch status {
+	case "all", "open", "acknowledged", "closed":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_status", "status must be all, open, acknowledged, or closed")
+		return
+	}
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 500 {
+			writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be 1-500")
+			return
+		}
+		limit = parsed
+	}
+	alerts, err := s.Store.ListAlerts(r.Context(), status, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not list alerts")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts})
+}
+
+func (s *server) acknowledgeAlert(w http.ResponseWriter, r *http.Request, username string) {
+	s.transitionAlert(w, r, username, "acknowledged")
+}
+
+func (s *server) closeAlert(w http.ResponseWriter, r *http.Request, username string) {
+	s.transitionAlert(w, r, username, "closed")
+}
+
+func (s *server) transitionAlert(w http.ResponseWriter, r *http.Request, username, target string) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		writeError(w, http.StatusBadRequest, "invalid_alert_id", "alert id must be a UUID")
+		return
+	}
+	var request struct {
+		Reason string `json:"reason"`
+	}
+	if err := readOptionalJSON(w, r, 16<<10, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+		return
+	}
+	request.Reason = strings.TrimSpace(request.Reason)
+	if len(request.Reason) > 500 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "reason is too long")
+		return
+	}
+	var alert store.Alert
+	var err error
+	if target == "acknowledged" {
+		alert, err = s.Store.AcknowledgeAlert(r.Context(), id, username, request.Reason, s.Now())
+	} else {
+		alert, err = s.Store.CloseAlert(r.Context(), id, username, request.Reason, s.Now())
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "alert not found")
+		case errors.Is(err, store.ErrInvalidTransition):
+			writeError(w, http.StatusConflict, "invalid_transition", "alert cannot transition to that state")
+		default:
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not update alert")
+		}
+		return
+	}
+	action := "alert.ack"
+	if target == "closed" {
+		action = "alert.close"
+	}
+	s.audit(r.Context(), username, action, id, "allowed", map[string]any{"reason": request.Reason})
+	writeJSON(w, http.StatusOK, alert)
+}
+
 func (s *server) listDevices(w http.ResponseWriter, r *http.Request, username string) {
 	devices, err := s.Store.ListDevices(r.Context())
 	if err != nil {
@@ -280,8 +546,8 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request, username stri
 func (s *server) listEvents(w http.ResponseWriter, r *http.Request, username string) {
 	limit := 100
 	if raw := r.URL.Query().Get("limit"); raw != "" {
-		var parsed int
-		if _, err := fmt.Sscanf(raw, "%d", &parsed); err != nil || parsed < 1 || parsed > 500 {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 500 {
 			writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be 1-500")
 			return
 		}

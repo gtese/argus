@@ -18,6 +18,7 @@ import (
 	"github.com/gtese/argus/server/internal/auth"
 	"github.com/gtese/argus/server/internal/config"
 	"github.com/gtese/argus/server/internal/httpapi"
+	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
 	"github.com/gtese/argus/server/internal/store"
 )
@@ -113,6 +114,12 @@ func runServer() error {
 	}
 	service := httpapi.Service{
 		Store: repository, Sessions: codec, Issuer: issuer, AllowedOrigin: cfg.AllowedOrigin,
+	}
+	if cfg.OIDCEnabled {
+		service.OIDC = argusoidc.NewManager(argusoidc.Config{
+			Issuer: cfg.OIDCIssuer, ClientID: cfg.OIDCClientID,
+			ClientSecret: cfg.OIDCClientSecret, RedirectURL: cfg.OIDCRedirectURL,
+		})
 	}
 	admin := &http.Server{
 		Addr: cfg.AdminAddr, Handler: httpapi.NewAdminHandler(service),

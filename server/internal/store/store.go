@@ -9,10 +9,12 @@ import (
 )
 
 var (
-	ErrNotFound         = errors.New("not found")
-	ErrTokenUnavailable = errors.New("enrollment token unavailable")
-	ErrBatchConflict    = errors.New("event batch conflict")
-	ErrChainMismatch    = errors.New("device chain mismatch")
+	ErrNotFound          = errors.New("not found")
+	ErrTokenUnavailable  = errors.New("enrollment token unavailable")
+	ErrBatchConflict     = errors.New("event batch conflict")
+	ErrChainMismatch     = errors.New("device chain mismatch")
+	ErrConflict          = errors.New("conflict")
+	ErrInvalidTransition = errors.New("invalid alert transition")
 )
 
 type LocalAdmin struct {
@@ -21,9 +23,10 @@ type LocalAdmin struct {
 }
 
 type Session struct {
-	TokenHash string
-	Username  string
-	ExpiresAt time.Time
+	TokenHash  string
+	Username   string
+	AuthMethod string
+	ExpiresAt  time.Time
 }
 
 type Device struct {
@@ -47,8 +50,9 @@ type EnrollmentToken struct {
 }
 
 type EventRecord struct {
-	Event      v1.Event  `json:"event"`
-	ReceivedAt time.Time `json:"received_at"`
+	Event          v1.Event  `json:"event"`
+	ReceivedAt     time.Time `json:"received_at"`
+	Classification string    `json:"-"`
 }
 
 type AuditRecord struct {
@@ -58,6 +62,46 @@ type AuditRecord struct {
 	Result     string
 	OccurredAt time.Time
 	Details    map[string]any
+}
+
+type DestinationRule struct {
+	ID        string    `json:"id"`
+	RuleType  string    `json:"type"`
+	Value     string    `json:"value"`
+	Label     string    `json:"label"`
+	Reason    string    `json:"reason"`
+	CreatedBy string    `json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Alert struct {
+	ID                string    `json:"id"`
+	DedupeKey         string    `json:"-"`
+	Kind              string    `json:"kind"`
+	Severity          string    `json:"severity"`
+	Status            string    `json:"status"`
+	Title             string    `json:"title"`
+	Message           string    `json:"message"`
+	DeviceID          string    `json:"device_id"`
+	Actor             string    `json:"actor"`
+	Process           string    `json:"process"`
+	DestinationIP     string    `json:"destination_ip"`
+	DestinationDomain string    `json:"destination_domain"`
+	FirstSeenAt       time.Time `json:"first_seen_at"`
+	LastSeenAt        time.Time `json:"last_seen_at"`
+	OccurrenceCount   int64     `json:"occurrence_count"`
+	LastEventID       string    `json:"last_event_id"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+type AlertTransition struct {
+	AlertID    string
+	FromStatus string
+	ToStatus   string
+	Actor      string
+	Reason     string
+	OccurredAt time.Time
 }
 
 type AcceptResult struct {
@@ -80,4 +124,10 @@ type Store interface {
 	AcceptBatch(context.Context, string, v1.Batch, time.Time) (AcceptResult, error)
 	ListEvents(context.Context, string, int) ([]EventRecord, error)
 	WriteAudit(context.Context, AuditRecord) error
+	ListDestinationRules(context.Context) ([]DestinationRule, error)
+	CreateDestinationRule(context.Context, DestinationRule) (DestinationRule, error)
+	DeleteDestinationRule(context.Context, string, string, string, time.Time) (DestinationRule, error)
+	ListAlerts(context.Context, string, int) ([]Alert, error)
+	AcknowledgeAlert(context.Context, string, string, string, time.Time) (Alert, error)
+	CloseAlert(context.Context, string, string, string, time.Time) (Alert, error)
 }

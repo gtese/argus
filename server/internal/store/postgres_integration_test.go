@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
@@ -33,6 +34,17 @@ func TestPostgresStoreIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
+	oidcSession := Session{
+		TokenHash: "oidc-session-" + suffix, Username: "oidc-admin-" + suffix,
+		AuthMethod: "oidc", ExpiresAt: now.Add(time.Hour),
+	}
+	if err := repository.CreateSession(ctx, oidcSession); err != nil {
+		t.Fatalf("create OIDC session without local admin FK: %v", err)
+	}
+	loadedSession, err := repository.GetSession(ctx, oidcSession.TokenHash)
+	if err != nil || loadedSession.AuthMethod != "oidc" || loadedSession.Username != oidcSession.Username {
+		t.Fatalf("GetSession = %#v, %v", loadedSession, err)
+	}
 	tokenHash := "token-" + suffix
 	if err := repository.CreateEnrollmentToken(ctx, EnrollmentToken{
 		TokenHash: tokenHash, Label: "integration", CreatedBy: adminName, ExpiresAt: now.Add(time.Hour),
@@ -111,5 +123,132 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	}
 	if len(events) != 2 || events[0].Event.ID != event3.ID {
 		t.Fatalf("ListEvents = %#v", events)
+	}
+
+	for _, rule := range []DestinationRule{
+		{RuleType: "cidr", Value: "172.16.0.0/16", Reason: "internal", CreatedBy: adminName, CreatedAt: now},
+		{RuleType: "domain", Value: "*.openai.com", Reason: "approved", CreatedBy: adminName, CreatedAt: now},
+	} {
+		if _, err := repository.CreateDestinationRule(ctx, rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeNetwork := func(sequence uint64, suffixID, ip, domain string, at time.Time) v1.Event {
+		return v1.Event{
+			ID: "0190f5be-6c00-7003-8000-" + suffixID, SchemaVersion: v1.SchemaVersion,
+			DeviceID: device.ID, Sequence: sequence, CollectedAt: at,
+			ClockTrust: v1.ClockTrustReliable, Kind: v1.EventKindNetworkConnect,
+			Host:    v1.Host{Hostname: device.Hostname, IP: device.IP},
+			Actor:   &v1.Actor{Username: "alice", UID: 1000, EUID: 1000},
+			Process: &v1.Process{PPID: 1, PID: 99, Executable: "/usr/bin/curl"},
+			Flow:    &v1.Flow{DestinationIP: ip, DestinationPort: 443, Protocol: "tcp", Domain: domain},
+		}
+	}
+	internalByIP := makeNetwork(3, "000000007001", "172.16.2.3", "outside.example", now.Add(3*time.Second))
+	internalByDomain := makeNetwork(4, "000000007002", "1.1.1.1", "api.openai.com", now.Add(3*time.Second))
+	external1 := makeNetwork(5, "000000007003", "8.8.8.8", "", now.Add(3*time.Second))
+	external2 := makeNetwork(6, "000000007004", "8.8.8.8", "", now.Add(3*time.Second))
+	networkHash, err := v1.ChainHash(hash3, []v1.Event{internalByIP, internalByDomain, external1, external2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	networkBatch := v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "network-" + suffix, DeviceID: device.ID,
+		PrevChainHash: hash3, BatchHash: networkHash, Signature: "test-signature",
+		Events: []v1.Event{internalByIP, internalByDomain, external1, external2},
+	}
+	result, err = repository.AcceptBatch(ctx, device.ID, networkBatch, now.Add(3*time.Second))
+	if err != nil || result.Inserted != 4 {
+		t.Fatalf("network AcceptBatch = %#v, %v", result, err)
+	}
+	rawRows, err := repository.pool.Query(ctx, `SELECT event_json FROM events WHERE batch_id=$1 ORDER BY sequence`, networkBatch.BatchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawNetworkEvents []v1.Event
+	for rawRows.Next() {
+		var raw []byte
+		if err := rawRows.Scan(&raw); err != nil {
+			rawRows.Close()
+			t.Fatal(err)
+		}
+		var event v1.Event
+		if err := json.Unmarshal(raw, &event); err != nil {
+			rawRows.Close()
+			t.Fatal(err)
+		}
+		rawNetworkEvents = append(rawNetworkEvents, event)
+	}
+	rawRows.Close()
+	recomputed, err := v1.ChainHash(hash3, rawNetworkEvents)
+	if err != nil || recomputed != networkHash {
+		t.Fatalf("stored raw events no longer match signed chain: %s != %s (%v)", recomputed, networkHash, err)
+	}
+	alerts, err := repository.ListAlerts(ctx, "open", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matching []Alert
+	for _, alert := range alerts {
+		if alert.DeviceID == device.ID {
+			matching = append(matching, alert)
+		}
+	}
+	if len(matching) != 1 || matching[0].OccurrenceCount != 2 || matching[0].DestinationIP != "8.8.8.8" {
+		t.Fatalf("external alert = %#v", matching)
+	}
+	firstAlertID := matching[0].ID
+	external3 := makeNetwork(7, "000000007005", "8.8.8.8", "", now.Add(10*time.Minute))
+	outsideHash, err := v1.ChainHash(networkHash, []v1.Event{external3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.AcceptBatch(ctx, device.ID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "outside-window-" + suffix, DeviceID: device.ID,
+		PrevChainHash: networkHash, BatchHash: outsideHash, Signature: "test-signature",
+		Events: []v1.Event{external3},
+	}, now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err = repository.ListAlerts(ctx, "open", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matching = matching[:0]
+	for _, alert := range alerts {
+		if alert.DeviceID == device.ID {
+			matching = append(matching, alert)
+		}
+	}
+	if len(matching) != 2 {
+		t.Fatalf("alerts outside five-minute window = %#v", matching)
+	}
+	acked, err := repository.AcknowledgeAlert(ctx, firstAlertID, "admin", "investigating", now.Add(11*time.Minute))
+	if err != nil || acked.Status != "acknowledged" {
+		t.Fatalf("AcknowledgeAlert = %#v, %v", acked, err)
+	}
+	closed, err := repository.CloseAlert(ctx, firstAlertID, "admin", "reviewed", now.Add(12*time.Minute))
+	if err != nil || closed.Status != "closed" {
+		t.Fatalf("CloseAlert = %#v, %v", closed, err)
+	}
+	var transitionCount int
+	if err := repository.pool.QueryRow(ctx, `SELECT count(*) FROM alert_transitions WHERE alert_id=$1::uuid`, firstAlertID).Scan(&transitionCount); err != nil {
+		t.Fatal(err)
+	}
+	if transitionCount != 2 {
+		t.Fatalf("alert transition count = %d", transitionCount)
+	}
+	allEvents, err := repository.ListEvents(ctx, device.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisions := map[string]string{}
+	for _, record := range allEvents {
+		if record.Event.Flow != nil {
+			decisions[record.Event.ID] = record.Event.Flow.WhitelistDecision
+		}
+	}
+	if decisions[internalByIP.ID] != "internal" || decisions[internalByDomain.ID] != "internal" || decisions[external1.ID] != "external" {
+		t.Fatalf("stored whitelist decisions = %#v", decisions)
 	}
 }

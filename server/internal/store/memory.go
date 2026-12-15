@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"sync"
 	"time"
 
@@ -29,6 +31,10 @@ type MemoryStore struct {
 	events      []EventRecord
 	eventIDs    map[string]struct{}
 	audits      []AuditRecord
+	rules       map[string]DestinationRule
+	alerts      map[string]Alert
+	alertOrder  []string
+	transitions []AlertTransition
 	unavailable error
 }
 
@@ -41,6 +47,8 @@ func NewMemoryStore() *MemoryStore {
 		batches:  make(map[string]memoryBatch),
 		chains:   make(map[string]memoryChain),
 		eventIDs: make(map[string]struct{}),
+		rules:    make(map[string]DestinationRule),
+		alerts:   make(map[string]Alert),
 	}
 }
 
@@ -72,6 +80,9 @@ func (m *MemoryStore) GetLocalAdmin(_ context.Context, username string) (LocalAd
 func (m *MemoryStore) CreateSession(_ context.Context, session Session) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if session.AuthMethod == "" {
+		session.AuthMethod = "local"
+	}
 	m.sessions[session.TokenHash] = session
 	return nil
 }
@@ -178,11 +189,23 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 			return AcceptResult{}, ErrBatchConflict
 		}
 	}
+	rules := make([]DestinationRule, 0, len(m.rules))
+	for _, rule := range m.rules {
+		rules = append(rules, rule)
+	}
 	m.batches[batch.BatchID] = memoryBatch{deviceID: deviceID, hash: batch.BatchHash}
 	for _, event := range batch.Events {
-		event.ReceivedAt = nil
-		m.events = append(m.events, EventRecord{Event: event, ReceivedAt: receivedAt})
+		storedEvent := event
+		storedEvent.ReceivedAt = nil
+		classification := ""
+		if storedEvent.Flow != nil {
+			classification = ClassifyDestination(storedEvent.Flow, rules)
+		}
+		m.events = append(m.events, EventRecord{Event: storedEvent, ReceivedAt: receivedAt, Classification: classification})
 		m.eventIDs[event.ID] = struct{}{}
+		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
+			m.observeExternal(storedEvent, receivedAt)
+		}
 	}
 	m.chains[deviceID] = memoryChain{lastHash: batch.BatchHash, lastSequence: last}
 	if device, ok := m.devices[deviceID]; ok {
@@ -193,13 +216,44 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 	return AcceptResult{Inserted: len(batch.Events)}, nil
 }
 
+func (m *MemoryStore) observeExternal(event v1.Event, now time.Time) {
+	actor, process := "", ""
+	if event.Actor != nil {
+		actor = event.Actor.Username
+	}
+	if event.Process != nil {
+		process = event.Process.Executable
+	}
+	key := alertDedupeKey(event.DeviceID, actor, process, event.Flow.DestinationIP, event.Flow.Domain)
+	for id, alert := range m.alerts {
+		if alert.DedupeKey == key && alert.Status != "closed" && !alert.LastSeenAt.Before(now.Add(-5*time.Minute)) {
+			alert.LastSeenAt = now
+			alert.OccurrenceCount++
+			alert.LastEventID = event.ID
+			alert.UpdatedAt = now
+			m.alerts[id] = alert
+			return
+		}
+	}
+	id := event.ID
+	alert := newExternalAlert(id, key, event, actor, process, now)
+	m.alerts[id] = alert
+	m.alertOrder = append(m.alertOrder, id)
+}
+
 func (m *MemoryStore) ListEvents(_ context.Context, deviceID string, limit int) ([]EventRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]EventRecord, 0, limit)
 	for i := len(m.events) - 1; i >= 0 && len(out) < limit; i-- {
 		if deviceID == "" || m.events[i].Event.DeviceID == deviceID {
-			out = append(out, m.events[i])
+			record := m.events[i]
+			if record.Event.Flow != nil && record.Classification != "" {
+				flow := *record.Event.Flow
+				flow.WhitelistDecision = record.Classification
+				record.Event.Flow = &flow
+			}
+			out = append(out, record)
 		}
 	}
 	return out, nil
@@ -210,4 +264,120 @@ func (m *MemoryStore) WriteAudit(_ context.Context, audit AuditRecord) error {
 	defer m.mu.Unlock()
 	m.audits = append(m.audits, audit)
 	return nil
+}
+
+func (m *MemoryStore) ListDestinationRules(context.Context) ([]DestinationRule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]DestinationRule, 0, len(m.rules))
+	for _, rule := range m.rules {
+		out = append(out, rule)
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) CreateDestinationRule(_ context.Context, rule DestinationRule) (DestinationRule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, existing := range m.rules {
+		if existing.RuleType == rule.RuleType && existing.Value == rule.Value {
+			return DestinationRule{}, ErrConflict
+		}
+	}
+	if rule.ID == "" {
+		id, err := newUUID()
+		if err != nil {
+			return DestinationRule{}, err
+		}
+		rule.ID = id
+	}
+	m.rules[rule.ID] = rule
+	return rule, nil
+}
+
+func (m *MemoryStore) DeleteDestinationRule(_ context.Context, id, actor, reason string, now time.Time) (DestinationRule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rule, ok := m.rules[id]
+	if !ok {
+		return DestinationRule{}, ErrNotFound
+	}
+	delete(m.rules, id)
+	return rule, nil
+}
+
+func (m *MemoryStore) ListAlerts(_ context.Context, status string, limit int) ([]Alert, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Alert, 0, limit)
+	for i := len(m.alertOrder) - 1; i >= 0 && len(out) < limit; i-- {
+		alert := m.alerts[m.alertOrder[i]]
+		if status == "" || status == "all" || alert.Status == status {
+			out = append(out, alert)
+		}
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) AcknowledgeAlert(_ context.Context, id, actor, reason string, now time.Time) (Alert, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	alert, ok := m.alerts[id]
+	if !ok {
+		return Alert{}, ErrNotFound
+	}
+	if alert.Status == "acknowledged" {
+		return alert, nil
+	}
+	if alert.Status != "open" {
+		return Alert{}, ErrInvalidTransition
+	}
+	alert.Status = "acknowledged"
+	alert.UpdatedAt = now
+	m.alerts[id] = alert
+	m.transitions = append(m.transitions, AlertTransition{AlertID: id, FromStatus: "open", ToStatus: "acknowledged", Actor: actor, Reason: reason, OccurredAt: now})
+	return alert, nil
+}
+
+func (m *MemoryStore) CloseAlert(_ context.Context, id, actor, reason string, now time.Time) (Alert, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	alert, ok := m.alerts[id]
+	if !ok {
+		return Alert{}, ErrNotFound
+	}
+	if alert.Status == "closed" {
+		return alert, nil
+	}
+	from := alert.Status
+	alert.Status = "closed"
+	alert.UpdatedAt = now
+	m.alerts[id] = alert
+	m.transitions = append(m.transitions, AlertTransition{AlertID: id, FromStatus: from, ToStatus: "closed", Actor: actor, Reason: reason, OccurredAt: now})
+	return alert, nil
+}
+
+func alertDedupeKey(deviceID, actor, process, destinationIP, domain string) string {
+	parts := []string{deviceID, actor, process, destinationIP, domain}
+	h := sha256.New()
+	for _, part := range parts {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func newExternalAlert(id, key string, event v1.Event, actor, process string, now time.Time) Alert {
+	destination := event.Flow.DestinationIP
+	if event.Flow.Domain != "" {
+		destination = event.Flow.Domain + " (" + destination + ")"
+	}
+	return Alert{
+		ID: id, DedupeKey: key, Kind: "external_destination", Severity: "high", Status: "open",
+		Title: "External destination observed", Message: destination,
+		DeviceID: event.DeviceID, Actor: actor, Process: process,
+		DestinationIP: event.Flow.DestinationIP, DestinationDomain: event.Flow.Domain,
+		FirstSeenAt: now, LastSeenAt: now, OccurrenceCount: 1,
+		LastEventID: event.ID, CreatedAt: now, UpdatedAt: now,
+	}
 }

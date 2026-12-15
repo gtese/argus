@@ -28,6 +28,7 @@ type testEnv struct {
 	store     *store.MemoryStore
 	now       time.Time
 	clientKey *ecdsa.PrivateKey
+	service   Service
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -63,7 +64,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	return &testEnv{
 		admin: NewAdminHandler(service), agent: NewAgentHandler(service),
-		store: repository, now: now,
+		store: repository, now: now, service: service,
 	}
 }
 

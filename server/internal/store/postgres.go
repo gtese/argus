@@ -42,22 +42,48 @@ func OpenPostgres(ctx context.Context, databaseURL string) (*Postgres, error) {
 func (s *Postgres) Close() { s.pool.Close() }
 
 func (s *Postgres) Migrate(ctx context.Context) error {
-	sql, err := migrations.ReadFile("migrations/0001_init.sql")
-	if err != nil {
-		return fmt.Errorf("read migration: %w", err)
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
+	if _, err := s.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version integer PRIMARY KEY,
+		applied_at timestamptz NOT NULL DEFAULT now()
+	)`); err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, string(sql)); err != nil {
-		return fmt.Errorf("apply migration: %w", err)
+	versions := []struct {
+		version int
+		file    string
+	}{
+		{1, "migrations/0001_init.sql"},
+		{2, "migrations/0002_destination_rules_alerts_oidc.sql"},
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES (1) ON CONFLICT DO NOTHING`); err != nil {
-		return err
+	for _, migration := range versions {
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)`, migration.version).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		sql, err := migrations.ReadFile(migration.file)
+		if err != nil {
+			return fmt.Errorf("read migration: %w", err)
+		}
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("apply migration %d: %w", migration.version, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, migration.version); err != nil {
+			_ = tx.Rollback(ctx)
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (s *Postgres) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
@@ -90,18 +116,21 @@ func (s *Postgres) GetLocalAdmin(ctx context.Context, username string) (LocalAdm
 }
 
 func (s *Postgres) CreateSession(ctx context.Context, session Session) error {
+	if session.AuthMethod == "" {
+		session.AuthMethod = "local"
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO sessions(token_hash, username, expires_at) VALUES ($1, $2, $3)`,
-		session.TokenHash, session.Username, session.ExpiresAt)
+		INSERT INTO sessions(token_hash, username, auth_method, expires_at) VALUES ($1, $2, $3, $4)`,
+		session.TokenHash, session.Username, session.AuthMethod, session.ExpiresAt)
 	return err
 }
 
 func (s *Postgres) GetSession(ctx context.Context, tokenHash string) (Session, error) {
 	var session Session
 	err := s.pool.QueryRow(ctx, `
-		SELECT token_hash, username, expires_at FROM sessions
+		SELECT token_hash, username, auth_method, expires_at FROM sessions
 		WHERE token_hash=$1 AND expires_at > now()`, tokenHash).
-		Scan(&session.TokenHash, &session.Username, &session.ExpiresAt)
+		Scan(&session.TokenHash, &session.Username, &session.AuthMethod, &session.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
@@ -228,6 +257,26 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 	if batch.PrevChainHash != lastHash {
 		return AcceptResult{}, ErrChainMismatch
 	}
+	ruleRows, err := tx.Query(ctx, `
+		SELECT id::text, rule_type, value, label, reason, created_by, created_at
+		FROM destination_rules ORDER BY created_at`)
+	if err != nil {
+		return AcceptResult{}, err
+	}
+	var rules []DestinationRule
+	for ruleRows.Next() {
+		var rule DestinationRule
+		if err := ruleRows.Scan(&rule.ID, &rule.RuleType, &rule.Value, &rule.Label, &rule.Reason, &rule.CreatedBy, &rule.CreatedAt); err != nil {
+			ruleRows.Close()
+			return AcceptResult{}, err
+		}
+		rules = append(rules, rule)
+	}
+	if err := ruleRows.Err(); err != nil {
+		ruleRows.Close()
+		return AcceptResult{}, err
+	}
+	ruleRows.Close()
 	last := lastSequence
 	for _, event := range batch.Events {
 		if event.DeviceID != deviceID || event.Sequence <= last {
@@ -250,18 +299,22 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 	for _, event := range batch.Events {
 		storedEvent := event
 		storedEvent.ReceivedAt = nil
+		classification := ""
+		if storedEvent.Flow != nil {
+			classification = ClassifyDestination(storedEvent.Flow, rules)
+		}
 		encoded, err := json.Marshal(storedEvent)
 		if err != nil {
 			return AcceptResult{}, err
 		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO events(event_id, device_id, batch_id, sequence, kind, collected_at,
-			                   received_at, hostname, host_ip, clock_trust, event_json)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb)
+			                   received_at, hostname, host_ip, clock_trust, event_json, classification)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb, $12)
 			`,
 			event.ID, deviceID, batch.BatchID, event.Sequence, string(event.Kind),
 			event.CollectedAt, receivedAt, event.Host.Hostname, event.Host.IP,
-			string(event.ClockTrust), encoded)
+			string(event.ClockTrust), encoded, classification)
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "events_pkey" {
@@ -270,6 +323,11 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 			return AcceptResult{}, err
 		}
 		inserted += int(tag.RowsAffected())
+		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
+			if err := upsertExternalAlertTx(ctx, tx, storedEvent, receivedAt); err != nil {
+				return AcceptResult{}, err
+			}
+		}
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE device_chain_state SET last_hash=$2, last_sequence=$3 WHERE device_id=$1::uuid`,
@@ -285,8 +343,59 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 	return AcceptResult{Inserted: inserted}, nil
 }
 
+func upsertExternalAlertTx(ctx context.Context, tx pgx.Tx, event v1.Event, now time.Time) error {
+	actor, process := "", ""
+	if event.Actor != nil {
+		actor = event.Actor.Username
+	}
+	if event.Process != nil {
+		process = event.Process.Executable
+	}
+	key := alertDedupeKey(event.DeviceID, actor, process, event.Flow.DestinationIP, event.Flow.Domain)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, key); err != nil {
+		return err
+	}
+	var existingID string
+	err := tx.QueryRow(ctx, `
+		SELECT id::text FROM alerts
+		WHERE dedupe_key=$1 AND status <> 'closed' AND last_seen_at >= $2
+		ORDER BY last_seen_at DESC LIMIT 1 FOR UPDATE`,
+		key, now.Add(-5*time.Minute)).Scan(&existingID)
+	if err == nil {
+		_, err = tx.Exec(ctx, `
+			UPDATE alerts
+			SET last_seen_at=$2, occurrence_count=occurrence_count+1,
+			    last_event_id=$3::uuid, updated_at=$2
+			WHERE id=$1::uuid`, existingID, now, event.ID)
+		return err
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	id, err := newUUID()
+	if err != nil {
+		return err
+	}
+	alert := newExternalAlert(id, key, event, actor, process, now)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO alerts(
+			id, dedupe_key, kind, severity, status, title, message, device_id,
+			actor, process, destination_ip, destination_domain, first_seen_at,
+			last_seen_at, occurrence_count, last_event_id, created_at, updated_at
+		) VALUES (
+			$1::uuid, $2, $3, $4, $5, $6, $7, $8::uuid,
+			$9, $10, $11::inet, $12, $13, $14, $15, $16::uuid, $17, $18
+		)`,
+		alert.ID, alert.DedupeKey, alert.Kind, alert.Severity, alert.Status,
+		alert.Title, alert.Message, alert.DeviceID, alert.Actor, alert.Process,
+		alert.DestinationIP, alert.DestinationDomain, alert.FirstSeenAt,
+		alert.LastSeenAt, alert.OccurrenceCount, alert.LastEventID,
+		alert.CreatedAt, alert.UpdatedAt)
+	return err
+}
+
 func (s *Postgres) ListEvents(ctx context.Context, deviceID string, limit int) ([]EventRecord, error) {
-	query := `SELECT event_json, received_at FROM events`
+	query := `SELECT event_json, received_at, classification FROM events`
 	args := []any{}
 	if deviceID != "" {
 		query += ` WHERE device_id=$1::uuid`
@@ -302,11 +411,16 @@ func (s *Postgres) ListEvents(ctx context.Context, deviceID string, limit int) (
 	for rows.Next() {
 		var raw []byte
 		var record EventRecord
-		if err := rows.Scan(&raw, &record.ReceivedAt); err != nil {
+		if err := rows.Scan(&raw, &record.ReceivedAt, &record.Classification); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(raw, &record.Event); err != nil {
 			return nil, err
+		}
+		if record.Event.Flow != nil && record.Classification != "" {
+			flow := *record.Event.Flow
+			flow.WhitelistDecision = record.Classification
+			record.Event.Flow = &flow
 		}
 		out = append(out, record)
 	}
@@ -320,4 +434,154 @@ func (s *Postgres) WriteAudit(ctx context.Context, audit AuditRecord) error {
 		VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
 		audit.Actor, audit.Action, audit.Target, audit.Result, audit.OccurredAt, details)
 	return err
+}
+
+func (s *Postgres) ListDestinationRules(ctx context.Context) ([]DestinationRule, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, rule_type, value, label, reason, created_by, created_at
+		FROM destination_rules ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]DestinationRule, 0)
+	for rows.Next() {
+		var rule DestinationRule
+		if err := rows.Scan(&rule.ID, &rule.RuleType, &rule.Value, &rule.Label, &rule.Reason, &rule.CreatedBy, &rule.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rule)
+	}
+	return out, rows.Err()
+}
+
+func (s *Postgres) CreateDestinationRule(ctx context.Context, rule DestinationRule) (DestinationRule, error) {
+	if rule.ID == "" {
+		id, err := newUUID()
+		if err != nil {
+			return DestinationRule{}, err
+		}
+		rule.ID = id
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO destination_rules(id, rule_type, value, label, reason, created_by, created_at)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7)`,
+		rule.ID, rule.RuleType, rule.Value, rule.Label, rule.Reason, rule.CreatedBy, rule.CreatedAt)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return DestinationRule{}, ErrConflict
+		}
+		return DestinationRule{}, err
+	}
+	return rule, nil
+}
+
+func (s *Postgres) DeleteDestinationRule(ctx context.Context, id, actor, reason string, now time.Time) (DestinationRule, error) {
+	var rule DestinationRule
+	err := s.pool.QueryRow(ctx, `
+		DELETE FROM destination_rules WHERE id=$1::uuid
+		RETURNING id::text, rule_type, value, label, reason, created_by, created_at`, id).
+		Scan(&rule.ID, &rule.RuleType, &rule.Value, &rule.Label, &rule.Reason, &rule.CreatedBy, &rule.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DestinationRule{}, ErrNotFound
+	}
+	return rule, err
+}
+
+func (s *Postgres) ListAlerts(ctx context.Context, status string, limit int) ([]Alert, error) {
+	query := `
+		SELECT id::text, dedupe_key, kind, severity, status, title, message,
+		       device_id::text, actor, process, host(destination_ip),
+		       destination_domain, first_seen_at, last_seen_at, occurrence_count,
+		       last_event_id::text, created_at, updated_at
+		FROM alerts`
+	args := []any{}
+	if status != "" && status != "all" {
+		query += ` WHERE status=$1`
+		args = append(args, status)
+	}
+	query += fmt.Sprintf(` ORDER BY last_seen_at DESC LIMIT %d`, limit)
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Alert, 0)
+	for rows.Next() {
+		alert, err := scanAlert(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, alert)
+	}
+	return out, rows.Err()
+}
+
+func (s *Postgres) AcknowledgeAlert(ctx context.Context, id, actor, reason string, now time.Time) (Alert, error) {
+	return s.transitionAlert(ctx, id, "acknowledged", actor, reason, now)
+}
+
+func (s *Postgres) CloseAlert(ctx context.Context, id, actor, reason string, now time.Time) (Alert, error) {
+	return s.transitionAlert(ctx, id, "closed", actor, reason, now)
+}
+
+func (s *Postgres) transitionAlert(ctx context.Context, id, target, actor, reason string, now time.Time) (Alert, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Alert{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row := tx.QueryRow(ctx, `
+		SELECT id::text, dedupe_key, kind, severity, status, title, message,
+		       device_id::text, actor, process, host(destination_ip),
+		       destination_domain, first_seen_at, last_seen_at, occurrence_count,
+		       last_event_id::text, created_at, updated_at
+		FROM alerts WHERE id=$1::uuid FOR UPDATE`, id)
+	alert, err := scanAlert(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Alert{}, ErrNotFound
+	}
+	if err != nil {
+		return Alert{}, err
+	}
+	if alert.Status == target {
+		return alert, nil
+	}
+	if target == "acknowledged" && alert.Status != "open" {
+		return Alert{}, ErrInvalidTransition
+	}
+	from := alert.Status
+	_, err = tx.Exec(ctx, `UPDATE alerts SET status=$2, updated_at=$3 WHERE id=$1::uuid`, id, target, now)
+	if err != nil {
+		return Alert{}, err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO alert_transitions(alert_id, from_status, to_status, actor, reason, occurred_at)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6)`, id, from, target, actor, reason, now)
+	if err != nil {
+		return Alert{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Alert{}, err
+	}
+	alert.Status = target
+	alert.UpdatedAt = now
+	return alert, nil
+}
+
+type alertScanner interface {
+	Scan(...any) error
+}
+
+func scanAlert(row alertScanner) (Alert, error) {
+	var alert Alert
+	err := row.Scan(
+		&alert.ID, &alert.DedupeKey, &alert.Kind, &alert.Severity, &alert.Status,
+		&alert.Title, &alert.Message, &alert.DeviceID, &alert.Actor, &alert.Process,
+		&alert.DestinationIP, &alert.DestinationDomain, &alert.FirstSeenAt,
+		&alert.LastSeenAt, &alert.OccurrenceCount, &alert.LastEventID,
+		&alert.CreatedAt, &alert.UpdatedAt,
+	)
+	return alert, err
 }
