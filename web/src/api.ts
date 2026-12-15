@@ -1,7 +1,12 @@
 import type {
+  AlertRecord,
+  AlertStatus,
   Device,
+  DestinationRule,
+  DestinationRuleType,
   EnrollmentToken,
   EventRecord,
+  OidcStatus,
   SessionUser
 } from "./types";
 
@@ -81,5 +86,71 @@ export const api = {
     request<EnrollmentToken>("/api/v1/enrollment-tokens", {
       method: "POST",
       body: JSON.stringify({})
-    })
+    }),
+
+  oidcStatus: async () => {
+    const paths = [
+      "/api/v1/auth/oidc/status",
+      "/api/v1/auth/oidc-status",
+      "/api/v1/auth/config"
+    ];
+    for (const path of paths) {
+      try {
+        type RawOidc = Partial<OidcStatus & { loginUrl?: string; configured?: boolean }>;
+        const raw = await request<
+          RawOidc & { oidc?: RawOidc }
+        >(path);
+        const value = raw.oidc || raw;
+        return {
+          enabled: Boolean(value.enabled ?? value.configured),
+          login_url: value.login_url || value.loginUrl || ""
+        };
+      } catch (reason) {
+        if (!(reason instanceof ApiError) || reason.status !== 404 || path === paths[paths.length - 1]) {
+          throw reason;
+        }
+      }
+    }
+    return { enabled: false, login_url: "" };
+  },
+
+  whitelist: () =>
+    request<DestinationRule[] | { rules?: DestinationRule[]; items?: DestinationRule[] }>(
+      "/api/v1/whitelist"
+    ),
+
+  createWhitelistRule: (input: {
+    type: DestinationRuleType;
+    value: string;
+    reason: string;
+  }) =>
+    request<DestinationRule>("/api/v1/whitelist", {
+      method: "POST",
+      body: JSON.stringify(input)
+    }),
+
+  deleteWhitelistRule: (id: string, reason: string) =>
+    request<void>(`/api/v1/whitelist/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      body: JSON.stringify({ reason })
+    }),
+
+  alerts: (status: "all" | AlertStatus = "all", limit = 200) => {
+    const query = new URLSearchParams({ status, limit: String(limit) });
+    return request<AlertRecord[] | { alerts?: AlertRecord[]; items?: AlertRecord[] }>(
+      `/api/v1/alerts?${query.toString()}`
+    );
+  },
+
+  acknowledgeAlert: (id: string) =>
+    request<AlertRecord | void>(
+      `/api/v1/alerts/${encodeURIComponent(id)}/ack`,
+      { method: "POST" }
+    ),
+
+  closeAlert: (id: string) =>
+    request<AlertRecord | void>(
+      `/api/v1/alerts/${encodeURIComponent(id)}/close`,
+      { method: "POST" }
+    )
 };

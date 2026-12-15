@@ -241,4 +241,209 @@ describe("Argus administrator console", () => {
     expect(screen.getByRole("button", { name: "重试连接" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "登录 Argus" })).not.toBeInTheDocument();
   });
+
+  it("links to enterprise OIDC login when the server enables it", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return jsonResponse({ error: "unauthorized" }, 401);
+      if (url === "/api/v1/auth/oidc/status") {
+        return jsonResponse({
+          enabled: true,
+          login_url: "https://sec.tri.local/api/v1/auth/oidc/login"
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<App />);
+
+    const link = await screen.findByRole("link", { name: "使用企业统一身份登录" });
+    expect(link).toHaveAttribute(
+      "href",
+      "https://sec.tri.local/api/v1/auth/oidc/login"
+    );
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it("adds and deletes an internal destination rule with an audit reason", async () => {
+    const fetchMock = vi.mocked(fetch);
+    const rules = [
+      {
+        id: "rule-existing",
+        type: "domain",
+        value: "*.tri.local",
+        reason: "企业内网域名",
+        created_by: "admin",
+        created_at: new Date().toISOString()
+      }
+    ];
+    fetchMock.mockImplementation((input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
+      if (url === "/api/v1/devices" || url.startsWith("/api/v1/events")) return jsonResponse([]);
+      if (url === "/api/v1/whitelist" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ rules: [...rules] });
+      }
+      if (url === "/api/v1/whitelist" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        const created = {
+          id: "rule-created",
+          ...body,
+          created_by: "admin",
+          created_at: new Date().toISOString()
+        };
+        rules.push(created);
+        return jsonResponse(created, 201);
+      }
+      if (url === "/api/v1/whitelist/rule-created" && init?.method === "DELETE") {
+        return Promise.resolve(response(undefined, 204));
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.stubGlobal("prompt", vi.fn(() => "CHG-2026-002 规则已失效"));
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "运行态势总览" });
+    await user.click(screen.getByRole("button", { name: "外发白名单" }));
+
+    expect(await screen.findByText("*.tri.local")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("规则类型"), "cidr");
+    await user.type(screen.getByLabelText("规则值"), "10.20.0.0/16");
+    await user.type(screen.getByLabelText("变更原因"), "CHG-2026-001 内部研发网段");
+    await user.click(screen.getByRole("button", { name: "添加白名单" }));
+
+    expect(await screen.findByText("10.20.0.0/16")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/whitelist",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({
+          type: "cidr",
+          value: "10.20.0.0/16",
+          reason: "CHG-2026-001 内部研发网段"
+        })
+      })
+    );
+
+    await user.click(screen.getByRole("button", { name: "删除 10.20.0.0/16" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/whitelist/rule-created",
+        expect.objectContaining({
+          method: "DELETE",
+          credentials: "include",
+          body: JSON.stringify({ reason: "CHG-2026-002 规则已失效" })
+        })
+      )
+    );
+    expect(screen.queryByText("10.20.0.0/16")).not.toBeInTheDocument();
+  });
+
+  it("filters alerts, opens evidence, and acknowledges then closes an alert", async () => {
+    const fetchMock = vi.mocked(fetch);
+    const alerts = [
+      {
+        id: "alert-001",
+        status: "open",
+        kind: "destination.external",
+        title: "检测到外部目的地连接",
+        message: "curl 连接 203.0.113.9:443",
+        device_id: "device-001",
+        actor: "user",
+        process: "/usr/bin/curl",
+        destination_ip: "203.0.113.9",
+        destination_domain: "unknown.example",
+        occurrence_count: 3,
+        created_at: new Date().toISOString(),
+        last_seen_at: new Date().toISOString(),
+        last_event_id: "event-network-001"
+      }
+    ];
+    fetchMock.mockImplementation((input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
+      if (url === "/api/v1/devices" || url.startsWith("/api/v1/events")) return jsonResponse([]);
+      if (url.startsWith("/api/v1/alerts?") && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ alerts: alerts.map((alert) => ({ ...alert })) });
+      }
+      if (url === "/api/v1/alerts/alert-001/ack" && init?.method === "POST") {
+        alerts[0].status = "acknowledged";
+        return jsonResponse(alerts[0]);
+      }
+      if (url === "/api/v1/alerts/alert-001/close" && init?.method === "POST") {
+        alerts[0].status = "closed";
+        return jsonResponse(alerts[0]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "运行态势总览" });
+    await user.click(screen.getByRole("button", { name: "告警中心" }));
+
+    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
+    expect(screen.getByText("次数：3")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts?status=all&limit=200",
+        expect.objectContaining({ credentials: "include" })
+      )
+    );
+    await user.click(screen.getByRole("button", { name: "未处理" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts?status=open&limit=200",
+        expect.objectContaining({ credentials: "include" })
+      )
+    );
+    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "查看证据" }));
+    const drawer = screen.getByRole("dialog", { name: "告警证据" });
+    expect(within(drawer).getByText(/"destination_ip": "203\.0\.113\.9"/)).toBeInTheDocument();
+    await user.click(within(drawer).getByRole("button", { name: "关闭证据" }));
+
+    await user.click(screen.getByRole("button", { name: "确认告警" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts/alert-001/ack",
+        expect.objectContaining({ method: "POST", credentials: "include" })
+      )
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("检测到外部目的地连接")).not.toBeInTheDocument()
+    );
+    await user.click(screen.getByRole("button", { name: "已确认" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts?status=acknowledged&limit=200",
+        expect.objectContaining({ credentials: "include" })
+      )
+    );
+    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
+    const article = screen.getByText("检测到外部目的地连接").closest("article");
+    expect(article).not.toBeNull();
+    expect(within(article as HTMLElement).getByText("已确认")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "关闭告警" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts/alert-001/close",
+        expect.objectContaining({ method: "POST", credentials: "include" })
+      )
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("检测到外部目的地连接")).not.toBeInTheDocument()
+    );
+    await user.click(screen.getByRole("button", { name: "已关闭" }));
+    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
+    const closedArticle = screen.getByText("检测到外部目的地连接").closest("article");
+    expect(closedArticle).not.toBeNull();
+    expect(within(closedArticle as HTMLElement).getByText("已关闭")).toBeInTheDocument();
+  });
 });
