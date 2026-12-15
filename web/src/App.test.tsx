@@ -164,6 +164,10 @@ describe("Argus administrator console", () => {
     expect(screen.getByText("firewalld 运行中")).toBeInTheDocument();
     expect(screen.getByText("612")).toBeInTheDocument();
     expect(screen.getByText("sudo 账号盘点")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/events?limit=100&device_id=device-001",
+      expect.objectContaining({ credentials: "include" })
+    );
   });
 
   it("creates a one-time enrollment token without browser storage", async () => {
@@ -188,7 +192,11 @@ describe("Argus administrator console", () => {
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("enroll_secret_token");
-    expect(within(dialog).getByText(/argus-agent enroll/)).toBeInTheDocument();
+    const commandText = within(dialog).getByText(/argus-agent enroll/);
+    expect(commandText).toBeInTheDocument();
+    expect(within(dialog).getByText(/sha256sum -c argus-agent\.sha256/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/systemctl enable --now argus-agent/)).toBeInTheDocument();
+    expect(commandText.textContent).not.toContain("enroll_secret_token");
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
     await waitFor(() =>
@@ -197,5 +205,35 @@ describe("Argus administrator console", () => {
         expect.objectContaining({ method: "POST", credentials: "include" })
       )
     );
+  });
+
+  it("returns to login when enrollment-token creation reports an expired session", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation((input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
+      if (url === "/api/v1/devices") return jsonResponse({ devices: [] });
+      if (url === "/api/v1/enrollment-tokens" && init?.method === "POST") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("还没有受管服务器");
+    await user.click(screen.getByRole("button", { name: "接入新服务器" }));
+
+    expect(await screen.findByRole("heading", { name: "登录 Argus" })).toBeInTheDocument();
+  });
+
+  it("shows a service error rather than logging out on a server failure", async () => {
+    vi.mocked(fetch).mockResolvedValue(response({ error: "database unavailable" }, 503));
+
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("database unavailable");
+    expect(screen.getByRole("button", { name: "重试连接" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "登录 Argus" })).not.toBeInTheDocument();
   });
 });

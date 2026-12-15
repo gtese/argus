@@ -69,10 +69,13 @@ export const api = {
 
   devices: () => request<Device[] | { devices?: Device[]; items?: Device[] }>("/api/v1/devices"),
 
-  events: (limit = 100) =>
-    request<EventRecord[] | { events?: EventRecord[]; items?: EventRecord[] }>(
-      `/api/v1/events?limit=${limit}`
-    ),
+  events: (limit = 100, deviceId?: string) => {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (deviceId) query.set("device_id", deviceId);
+    return request<EventRecord[] | { events?: EventRecord[]; items?: EventRecord[] }>(
+      `/api/v1/events?${query.toString()}`
+    );
+  },
 
   createEnrollmentToken: () =>
     request<EnrollmentToken>("/api/v1/enrollment-tokens", {

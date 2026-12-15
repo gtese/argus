@@ -37,14 +37,17 @@ import type {
   SessionUser
 } from "./types";
 
-type AuthState = "checking" | "anonymous" | "authenticated";
+type AuthState = "checking" | "anonymous" | "authenticated" | "unavailable";
 
 export function App() {
   const [auth, setAuth] = useState<AuthState>("checking");
   const [user, setUser] = useState<SessionUser | null>(null);
+  const [bootError, setBootError] = useState("");
+  const [checkAttempt, setCheckAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setBootError("");
     api
       .me()
       .then((session) => {
@@ -52,13 +55,19 @@ export function App() {
         setUser(session);
         setAuth("authenticated");
       })
-      .catch(() => {
-        if (active) setAuth("anonymous");
+      .catch((reason) => {
+        if (!active) return;
+        if (reason instanceof ApiError && reason.status === 401) {
+          setAuth("anonymous");
+          return;
+        }
+        setBootError(reason instanceof Error ? reason.message : "平台暂时不可用");
+        setAuth("unavailable");
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [checkAttempt]);
 
   if (auth === "checking") {
     return (
@@ -79,6 +88,28 @@ export function App() {
           setAuth("authenticated");
         }}
       />
+    );
+  }
+
+  if (auth === "unavailable") {
+    return (
+      <div className="boot-screen" role="alert">
+        <div className="brand-mark brand-mark--large">
+          <ShieldIcon />
+        </div>
+        <strong>Argus 暂时无法连接</strong>
+        <span>{bootError}</span>
+        <button
+          className="secondary-button"
+          onClick={() => {
+            setAuth("checking");
+            setCheckAttempt((attempt) => attempt + 1);
+          }}
+          type="button"
+        >
+          重试连接
+        </button>
+      </div>
     );
   }
 
@@ -229,13 +260,23 @@ function Console({
     else setLoading(true);
     setError("");
     try {
-      const [devicePayload, eventPayload] = await Promise.all([
-        api.devices(),
-        api.events(100)
-      ]);
+      const devicePayload = await api.devices();
       const nextDevices = collection(devicePayload, "devices");
+      const eventPayloads = await Promise.all(
+        nextDevices.map((device) => api.events(100, deviceId(device)))
+      );
+      const deduplicatedEvents = new Map<string, EventRecord>();
+      for (const payload of eventPayloads) {
+        for (const event of flattenEvents(payload)) {
+          const key =
+            event.event_id ||
+            event.id ||
+            `${event.device_id || ""}:${event.kind || ""}:${event.collected_at || ""}`;
+          deduplicatedEvents.set(key, event);
+        }
+      }
       setDevices(nextDevices);
-      setEvents(flattenEvents(eventPayload));
+      setEvents([...deduplicatedEvents.values()]);
       setSelectedId((current) => current || (nextDevices[0] ? deviceId(nextDevices[0]) : null));
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
@@ -515,7 +556,10 @@ function Console({
       </main>
 
       {enrollmentOpen ? (
-        <EnrollmentDialog onClose={() => setEnrollmentOpen(false)} />
+        <EnrollmentDialog
+          onClose={() => setEnrollmentOpen(false)}
+          onSignedOut={onSignedOut}
+        />
       ) : null}
     </div>
   );
@@ -666,45 +710,84 @@ function EmptyDevices({ onEnroll }: { onEnroll: () => void }) {
   );
 }
 
-function EnrollmentDialog({ onClose }: { onClose: () => void }) {
+function EnrollmentDialog({
+  onClose,
+  onSignedOut
+}: {
+  onClose: () => void;
+  onSignedOut: () => void;
+}) {
   const [token, setToken] = useState<EnrollmentToken | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
 
   const createToken = useCallback(async () => {
     setLoading(true);
     setError("");
     setCopied(false);
+    setCopyError("");
     try {
       setToken(await api.createEnrollmentToken());
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        onSignedOut();
+        return;
+      }
       setError(reason instanceof Error ? reason.message : "无法创建注册令牌");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onSignedOut]);
 
   useEffect(() => {
     void createToken();
   }, [createToken]);
 
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
   const command = token
     ? [
-        "curl -fsSL https://sec.tri.local/downloads/argus-agent -o /tmp/argus-agent &&",
-        "sudo install -m 0755 /tmp/argus-agent /usr/local/bin/argus-agent &&",
-        "sudo /usr/local/bin/argus-agent enroll \\",
-        `  --server https://sec.tri.local \\`,
-        `  --token '${token.token}' \\`,
-        "  --state-dir /var/lib/argus-agent"
+        "set -euo pipefail",
+        'tmpdir="$(mktemp -d)"',
+        'trap \'rm -rf "$tmpdir"\' EXIT',
+        "curl -fsSL https://sec.tri.local/downloads/argus-agent \\",
+        '  -o "$tmpdir/argus-agent"',
+        "curl -fsSL https://sec.tri.local/downloads/argus-agent.sha256 \\",
+        '  -o "$tmpdir/argus-agent.sha256"',
+        '(cd "$tmpdir" && sha256sum -c argus-agent.sha256)',
+        "curl -fsSL https://sec.tri.local/downloads/argus-agent.service \\",
+        '  -o "$tmpdir/argus-agent.service"',
+        'sudo install -m 0755 "$tmpdir/argus-agent" /usr/local/bin/argus-agent',
+        'sudo install -m 0644 "$tmpdir/argus-agent.service" /etc/systemd/system/argus-agent.service',
+        "sudo install -d -m 0700 /var/lib/argus-agent",
+        'read -rsp "粘贴一次性注册令牌并按回车: " ARGUS_TOKEN; echo',
+        'printf \'%s\' "$ARGUS_TOKEN" | sudo /usr/local/bin/argus-agent enroll \\',
+        "  --server https://sec.tri.local --state-dir /var/lib/argus-agent",
+        "unset ARGUS_TOKEN",
+        "sudo systemctl daemon-reload",
+        "sudo systemctl enable --now argus-agent"
       ].join("\n")
     : "";
 
   async function copy() {
     if (!command) return;
-    await navigator.clipboard.writeText(command);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopyError("");
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+      setCopyError("浏览器拒绝访问剪贴板，请手动选择命令文本。");
+    }
   }
 
   return (
@@ -750,6 +833,7 @@ function EnrollmentDialog({ onClose }: { onClose: () => void }) {
                 </button>
               </div>
               <pre><code>{command}</code></pre>
+              {copyError ? <div className="banner banner--error" role="alert">{copyError}</div> : null}
             </div>
 
             <div className="modal-notes">
