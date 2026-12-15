@@ -103,7 +103,7 @@ func packetFilter(localIP string) []unix.SockFilter {
 	if parsed := net.ParseIP(localIP).To4(); parsed != nil {
 		program.loadXShift(14)
 		for index, value := range parsed {
-			program.loadBIndexed(uint32(12 + index))
+			program.loadBIndexed(uint32(6 + index))
 			program.jump(jmpEq, uint32(value), "", "drop")
 		}
 	}
