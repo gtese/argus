@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestNginxMTLSRoutesIncludeEventsAndFingerprintBundle(t *testing.T) {
+func TestNginxMTLSRoutesIncludeEventsFingerprintAndSignedReleases(t *testing.T) {
 	raw, err := os.ReadFile("../../../deploy/nginx/argus.conf")
 	if err != nil {
 		t.Fatal(err)
@@ -21,6 +21,7 @@ func TestNginxMTLSRoutesIncludeEventsAndFingerprintBundle(t *testing.T) {
 	for _, route := range []string{
 		"location = /agent/v1/events",
 		"location = /agent/v1/fingerprints/current",
+		"location ^~ /agent/v1/releases/",
 	} {
 		start := strings.Index(mtls, route)
 		if start < 0 {
