@@ -10,6 +10,7 @@ import type {
 } from "./types";
 
 type DiscoveryTab = "scan" | "deployments" | "credentials";
+type SudoMode = "nopasswd" | "same_password" | "sudo_password";
 
 function unwrapList<T>(
   payload: T[] | Record<string, unknown> | null | undefined,
@@ -98,7 +99,7 @@ function portsOf(host: ScanHost): string {
 }
 
 function hostAddress(host: ScanHost) {
-  return host.address || host.ip;
+  return host.address || host.ip || "未知地址";
 }
 
 function hostName(host: ScanHost) {
@@ -109,11 +110,32 @@ function fingerprintOf(host: ScanHost) {
   return host.host_key_fingerprint || host.ssh_host_key_fingerprint || "";
 }
 
+function hostReachable(host: ScanHost) {
+  return host.reachable ?? ["reachable", "online"].includes((host.status || "").toLowerCase());
+}
+
+function hostSSHAvailable(host: ScanHost) {
+  return host.ssh_available ?? host.ssh_open ?? Boolean(host.ssh_port);
+}
+
+function normalizeSudoMode(value?: string): SudoMode {
+  if (value === "nopasswd") return "nopasswd";
+  if (value === "sudo_password" || value === "separate_password") return "sudo_password";
+  return "same_password";
+}
+
 export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
   const [tab, setTab] = useState<DiscoveryTab>("scan");
   const [scopes, setScopes] = useState<ScanScope[]>([]);
   const [runs, setRuns] = useState<ScanRun[]>([]);
   const [hosts, setHosts] = useState<ScanHost[]>([]);
+  const [scanPolicy, setScanPolicy] = useState({
+    excludedIps: [] as string[],
+    platformIp: "",
+    ports: [] as number[],
+    maxHosts: 0,
+    ratePerSecond: 0
+  });
   const [deployments, setDeployments] = useState<DeploymentRecord[]>([]);
   const [credentials, setCredentials] = useState<SavedCredential[]>([]);
   const [loading, setLoading] = useState(true);
@@ -139,6 +161,25 @@ export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
         ]);
       const nextScopes = unwrapList<ScanScope | string>(scopePayload, ["scopes", "items"])
         .map((scope) => typeof scope === "string" ? { cidr: scope, enabled: true } : scope);
+      if (scopePayload && typeof scopePayload === "object" && !Array.isArray(scopePayload)) {
+        const policyPayload = scopePayload as Record<string, unknown>;
+        setScanPolicy({
+          excludedIps: Array.isArray(policyPayload.excluded_ips)
+            ? policyPayload.excluded_ips.map(String)
+            : [],
+          platformIp: typeof policyPayload.platform_ip === "string" ? policyPayload.platform_ip : "",
+          ports: Array.isArray(policyPayload.ports)
+            ? policyPayload.ports.map(Number).filter((port) => Number.isFinite(port))
+            : [],
+          maxHosts: Number(policyPayload.max_hosts || 0),
+          ratePerSecond: Number(
+            policyPayload.connections_per_second ??
+            policyPayload.hosts_per_second ??
+            policyPayload.rate_per_second ??
+            0
+          )
+        });
+      }
       const nextRuns = unwrapList<ScanRun>(runPayload, ["runs", "items"]);
       const latestID = nextRuns[0]?.id;
       const nextHosts = latestID
@@ -297,9 +338,16 @@ export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
                 <span className="panel-kicker">REGISTERED SCOPES</span>
                 <h2>登记扫描范围</h2>
               </div>
-              <span className="status-pill neutral">
-                一期仅允许 172.16.50.0/24 或更小范围
-              </span>
+              <span className="status-pill neutral">已登记 {scopes.length} 个范围</span>
+            </div>
+
+            <div className="banner banner--info" aria-label="扫描运行限制">
+              <strong>服务端实际限制：</strong>
+              <span>探测端口 {scanPolicy.ports.length ? scanPolicy.ports.join(" / ") : "按服务端配置"}</span>
+              <span> · 最大主机数 {scanPolicy.maxHosts || "按服务端配置"}</span>
+              <span> · 连接速率 {scanPolicy.ratePerSecond ? `${scanPolicy.ratePerSecond}/秒` : "按服务端配置"}</span>
+              <span> · 排除 {scanPolicy.excludedIps.length ? scanPolicy.excludedIps.join(", ") : "无额外地址"}</span>
+              {scanPolicy.platformIp ? <span> · 平台自身 {scanPolicy.platformIp}</span> : null}
             </div>
 
             <div className="scope-grid">
@@ -382,10 +430,18 @@ export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
                   {hosts.length === 0 ? (
                     <tr><td className="table-empty" colSpan={7}>尚无扫描结果。</td></tr>
                   ) : hosts.map((host) => {
-                    const reachable = host.reachable ?? ["reachable", "online"].includes((host.status || "").toLowerCase());
-                    const sshAvailable = host.ssh_available ?? host.ssh_open ?? Boolean(host.ssh_port);
+                    const reachable = hostReachable(host);
+                    const sshAvailable = hostSSHAvailable(host);
+                    const hasHostKey = Boolean(fingerprintOf(host));
+                    const deploymentUnavailableReason = !reachable
+                      ? "主机不可达"
+                      : !sshAvailable
+                        ? "SSH 服务未开放"
+                        : !hasHostKey
+                          ? "尚未获取主机密钥指纹"
+                          : "";
                     return (
-                      <tr key={`${host.ip}-${host.run_id || ""}`}>
+                      <tr key={host.id || `${host.run_id || "latest"}:${hostAddress(host)}`}>
                         <td>
                           <strong>{hostAddress(host)}</strong>
                           <small>{host.hostname || "尚未识别主机名"}</small>
@@ -402,12 +458,16 @@ export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
                         <td>
                           <button
                             className="secondary-button compact"
-                            disabled={!reachable}
+                            disabled={Boolean(deploymentUnavailableReason)}
                             onClick={() => setDeployHost(host)}
+                            title={deploymentUnavailableReason || "主动部署客户端"}
                             type="button"
                           >
                             主动部署
                           </button>
+                          {deploymentUnavailableReason ? (
+                            <small>{deploymentUnavailableReason}</small>
+                          ) : null}
                         </td>
                       </tr>
                     );
@@ -624,7 +684,7 @@ function DeployDialog({
   const [sshPassword, setSshPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
   const [keyPassphrase, setKeyPassphrase] = useState("");
-  const [sudoMode, setSudoMode] = useState<"nopasswd" | "same_password" | "separate_password">("same_password");
+  const [sudoMode, setSudoMode] = useState<SudoMode>("same_password");
   const [sudoPassword, setSudoPassword] = useState("");
   const [fingerprint, setFingerprint] = useState(fingerprintOf(host));
   const [confirmHostKey, setConfirmHostKey] = useState(false);
@@ -689,7 +749,7 @@ function DeployDialog({
           })
         }),
         sudo_mode: sudoMode,
-        ...(sudoMode === "separate_password" ? { sudo_password: sudoPassword } : {}),
+        ...(sudoMode === "sudo_password" ? { sudo_password: sudoPassword } : {}),
         host_key_fingerprint: fingerprint.trim(),
         confirm_host_key: true,
         save_credential: credentialMode === "temporary" && saveCredential,
@@ -765,12 +825,7 @@ function DeployDialog({
                       if (!credential) return;
                       setSshPort(String(credential.port || credential.ssh_port || 22));
                       setUsername(credential.username || "");
-                      setSudoMode(
-                        credential.sudo_mode === "nopasswd" ||
-                        credential.sudo_mode === "separate_password"
-                          ? credential.sudo_mode
-                          : "same_password"
-                      );
+                      setSudoMode(normalizeSudoMode(credential.sudo_mode));
                     }}
                     value={credentialId}
                   >
@@ -831,7 +886,7 @@ function DeployDialog({
                     value={sudoMode}
                   >
                     <option value="same_password">使用同一密码</option>
-                    <option value="separate_password">使用独立 sudo 密码</option>
+                    <option value="sudo_password">使用独立 sudo 密码</option>
                     <option value="nopasswd">已配置 NOPASSWD</option>
                   </select>
                 </label>
@@ -881,7 +936,7 @@ function DeployDialog({
             </>
           )}
 
-          {credentialMode === "temporary" && sudoMode === "separate_password" ? (
+          {credentialMode === "temporary" && sudoMode === "sudo_password" ? (
             <label className="field">
               <span>sudo 密码</span>
               <input
@@ -993,7 +1048,7 @@ function RotateCredentialDialog({
   const [password, setPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
-  const [sudoMode, setSudoMode] = useState<"nopasswd" | "same_password" | "separate_password">("same_password");
+  const [sudoMode, setSudoMode] = useState<SudoMode>(normalizeSudoMode(credential.sudo_mode));
   const [sudoPassword, setSudoPassword] = useState("");
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -1020,7 +1075,7 @@ function RotateCredentialDialog({
           passphrase: passphrase || undefined
         }),
         sudo_mode: sudoMode,
-        ...(sudoMode === "separate_password" ? { sudo_password: sudoPassword } : {}),
+        ...(sudoMode === "sudo_password" ? { sudo_password: sudoPassword } : {}),
         reason: reason.trim()
       });
       clear();
@@ -1078,11 +1133,11 @@ function RotateCredentialDialog({
             <span>sudo 方式</span>
             <select aria-label="轮换 sudo 方式" onChange={(event) => setSudoMode(event.target.value as typeof sudoMode)} value={sudoMode}>
               <option value="same_password">使用同一密码</option>
-              <option value="separate_password">使用独立 sudo 密码</option>
+              <option value="sudo_password">使用独立 sudo 密码</option>
               <option value="nopasswd">已配置 NOPASSWD</option>
             </select>
           </label>
-          {sudoMode === "separate_password" ? (
+          {sudoMode === "sudo_password" ? (
             <label className="field">
               <span>新 sudo 密码</span>
               <input aria-label="新 sudo 密码" autoComplete="new-password" onChange={(event) => setSudoPassword(event.target.value)} type="password" value={sudoPassword} />

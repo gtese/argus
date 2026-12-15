@@ -15,6 +15,7 @@ import type {
   RetentionStatus,
   SavedCredential,
   ScanHost,
+  ScanPolicy,
   ScanRun,
   ScanScope,
   SessionUser
@@ -239,7 +240,7 @@ export const api = {
   },
 
   scanScopes: () =>
-    request<string[] | ScanScope[] | { scopes?: Array<string | ScanScope>; items?: Array<string | ScanScope> }>(
+    request<string[] | ScanScope[] | ScanPolicy>(
       "/api/v1/scan/scopes"
     ),
 
@@ -272,7 +273,7 @@ export const api = {
     password?: string;
     private_key?: string;
     passphrase?: string;
-    sudo_mode: "nopasswd" | "same_password" | "separate_password";
+    sudo_mode: "nopasswd" | "same_password" | "sudo_password";
     sudo_password?: string;
     host_key_fingerprint: string;
     confirm_host_key: boolean;
@@ -306,7 +307,7 @@ export const api = {
       password?: string;
       private_key?: string;
       passphrase?: string;
-      sudo_mode?: "nopasswd" | "same_password" | "separate_password";
+      sudo_mode?: "nopasswd" | "same_password" | "sudo_password";
       sudo_password?: string;
       reason: string;
     }

@@ -218,6 +218,18 @@ export type ScanScope = {
   last_scan_at?: string;
 };
 
+export type ScanPolicy = {
+  scopes?: Array<string | ScanScope>;
+  items?: Array<string | ScanScope>;
+  excluded_ips?: string[];
+  platform_ip?: string;
+  ports?: number[];
+  max_hosts?: number;
+  rate_per_second?: number;
+  connections_per_second?: number;
+  hosts_per_second?: number;
+};
+
 export type ScanRun = {
   id: string;
   scope_cidr?: string;
@@ -240,7 +252,7 @@ export type ScanRun = {
 export type ScanHost = {
   id?: string;
   address?: string;
-  ip: string;
+  ip?: string;
   hostname?: string;
   reachable?: boolean;
   status?: string;

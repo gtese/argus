@@ -139,6 +139,8 @@ describe("DiscoveryPage", () => {
 
     await user.type(within(dialog).getByLabelText("SSH 用户名"), "deploy-admin");
     await user.type(within(dialog).getByLabelText("SSH 密码"), "TemporarySecret!123");
+    await user.selectOptions(within(dialog).getByLabelText("sudo 方式"), "sudo_password");
+    await user.type(within(dialog).getByLabelText("sudo 密码"), "SudoSecret!456");
     await user.click(
       within(dialog).getByLabelText(/我已核对并确认这是目标服务器的 SSH 主机密钥指纹/)
     );
@@ -160,6 +162,8 @@ describe("DiscoveryPage", () => {
         username: "deploy-admin",
         auth_type: "password",
         password: "TemporarySecret!123",
+        sudo_mode: "sudo_password",
+        sudo_password: "SudoSecret!456",
         host_key_fingerprint: fingerprint,
         confirm_host_key: true,
         save_credential: true,
@@ -167,8 +171,112 @@ describe("DiscoveryPage", () => {
       });
     });
     expect(document.body.textContent).not.toContain("TemporarySecret!123");
+    expect(document.body.textContent).not.toContain("SudoSecret!456");
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it("renders the server scan response shape, actual limits, and gates deployment by SSH evidence", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const secondAddress = "172.16.50.136";
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/scan/scopes") {
+        return json({
+          scopes: ["172.16.50.0/24"],
+          excluded_ips: ["172.16.50.110"],
+          platform_ip: "172.16.50.110",
+          ports: [22, 443, 8443],
+          max_hosts: 254,
+          connections_per_second: 20
+        });
+      }
+      if (url.startsWith("/api/v1/scan/runs")) {
+        return json({
+          runs: [{ id: "run-real", scope_cidr: "172.16.50.0/24", status: "succeeded" }]
+        });
+      }
+      if (url.startsWith("/api/v1/scan/hosts")) {
+        return json({
+          hosts: [
+            {
+              address: "172.16.50.135",
+              run_id: "run-real",
+              reachable: true,
+              ssh_available: true,
+              ssh_port: 22,
+              open_ports: [22, 443],
+              host_key_fingerprint: fingerprint
+            },
+            {
+              address: secondAddress,
+              run_id: "run-real",
+              reachable: true,
+              ssh_available: false,
+              open_ports: []
+            }
+          ]
+        });
+      }
+      if (url.startsWith("/api/v1/deployments")) return json({ deployments: [] });
+      if (url === "/api/v1/credentials") return json({ credentials: [] });
+      return json({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<DiscoveryPage onSignedOut={vi.fn()} />);
+
+    expect(await screen.findByText(/探测端口 22 \/ 443 \/ 8443/)).toBeInTheDocument();
+    expect(screen.getByText(/最大主机数 254/)).toBeInTheDocument();
+    expect(screen.getByText(/连接速率 20\/秒/)).toBeInTheDocument();
+    expect(screen.getByText(/排除 172.16.50.110/)).toBeInTheDocument();
+    const deployableRow = screen.getByText("172.16.50.135").closest("tr");
+    const blockedRow = screen.getByText(secondAddress).closest("tr");
+    expect(deployableRow).not.toBeNull();
+    expect(blockedRow).not.toBeNull();
+    expect(within(deployableRow!).getByRole("button", { name: "主动部署" })).toBeEnabled();
+    expect(within(blockedRow!).getByRole("button", { name: "主动部署" })).toBeDisabled();
+    expect(within(blockedRow!).getByText("SSH 服务未开放")).toBeInTheDocument();
+
+    await user.click(within(deployableRow!).getByRole("button", { name: "主动部署" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("主机密钥指纹")).toHaveValue(fingerprint);
+    expect(consoleError.mock.calls.flat().join(" ")).not.toMatch(/same key|unique "key"/i);
+  });
+
+  it("recognizes saved independent sudo credentials when rotating them", async () => {
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/scan/scopes") return json({ scopes: [scope] });
+      if (url.startsWith("/api/v1/scan/runs")) return json({ runs: [] });
+      if (url.startsWith("/api/v1/scan/hosts")) return json({ hosts: [] });
+      if (url.startsWith("/api/v1/deployments")) return json({ deployments: [] });
+      if (url === "/api/v1/credentials") {
+        return json({
+          credentials: [
+            {
+              id: "cred-sudo",
+              label: "独立 sudo 凭据",
+              username: "deploy-admin",
+              ssh_port: 22,
+              auth_type: "password",
+              sudo_mode: "sudo_password"
+            }
+          ]
+        });
+      }
+      return json({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<DiscoveryPage onSignedOut={vi.fn()} />);
+    await screen.findAllByText("172.16.50.0/24");
+    await user.click(screen.getByRole("tab", { name: /已保存凭据/ }));
+    await screen.findByText("独立 sudo 凭据");
+    await user.click(screen.getByRole("button", { name: "轮换" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("轮换 sudo 方式")).toHaveValue("sudo_password");
+    expect(within(dialog).getByLabelText("新 sudo 密码")).toBeInTheDocument();
   });
 
   it("deletes a saved credential only with a reason and shows only metadata", async () => {
