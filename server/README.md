@@ -50,6 +50,15 @@ The administrator import/list responses never return digest values.
 Verified agents fetch the current bundle from the mTLS-only endpoint
 `/agent/v1/fingerprints/current`.
 
+## Content evidence
+
+`content.match` events require verified actor/process/flow evidence, a
+scanned `ContentEvidence` object, with the original process behavior stored
+separately. `process.args` must be omitted from `content.match`; attributes
+are limited to the documented tool/capture metadata; masked hashes must be
+hex digests. Raw bodies, snippets and arbitrary free-text attributes are
+rejected before storage.
+
 ## Administrator APIs
 
 - `GET /api/v1/fingerprints`

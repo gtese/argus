@@ -354,8 +354,14 @@ func (m *Manager) verifyBytes(raw []byte, expected store.ArchiveSegment, expecte
 	if header.SegmentID != expected.ID || header.FormatVersion != formatVersion || header.EventCount != expected.EventCount {
 		return errors.New("archive metadata mismatch")
 	}
+	if !header.FirstCollected.Equal(expected.FirstCollectedAt) || !header.LastCollected.Equal(expected.LastCollectedAt) {
+		return errors.New("archive collection range mismatch")
+	}
 	if header.PlainSHA256 != expected.PlainSHA256 || header.PrevChainHash != expected.PrevChainHash {
 		return errors.New("archive hash or chain metadata mismatch")
+	}
+	if base64.StdEncoding.EncodeToString(signature) != expected.Signature {
+		return errors.New("archive signature metadata mismatch")
 	}
 	if sha256Hex(raw) != expected.CipherSHA256 {
 		return errors.New("archive ciphertext digest mismatch")

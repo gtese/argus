@@ -21,7 +21,7 @@ func contentEvent(t *testing.T, sequence uint64, rule string) v1.Event {
 		ClockTrust: v1.ClockTrustReliable, Kind: v1.EventKindContentMatch,
 		Host:    v1.Host{Hostname: "trivm110", IP: "172.16.50.110"},
 		Actor:   &v1.Actor{UID: 1001, EUID: 1001, Username: "alice"},
-		Process: &v1.Process{PID: 42, PPID: 1, Executable: "/usr/bin/curl", Args: []string{"curl", "https://example.com"}},
+		Process: &v1.Process{PID: 42, PPID: 1, Executable: "/usr/bin/curl"},
 		Flow: &v1.Flow{
 			DestinationIP: "93.184.216.34", DestinationPort: 443, Protocol: "tcp",
 			Domain: "example.com", DomainSource: "sni", DomainVisibility: v1.VisibilityKnown,
@@ -56,6 +56,13 @@ func TestValidateContentMatchRejectsRawContentFields(t *testing.T) {
 	noFlow.Flow = nil
 	if err := ValidateContentMatch(noFlow); err == nil {
 		t.Fatal("content match without flow accepted")
+	}
+	withArgs := event
+	process := *event.Process
+	process.Args = []string{"curl", "-d", "raw-body"}
+	withArgs.Process = &process
+	if err := ValidateContentMatch(withArgs); err == nil {
+		t.Fatal("content match with process arguments accepted")
 	}
 }
 

@@ -15,8 +15,10 @@ import (
 )
 
 var (
-	contentRulePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
-	contentHashPattern = regexp.MustCompile(`^(hmac-sha256:)?[0-9a-f]{8,64}$`)
+	contentRulePattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+	contentHashPattern      = regexp.MustCompile(`^(hmac-sha256:)?[0-9a-f]{8,64}$`)
+	contentAttributePattern = regexp.MustCompile(`^[A-Za-z0-9/][A-Za-z0-9._:/@-]{0,127}$`)
+	contentNumberPattern    = regexp.MustCompile(`^[0-9]{1,12}$`)
 )
 
 var contentClasses = map[string]struct{}{
@@ -28,7 +30,7 @@ var contentClasses = map[string]struct{}{
 var contentAttributeKeys = map[string]struct{}{
 	"tool": {}, "capture_adapter": {}, "content_visibility": {}, "fingerprint_key_id": {},
 	"rule_version": {}, "sequence": {}, "flow_source": {}, "match_count": {},
-	"reason": {}, "behavior_mode": {}, "capture_source": {},
+	"behavior_mode": {}, "capture_source": {},
 }
 
 func ValidateContentMatch(event v1.Event) error {
@@ -65,11 +67,21 @@ func ValidateContentMatch(event v1.Event) error {
 	if event.Actor == nil || event.Process == nil {
 		return fmt.Errorf("%w: actor and process evidence are required", ErrInvalidEvidence)
 	}
+	// The signed process behavior is preserved separately. Content findings
+	// must not copy argv because users often place request bodies or payloads
+	// directly on the command line.
+	if len(event.Process.Args) != 0 {
+		return fmt.Errorf("%w: process arguments must be omitted from content.match events", ErrInvalidEvidence)
+	}
 	for key, value := range event.Attributes {
 		if _, ok := contentAttributeKeys[key]; !ok {
 			return fmt.Errorf("%w: attribute %q is not allowed for content evidence", ErrInvalidEvidence, key)
 		}
-		if len(value) > 256 || strings.ContainsAny(value, "\x00\r\n") {
+		valid := contentAttributePattern.MatchString(value)
+		if key == "sequence" || key == "match_count" {
+			valid = contentNumberPattern.MatchString(value)
+		}
+		if !valid {
 			return fmt.Errorf("%w: attribute %q is invalid", ErrInvalidEvidence, key)
 		}
 	}
