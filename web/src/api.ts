@@ -11,7 +11,13 @@ import type {
   FingerprintBundle,
   FingerprintImport,
   OidcStatus,
+  DeploymentRecord,
   RetentionStatus,
+  SavedCredential,
+  ScanHost,
+  ScanPolicy,
+  ScanRun,
+  ScanScope,
   SessionUser
 } from "./types";
 
@@ -231,5 +237,83 @@ export const api = {
       checked_at: checkedAt,
       errors
     };
-  }
+  },
+
+  scanScopes: () =>
+    request<string[] | ScanScope[] | ScanPolicy>(
+      "/api/v1/scan/scopes"
+    ),
+
+  scanRuns: () =>
+    request<ScanRun[] | { runs?: ScanRun[]; items?: ScanRun[] }>(
+      "/api/v1/scan/runs?limit=100"
+    ),
+
+  scanHosts: (runId: string) =>
+    request<ScanHost[] | { hosts?: ScanHost[]; items?: ScanHost[] }>(
+      `/api/v1/scan/hosts?run_id=${encodeURIComponent(runId)}&limit=1000`
+    ),
+
+  startScan: (input: { scope_cidr: string }) =>
+    request<ScanRun | { run?: ScanRun }>("/api/v1/scan/runs", {
+      method: "POST",
+      body: JSON.stringify(input)
+    }),
+
+  deployments: () =>
+    request<DeploymentRecord[] | { deployments?: DeploymentRecord[]; items?: DeploymentRecord[] }>(
+      "/api/v1/deployments?limit=200"
+    ),
+
+  startDeployment: (input: {
+    host: string;
+    port: number;
+    username: string;
+    auth_type?: "password" | "private_key";
+    password?: string;
+    private_key?: string;
+    passphrase?: string;
+    sudo_mode: "nopasswd" | "same_password" | "sudo_password";
+    sudo_password?: string;
+    host_key_fingerprint: string;
+    confirm_host_key: boolean;
+    save_credential: boolean;
+    label?: string;
+    credential_id?: string;
+  }) =>
+    request<DeploymentRecord | { deployment?: DeploymentRecord }>(
+      "/api/v1/deployments",
+      {
+        method: "POST",
+        body: JSON.stringify(input)
+      }
+    ),
+
+  credentials: () =>
+    request<SavedCredential[] | { credentials?: SavedCredential[]; items?: SavedCredential[] }>(
+      "/api/v1/credentials"
+    ),
+
+  deleteCredential: (id: string, reason: string) =>
+    request<void>(`/api/v1/credentials/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      body: JSON.stringify({ reason })
+    }),
+
+  rotateCredential: (
+    id: string,
+    input: {
+      auth_type: "password" | "private_key";
+      password?: string;
+      private_key?: string;
+      passphrase?: string;
+      sudo_mode?: "nopasswd" | "same_password" | "sudo_password";
+      sudo_password?: string;
+      reason: string;
+    }
+  ) =>
+    request<SavedCredential>(`/api/v1/credentials/${encodeURIComponent(id)}/rotate`, {
+      method: "POST",
+      body: JSON.stringify(input)
+    })
 };
