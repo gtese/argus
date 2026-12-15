@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/behavior"
 	"github.com/gtese/argus/agent/internal/inventory"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
@@ -28,6 +29,10 @@ type RunOptions struct {
 var randomReader io.Reader = rand.Reader
 
 func BuildBatch(snapshot inventory.Snapshot, sequence uint64, previousHash string, options RunOptions) (v1.Batch, error) {
+	return BuildBatchWithBehavior(snapshot, nil, behavior.Coverage{Mode: "disabled"}, sequence, previousHash, options)
+}
+
+func BuildBatchWithBehavior(snapshot inventory.Snapshot, records []behavior.Record, coverage behavior.Coverage, sequence uint64, previousHash string, options RunOptions) (v1.Batch, error) {
 	if sequence == 0 {
 		return v1.Batch{}, errors.New("sequence must be positive")
 	}
@@ -43,7 +48,7 @@ func BuildBatch(snapshot inventory.Snapshot, sequence uint64, previousHash strin
 	if snapshot.NTPSynchronized {
 		trust = v1.ClockTrustReliable
 	}
-	events, err := snapshotEvents(snapshot, options.DeviceID, sequence, now, trust, options)
+	events, err := snapshotEvents(snapshot, records, coverage, options.DeviceID, sequence, now, trust, options)
 	if err != nil {
 		return v1.Batch{}, err
 	}
@@ -74,7 +79,7 @@ func BuildBatch(snapshot inventory.Snapshot, sequence uint64, previousHash strin
 	return batch, nil
 }
 
-func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint64, now time.Time, trust v1.ClockTrust, options RunOptions) ([]v1.Event, error) {
+func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Record, coverage behavior.Coverage, deviceID string, sequence uint64, now time.Time, trust v1.ClockTrust, options RunOptions) ([]v1.Event, error) {
 	host := v1.Host{Hostname: snapshot.Hostname, IP: snapshot.IP}
 	next := func(kind v1.EventKind, attributes map[string]string) (v1.Event, error) {
 		eventID, err := newID(now)
@@ -100,6 +105,7 @@ func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint6
 		intervalSeconds = 1
 	}
 	events := make([]v1.Event, 0, 4)
+	behaviorReasons := strings.Join(coverage.Reasons, ",")
 	specs := []struct {
 		kind       v1.EventKind
 		attributes map[string]string
@@ -116,6 +122,9 @@ func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint6
 			"available_updates":  strconv.Itoa(snapshot.AvailableUpdates),
 			"update_check":       snapshot.UpdateCheck,
 			"mounts":             formatMounts(snapshot.Mounts),
+			"behavior_mode":      coverage.Mode,
+			"behavior_degraded":  strconv.FormatBool(coverage.Degraded),
+			"behavior_reasons":   behaviorReasons,
 		}},
 		{v1.EventKindInventorySudo, map[string]string{
 			"uid_zero_accounts": strings.Join(snapshot.UIDZeroAccounts, ","),
@@ -148,7 +157,86 @@ func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint6
 		}
 		events = append(events, event)
 	}
+	if coverage.Degraded {
+		event, err := next(v1.EventKindClientDegraded, map[string]string{
+			"mode":    coverage.Mode,
+			"reasons": behaviorReasons,
+			"dropped": strconv.FormatUint(coverage.Dropped, 10),
+		})
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	for _, record := range behaviorRecords {
+		if len(events) >= 256 {
+			break
+		}
+		observedAt := record.ObservedAt.UTC()
+		if observedAt.IsZero() {
+			observedAt = now
+		}
+		event, err := next(record.Kind, cloneAttributes(record.Attributes))
+		if err != nil {
+			return nil, err
+		}
+		event.CollectedAt = observedAt
+		event.Actor = cloneActor(record.Actor)
+		event.Process = cloneProcess(record.Process)
+		event.Flow = cloneFlow(record.Flow)
+		if event.Process != nil {
+			event.Process.Args = v1.RedactArgs(event.Process.Args)
+			if len(event.Process.Args) > DefaultMaxArgs {
+				event.Process.Args = event.Process.Args[:DefaultMaxArgs]
+			}
+		}
+		if event.Flow != nil && event.Flow.DomainVisibility == "" {
+			event.Flow.DomainVisibility = v1.VisibilityUnknown
+		}
+		if err := event.Validate(); err != nil {
+			return nil, fmt.Errorf("validate behavior event: %w", err)
+		}
+		events = append(events, event)
+	}
 	return events, nil
+}
+
+const DefaultMaxArgs = behavior.DefaultMaxArgs
+
+func cloneActor(actor *v1.Actor) *v1.Actor {
+	if actor == nil {
+		return nil
+	}
+	value := *actor
+	return &value
+}
+
+func cloneProcess(process *v1.Process) *v1.Process {
+	if process == nil {
+		return nil
+	}
+	value := *process
+	value.Args = append([]string(nil), process.Args...)
+	return &value
+}
+
+func cloneFlow(flow *v1.Flow) *v1.Flow {
+	if flow == nil {
+		return nil
+	}
+	value := *flow
+	return &value
+}
+
+func cloneAttributes(attributes map[string]string) map[string]string {
+	if attributes == nil {
+		return nil
+	}
+	clone := make(map[string]string, len(attributes))
+	for key, value := range attributes {
+		clone[key] = value
+	}
+	return clone
 }
 
 func formatMounts(mounts []inventory.Mount) string {

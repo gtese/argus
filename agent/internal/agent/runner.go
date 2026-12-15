@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/behavior"
 	"github.com/gtese/argus/agent/internal/inventory"
 	"github.com/gtese/argus/agent/internal/state"
 	v1 "github.com/gtese/argus/contracts/v1"
@@ -24,6 +25,7 @@ type Runner struct {
 	Collector SnapshotCollector
 	Sender    BatchSender
 	Options   RunOptions
+	Behavior  behavior.Collector
 	RetryMin  time.Duration
 	RetryMax  time.Duration
 }
@@ -84,11 +86,12 @@ func (r *Runner) loadOrBuildPending(ctx context.Context, cursor state.Cursor) (v
 			return v1.Batch{}, fmt.Errorf("pending batch sequence %d is inconsistent with cursor %d", firstSequence, cursor.NextSequence)
 		}
 	}
+	records, coverage := r.collectBehavior(ctx)
 	snapshot, err := r.Collector.Collect(ctx)
 	if err != nil {
 		return v1.Batch{}, fmt.Errorf("collect inventory: %w", err)
 	}
-	batch, err := BuildBatch(snapshot, cursor.NextSequence, cursor.PrevHash, r.Options)
+	batch, err := BuildBatchWithBehavior(snapshot, records, coverage, cursor.NextSequence, cursor.PrevHash, r.Options)
 	if err != nil {
 		return v1.Batch{}, err
 	}
@@ -99,6 +102,11 @@ func (r *Runner) loadOrBuildPending(ctx context.Context, cursor state.Cursor) (v
 }
 
 func (r *Runner) Run(ctx context.Context) error {
+	if r.Behavior != nil {
+		if err := r.Behavior.Start(ctx); err != nil {
+			log.Printf("argus-agent: behavior collector start failed, continuing degraded: %v", err)
+		}
+	}
 	interval := r.Options.Interval
 	if interval <= 0 {
 		interval = time.Minute
@@ -152,6 +160,22 @@ func (r *Runner) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+}
+
+func (r *Runner) collectBehavior(ctx context.Context) ([]behavior.Record, behavior.Coverage) {
+	if r.Behavior == nil {
+		return nil, behavior.Coverage{Mode: "disabled"}
+	}
+	records, coverage, err := r.Behavior.Collect(ctx)
+	if err != nil {
+		coverage = behavior.DefaultCoverage()
+		coverage.Reasons = append(coverage.Reasons, "collector_error")
+		return nil, coverage
+	}
+	if coverage.Mode == "" {
+		coverage.Mode = "unknown"
+	}
+	return records, coverage
 }
 
 func nextSequence(b v1.Batch) uint64 {
