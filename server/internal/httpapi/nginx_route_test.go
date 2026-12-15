@@ -36,6 +36,7 @@ func TestNginxMTLSRoutesIncludeEventsFingerprintAndSignedReleases(t *testing.T) 
 			"ssl_verify_client on;",
 			"proxy_set_header X-Argus-Client-Verify $ssl_client_verify;",
 			"proxy_set_header X-Argus-Client-CN $argus_client_cn;",
+			"proxy_set_header X-Argus-Client-Cert $ssl_client_escaped_cert;",
 		} {
 			if required == "ssl_verify_client on;" {
 				if !strings.Contains(mtls[:strings.Index(mtls, "location ")], required) {

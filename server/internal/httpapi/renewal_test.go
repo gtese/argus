@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/gtese/argus/server/internal/store"
 )
 
-func enrollForRenewalTest(t *testing.T, env *testEnv) (string, string) {
+func enrollForRenewalTest(t *testing.T, env *testEnv) (string, string, string) {
 	t.Helper()
 	const token = "renewal-test-token"
 	hash := sha256.Sum256([]byte(token))
@@ -34,11 +35,12 @@ func enrollForRenewalTest(t *testing.T, env *testEnv) (string, string) {
 	}
 	var enrolled struct {
 		DeviceID string `json:"device_id"`
+		CertPEM  string `json:"certificate_pem"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&enrolled); err != nil {
 		t.Fatal(err)
 	}
-	return enrolled.DeviceID, csr
+	return enrolled.DeviceID, csr, enrolled.CertPEM
 }
 
 func renewalHeaders(deviceID string) map[string]string {
@@ -50,7 +52,7 @@ func renewalHeaders(deviceID string) map[string]string {
 
 func TestDeviceRenewalKeepsIdentityAndUpdatesPublicKey(t *testing.T) {
 	env := newTestEnv(t)
-	deviceID, _ := enrollForRenewalTest(t, env)
+	deviceID, _, _ := enrollForRenewalTest(t, env)
 	before, err := env.store.GetDevice(t.Context(), deviceID)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +102,7 @@ func TestDeviceRenewalKeepsIdentityAndUpdatesPublicKey(t *testing.T) {
 
 func TestDeviceRenewalRequiresVerifiedIdentity(t *testing.T) {
 	env := newTestEnv(t)
-	deviceID, _ := enrollForRenewalTest(t, env)
+	deviceID, _, _ := enrollForRenewalTest(t, env)
 	_, csr := makeCSR(t)
 	cases := []struct {
 		name    string
@@ -118,5 +120,19 @@ func TestDeviceRenewalRequiresVerifiedIdentity(t *testing.T) {
 				t.Fatalf("status = %d, want 401", resp.StatusCode)
 			}
 		})
+	}
+}
+
+func TestDeviceRenewalRejectsDifferentClientCertificateForSameCN(t *testing.T) {
+	env := newTestEnv(t)
+	deviceID, _, _ := enrollForRenewalTest(t, env)
+	_, otherCertPEM, _ := enrollForRenewalTest(t, env)
+	_, csr := makeCSR(t)
+	headers := renewalHeaders(deviceID)
+	headers["X-Argus-Client-Cert"] = url.PathEscape(otherCertPEM)
+	resp := perform(t, env.agent, http.MethodPost, "/agent/v1/renew",
+		map[string]any{"csr_pem": csr}, headers)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
 	}
 }

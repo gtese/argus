@@ -8,12 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -676,9 +678,16 @@ func (s *server) renewDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid renewal request")
 		return
 	}
-	if _, err := s.Store.GetDevice(r.Context(), deviceID); err != nil {
+	device, err := s.Store.GetDevice(r.Context(), deviceID)
+	if err != nil {
 		s.audit(r.Context(), "device:"+deviceID, "device.renew", deviceID, "denied", map[string]any{"reason": "unknown_device"})
 		writeError(w, http.StatusUnauthorized, "unknown_device", "device is not enrolled")
+		return
+	}
+	certFingerprint, err := clientCertificateFingerprint(r)
+	if err != nil || certFingerprint != "" && !strings.EqualFold(certFingerprint, device.CertificateFingerprint) {
+		s.audit(r.Context(), "device:"+deviceID, "device.renew", deviceID, "denied", map[string]any{"reason": "certificate_mismatch"})
+		writeError(w, http.StatusForbidden, "certificate_mismatch", "client certificate does not match enrolled device")
 		return
 	}
 	publicKeyPEM, err := s.Issuer.PublicKeyFromCSR([]byte(request.CSRPEM))
@@ -805,6 +814,11 @@ func (s *server) ingest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unknown_device", "device is not enrolled")
 		return
 	}
+	certFingerprint, err := clientCertificateFingerprint(r)
+	if err != nil || certFingerprint != "" && !strings.EqualFold(certFingerprint, device.CertificateFingerprint) {
+		writeError(w, http.StatusForbidden, "certificate_mismatch", "client certificate does not match enrolled device")
+		return
+	}
 	if batchContainsUnredactedSecrets(batch) {
 		writeError(w, http.StatusBadRequest, "unredacted_secret", "event batch contains unredacted secret arguments")
 		return
@@ -836,6 +850,23 @@ func (s *server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func clientCertificateFingerprint(r *http.Request) (string, error) {
+	encoded := strings.TrimSpace(r.Header.Get("X-Argus-Client-Cert"))
+	if encoded == "" {
+		return "", nil
+	}
+	decoded, err := url.PathUnescape(encoded)
+	if err != nil {
+		return "", err
+	}
+	block, _ := pem.Decode([]byte(decoded))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", errors.New("client certificate header is not PEM")
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func batchContainsUnredactedSecrets(batch v1.Batch) bool {

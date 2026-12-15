@@ -229,3 +229,19 @@ the encrypted pending batch but before deleting the legacy file.
 At the default cap, entries are retained for at least 72 hours when the event
 volume fits. Collection continues while the platform is unreachable, and the
 uploader drains queued entries when connectivity returns.
+
+## Device certificate renewal
+
+Device certificates are issued for 90 days. At startup, and every six hours
+while running, the agent checks the local certificate and starts renewal when
+30 days or fewer remain.
+
+Renewal generates a new ECDSA P-256 key locally, submits only the CSR to
+`POST /agent/v1/renew` using the existing device mTLS certificate, validates
+the returned certificate identity, issuer, client-auth usage, public key and
+validity window, and then atomically replaces local enrollment files. A
+root-only rollback journal protects against a crash in the middle of the
+three-file replacement. If renewal fails, the current valid certificate and
+state remain active and monitoring continues. After a successful runtime
+renewal, the agent exits cleanly through its service cancel signal so systemd
+starts it again with the new private key and certificate.
