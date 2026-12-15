@@ -69,6 +69,12 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 	stopCancellation := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer stopCancellation()
 	stage := "/tmp/argus-deploy-" + job.ID
+	stageTransferred := false
+	defer func() {
+		if !stageTransferred {
+			d.cleanupStage(job, credential, stage)
+		}
+	}()
 	if _, err := d.run(ctx, client, "umask 077; mkdir -p "+shellQuote(stage)+"; chmod 0700 "+shellQuote(stage)); err != nil {
 		return "", fmt.Errorf("prepare staging directory: %w", err)
 	}
@@ -92,6 +98,7 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 	if err != nil {
 		return "", fmt.Errorf("install and enroll agent: %w", err)
 	}
+	stageTransferred = true
 	match := enrolledDevicePattern.FindStringSubmatch(installOutput)
 	if len(match) != 2 {
 		return "", errors.New("installer did not return an enrolled device id")
@@ -269,6 +276,17 @@ func (d *SSHDeployer) cleanupBackup(client *ssh.Client, jobID string, credential
 	ctx, cancel := context.WithTimeout(context.Background(), d.sessionTimeout())
 	defer cancel()
 	_, _ = d.runSudo(ctx, client, script, credential)
+}
+
+func (d *SSHDeployer) cleanupStage(job store.DeploymentJob, credential Credential, stage string) {
+	ctx, cancel := context.WithTimeout(context.Background(), d.sessionTimeout())
+	defer cancel()
+	client, err := d.connect(ctx, job, credential)
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	_, _ = d.run(ctx, client, "rm -rf -- "+shellQuote(stage))
 }
 
 func (d *SSHDeployer) connect(ctx context.Context, job store.DeploymentJob, credential Credential) (*ssh.Client, error) {
