@@ -7,7 +7,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-ExecStart=/usr/local/bin/argus-agent run --server https://sec.tri.local:8443 --server-ca /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt --state-dir /var/lib/argus-agent --interval 60s --update-check-interval 30s --update-activation-window 90s
+ExecStart=/usr/local/bin/argus-agent run --server https://sec.tri.local:8443 --server-ca /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt --state-dir /var/lib/argus-agent --interval 60s --behavior-interval 60s --update-check-interval 30s --update-activation-window 90s
 Restart=on-failure
 RestartSec=15s
 StateDirectory=argus-agent
