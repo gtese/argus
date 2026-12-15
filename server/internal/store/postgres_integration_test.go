@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -343,7 +344,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	pageEvents := []v1.Event{contentEvent2}
 	for i := 0; i < 3; i++ {
 		noise := v1.Event{
-			ID:            "0190f5be-6c00-7010-8000-" + fmt.Sprintf("%012x", now.UnixNano()+int64(i))[:12],
+			ID:            "0190f5be-6c00-7010-8000-" + fmt.Sprintf("%012x", uint64(now.UnixNano()+int64(i))&0xffffffffffff),
 			SchemaVersion: v1.SchemaVersion, DeviceID: device.ID,
 			Sequence: contentEvent2.Sequence + uint64(i+1), CollectedAt: now.Add(3*time.Hour + time.Duration(i)*time.Second),
 			ClockTrust: v1.ClockTrustReliable, Kind: v1.EventKindProcessExec,
@@ -402,5 +403,94 @@ func TestPostgresStoreIntegration(t *testing.T) {
 		if len(listed.Digests) != 0 {
 			t.Fatalf("admin bundle listing exposed digests: %#v", listed)
 		}
+	}
+}
+
+func TestPostgresRuleAlertsAndBaselinesIntegration(t *testing.T) {
+	dsn := os.Getenv("ARGUS_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("ARGUS_TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	repository, err := OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	suffixBytes := make([]byte, 6)
+	_, _ = rand.Read(suffixBytes)
+	suffix := hex.EncodeToString(suffixBytes)
+	now := time.Now().UTC().Truncate(time.Second)
+	tokenHash := "rule-token-" + suffix
+	if err := repository.CreateEnrollmentToken(ctx, EnrollmentToken{
+		TokenHash: tokenHash, Label: "rule-test", CreatedBy: "system", ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	device, err := repository.EnrollDevice(ctx, tokenHash, Device{
+		ID:       "0190f5be-6c00-7100-8000-" + fmt.Sprintf("%012x", now.UnixNano())[:12],
+		Hostname: "rule-" + suffix, IP: "172.16.50.135", AgentVersion: "0.2.1",
+		PublicKeyPEM: "key", CertificateFingerprint: "fingerprint", EnrolledAt: now,
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := RuleBaseline{
+		DeviceID: device.ID, Kind: string(v1.EventKindInventorySudo),
+		Payload: `{"sudo_members":"user"}`, UpdatedAt: now,
+	}
+	if err := repository.SaveRuleBaseline(ctx, baseline); err != nil {
+		t.Fatal(err)
+	}
+	loadedBaseline, err := repository.GetRuleBaseline(ctx, device.ID, baseline.Kind)
+	var loadedPayload, savedPayload map[string]any
+	if err == nil {
+		err = json.Unmarshal([]byte(loadedBaseline.Payload), &loadedPayload)
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(baseline.Payload), &savedPayload)
+	}
+	if err != nil || !reflect.DeepEqual(loadedPayload, savedPayload) {
+		t.Fatalf("GetRuleBaseline = %#v, %v", loadedBaseline, err)
+	}
+
+	first, err := repository.UpsertAlert(ctx, Alert{
+		DedupeKey: "client_offline:" + device.ID, Kind: "client_offline", Severity: "high",
+		Title: "offline", Message: "test offline", DeviceID: device.ID,
+		Evidence: map[string]any{"age": 901},
+	}, now, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := repository.UpsertAlert(ctx, Alert{
+		DedupeKey: first.DedupeKey, Kind: first.Kind, Severity: "high",
+		Title: "offline", DeviceID: device.ID, Evidence: map[string]any{"age": 961},
+	}, now.Add(time.Minute), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != first.ID || again.OccurrenceCount != 1 || again.DestinationIP != "" {
+		t.Fatalf("deduplicated alert = %#v, first=%#v", again, first)
+	}
+	if _, err := repository.CloseAlert(ctx, first.ID, "admin", "reviewed", now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	closedResult, err := repository.UpsertAlert(ctx, Alert{
+		DedupeKey: first.DedupeKey, Kind: first.Kind, Severity: "high", DeviceID: device.ID,
+	}, now.Add(3*time.Minute), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closedResult.ID != first.ID || closedResult.Status != "closed" {
+		t.Fatalf("closed alert reopened inside window: %#v", closedResult)
+	}
+	reopened, err := repository.UpsertAlert(ctx, Alert{
+		DedupeKey: first.DedupeKey, Kind: first.Kind, Severity: "high", DeviceID: device.ID,
+	}, now.Add(10*time.Minute), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.ID == first.ID || reopened.Status != "open" {
+		t.Fatalf("offline alert did not reopen after window: %#v", reopened)
 	}
 }

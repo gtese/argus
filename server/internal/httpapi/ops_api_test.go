@@ -192,3 +192,44 @@ func TestScanScopeRejectsArbitraryCIDR(t *testing.T) {
 		t.Fatalf("arbitrary scan CIDR status = %d", resp.StatusCode)
 	}
 }
+
+func TestDeletingSavedCredentialCreatesRevocationAlertWithoutSecret(t *testing.T) {
+	env, ops, _ := newOpsTestEnv(t)
+	cookie := env.login(t)
+	credentialID := "0190f5be-6c00-7000-8000-000000000202"
+	if err := ops.CreateCredential(context.Background(), store.SavedCredential{
+		ID: credentialID, Label: "pilot-admin", Host: "172.16.50.135", Port: 22,
+		Username: "deployer", AuthType: "password", SudoMode: "same_password",
+		SecretCiphertext: []byte("ciphertext-material"), SecretNonce: []byte("nonce-material"),
+		CreatedBy: "admin", CreatedAt: env.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := perform(t, env.admin, http.MethodDelete, "/api/v1/credentials/"+credentialID, map[string]string{
+		"reason": "host retired",
+	}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete credential status = %d", resp.StatusCode)
+	}
+	alerts, err := env.store.ListAlerts(context.Background(), "open", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, alert := range alerts {
+		if alert.Kind != "credential_revoked" {
+			continue
+		}
+		found = true
+		if alert.Resource != "172.16.50.135" || alert.Subject != "deployer" || alert.Evidence["reason"] != "host retired" {
+			t.Fatalf("revocation alert = %#v", alert)
+		}
+		encoded, _ := json.Marshal(alert)
+		if strings.Contains(string(encoded), "ciphertext-material") || strings.Contains(string(encoded), "nonce-material") {
+			t.Fatalf("credential material leaked into alert: %s", encoded)
+		}
+	}
+	if !found {
+		t.Fatalf("no credential_revoked alert in %#v", alerts)
+	}
+}

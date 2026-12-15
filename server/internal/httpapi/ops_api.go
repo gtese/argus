@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -178,6 +179,15 @@ func (s *server) deleteCredential(w http.ResponseWriter, r *http.Request, userna
 		writeError(w, http.StatusBadRequest, "invalid_request", "reason is required and must not exceed 500 bytes")
 		return
 	}
+	credential, err := s.Ops.GetCredential(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "credential not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load credential")
+		return
+	}
 	if err := s.Ops.DeleteCredential(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "credential not found")
@@ -187,6 +197,23 @@ func (s *server) deleteCredential(w http.ResponseWriter, r *http.Request, userna
 		return
 	}
 	s.audit(r.Context(), username, "credential.delete", id, "allowed", map[string]any{"reason": request.Reason})
+	now := s.Now()
+	if s.Store != nil {
+		if _, alertErr := s.Store.UpsertAlert(r.Context(), store.Alert{
+			DedupeKey: "credential_revoked:" + id, Kind: "credential_revoked", Severity: "medium",
+			Title:   "Administrative credential revoked",
+			Message: fmt.Sprintf("Saved credential %q for %s was deleted", credential.Label, credential.Host),
+			Subject: credential.Username, Resource: credential.Host,
+			Evidence: map[string]any{
+				"credential_id": id, "label": credential.Label, "host": credential.Host,
+				"username": credential.Username, "reason": request.Reason, "revoked_by": username,
+			},
+			OccurrenceCount: 1,
+		}, now, 24*time.Hour); alertErr != nil {
+			writeError(w, http.StatusInternalServerError, "alert_audit_failed", "credential was deleted but the revocation alert could not be recorded")
+			return
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

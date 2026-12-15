@@ -25,6 +25,7 @@ import (
 	"github.com/gtese/argus/server/internal/httpapi"
 	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
+	"github.com/gtese/argus/server/internal/rules"
 	"github.com/gtese/argus/server/internal/store"
 	"github.com/gtese/argus/server/internal/vault"
 )
@@ -268,6 +269,13 @@ func runServer() error {
 	signal.Notify(done, syscall.SIGINT, syscall.SIGTERM)
 	workerCtx, stopWorkers := context.WithCancel(context.Background())
 	defer stopWorkers()
+	alertEngine := rules.New(repository, repository, rules.Config{
+		Interval: cfg.AlertInterval, OfflineAfter: cfg.ClientOfflineAfter,
+		CertificateWindow: cfg.CertificateWarning, QueueWarning: cfg.QueueWarningPercent,
+	})
+	go alertEngine.Run(workerCtx, func(runErr error) {
+		log.Printf("argus alert rules failed: %v", runErr)
+	})
 	if archiveManager != nil {
 		go func() {
 			ticker := time.NewTicker(cfg.ArchiveInterval)

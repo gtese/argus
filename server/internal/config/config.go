@@ -44,6 +44,10 @@ type Config struct {
 	ReleaseDirectory     string
 	ReleasePublicKey     string
 	CredentialMasterKey  string
+	AlertInterval        time.Duration
+	ClientOfflineAfter   time.Duration
+	CertificateWarning   time.Duration
+	QueueWarningPercent  float64
 }
 
 func Load(getenv func(string) string) (Config, error) {
@@ -141,6 +145,34 @@ func Load(getenv func(string) string) (Config, error) {
 	if platformIP == "" {
 		platformIP = "172.16.50.110"
 	}
+	alertInterval := time.Minute
+	if raw := strings.TrimSpace(getenv("ARGUS_ALERT_INTERVAL")); raw != "" {
+		alertInterval, err = time.ParseDuration(raw)
+		if err != nil || alertInterval < time.Second {
+			return Config{}, fmt.Errorf("ARGUS_ALERT_INTERVAL must be a duration of at least 1s")
+		}
+	}
+	clientOfflineAfter := 15 * time.Minute
+	if raw := strings.TrimSpace(getenv("ARGUS_CLIENT_OFFLINE_AFTER")); raw != "" {
+		clientOfflineAfter, err = time.ParseDuration(raw)
+		if err != nil || clientOfflineAfter < time.Minute {
+			return Config{}, fmt.Errorf("ARGUS_CLIENT_OFFLINE_AFTER must be a duration of at least 1m")
+		}
+	}
+	certificateWarning := 30 * 24 * time.Hour
+	if raw := strings.TrimSpace(getenv("ARGUS_CERTIFICATE_WARNING")); raw != "" {
+		certificateWarning, err = time.ParseDuration(raw)
+		if err != nil || certificateWarning <= 0 {
+			return Config{}, fmt.Errorf("ARGUS_CERTIFICATE_WARNING must be a positive duration")
+		}
+	}
+	queueWarning := 80.0
+	if raw := strings.TrimSpace(getenv("ARGUS_QUEUE_WARNING_PERCENT")); raw != "" {
+		queueWarning, err = strconv.ParseFloat(raw, 64)
+		if err != nil || queueWarning <= 0 || queueWarning > 100 {
+			return Config{}, fmt.Errorf("ARGUS_QUEUE_WARNING_PERCENT must be in (0,100]")
+		}
+	}
 	return Config{
 		ListenAddr: adminAddr, AdminAddr: adminAddr, AgentAddr: agentAddr,
 		DatabaseURL:   strings.TrimSpace(getenv("ARGUS_DATABASE_URL")),
@@ -163,6 +195,8 @@ func Load(getenv func(string) string) (Config, error) {
 		ReleaseDirectory:    strings.TrimSpace(getenv("ARGUS_RELEASE_DIR")),
 		ReleasePublicKey:    strings.TrimSpace(getenv("ARGUS_RELEASE_PUBLIC_KEY")),
 		CredentialMasterKey: strings.TrimSpace(getenv("ARGUS_CREDENTIAL_MASTER_KEY")),
+		AlertInterval:       alertInterval, ClientOfflineAfter: clientOfflineAfter,
+		CertificateWarning: certificateWarning, QueueWarningPercent: queueWarning,
 	}, nil
 }
 

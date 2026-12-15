@@ -91,24 +91,34 @@ type DestinationRule struct {
 }
 
 type Alert struct {
-	ID                string    `json:"id"`
-	DedupeKey         string    `json:"-"`
-	Kind              string    `json:"kind"`
-	Severity          string    `json:"severity"`
-	Status            string    `json:"status"`
-	Title             string    `json:"title"`
-	Message           string    `json:"message"`
-	DeviceID          string    `json:"device_id"`
-	Actor             string    `json:"actor"`
-	Process           string    `json:"process"`
-	DestinationIP     string    `json:"destination_ip"`
-	DestinationDomain string    `json:"destination_domain"`
-	FirstSeenAt       time.Time `json:"first_seen_at"`
-	LastSeenAt        time.Time `json:"last_seen_at"`
-	OccurrenceCount   int64     `json:"occurrence_count"`
-	LastEventID       string    `json:"last_event_id"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                string         `json:"id"`
+	DedupeKey         string         `json:"-"`
+	Kind              string         `json:"kind"`
+	Severity          string         `json:"severity"`
+	Status            string         `json:"status"`
+	Title             string         `json:"title"`
+	Message           string         `json:"message"`
+	DeviceID          string         `json:"device_id"`
+	Actor             string         `json:"actor"`
+	Process           string         `json:"process"`
+	Subject           string         `json:"subject,omitempty"`
+	Resource          string         `json:"resource,omitempty"`
+	DestinationIP     string         `json:"destination_ip"`
+	DestinationDomain string         `json:"destination_domain"`
+	Evidence          map[string]any `json:"evidence,omitempty"`
+	FirstSeenAt       time.Time      `json:"first_seen_at"`
+	LastSeenAt        time.Time      `json:"last_seen_at"`
+	OccurrenceCount   int64          `json:"occurrence_count"`
+	LastEventID       string         `json:"last_event_id"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+}
+
+type RuleBaseline struct {
+	DeviceID  string
+	Kind      string
+	Payload   string
+	UpdatedAt time.Time
 }
 
 type AlertTransition struct {
@@ -145,6 +155,9 @@ type Store interface {
 	CreateDestinationRule(context.Context, DestinationRule) (DestinationRule, error)
 	DeleteDestinationRule(context.Context, string, string, string, time.Time) (DestinationRule, error)
 	ListAlerts(context.Context, string, int) ([]Alert, error)
+	UpsertAlert(context.Context, Alert, time.Time, time.Duration) (Alert, error)
+	GetRuleBaseline(context.Context, string, string) (RuleBaseline, error)
+	SaveRuleBaseline(context.Context, RuleBaseline) error
 	AcknowledgeAlert(context.Context, string, string, string, time.Time) (Alert, error)
 	CloseAlert(context.Context, string, string, string, time.Time) (Alert, error)
 }

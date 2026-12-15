@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLoadUsesSafeDefaults(t *testing.T) {
 	cfg, err := Load(func(string) string { return "" })
@@ -12,6 +15,38 @@ func TestLoadUsesSafeDefaults(t *testing.T) {
 	}
 	if cfg.AllowedOrigin != "https://sec.tri.local" {
 		t.Fatalf("AllowedOrigin = %q", cfg.AllowedOrigin)
+	}
+	if cfg.AlertInterval.String() != "1m0s" || cfg.ClientOfflineAfter.String() != "15m0s" ||
+		cfg.CertificateWarning.String() != "720h0m0s" || cfg.QueueWarningPercent != 80 {
+		t.Fatalf("alert rule defaults = %#v", cfg)
+	}
+}
+
+func TestLoadParsesAlertRuleThresholds(t *testing.T) {
+	values := map[string]string{
+		"ARGUS_ALERT_INTERVAL":        "10s",
+		"ARGUS_CLIENT_OFFLINE_AFTER":  "20m",
+		"ARGUS_CERTIFICATE_WARNING":   "168h",
+		"ARGUS_QUEUE_WARNING_PERCENT": "75.5",
+	}
+	cfg, err := Load(func(key string) string { return values[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AlertInterval != 10*time.Second || cfg.ClientOfflineAfter != 20*time.Minute ||
+		cfg.CertificateWarning != 168*time.Hour || cfg.QueueWarningPercent != 75.5 {
+		t.Fatalf("alert rule config = %#v", cfg)
+	}
+}
+
+func TestLoadRejectsInvalidAlertRuleThreshold(t *testing.T) {
+	if _, err := Load(func(key string) string {
+		if key == "ARGUS_QUEUE_WARNING_PERCENT" {
+			return "101"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("Load accepted queue threshold above 100")
 	}
 }
 

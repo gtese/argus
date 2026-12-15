@@ -36,6 +36,7 @@ type MemoryStore struct {
 	alerts           map[string]Alert
 	alertOrder       []string
 	transitions      []AlertTransition
+	baselines        map[string]RuleBaseline
 	fingerprints     map[string]FingerprintBundle
 	fingerprintOrder []string
 	archives         map[string]ArchiveSegment
@@ -55,6 +56,7 @@ func NewMemoryStore() *MemoryStore {
 		eventIDs:     make(map[string]struct{}),
 		rules:        make(map[string]DestinationRule),
 		alerts:       make(map[string]Alert),
+		baselines:    make(map[string]RuleBaseline),
 		fingerprints: make(map[string]FingerprintBundle),
 		archives:     make(map[string]ArchiveSegment),
 	}
@@ -422,6 +424,100 @@ func (m *MemoryStore) DeleteDestinationRule(_ context.Context, id, actor, reason
 	}
 	delete(m.rules, id)
 	return rule, nil
+}
+
+func (m *MemoryStore) UpsertAlert(_ context.Context, candidate Alert, now time.Time, window time.Duration) (Alert, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if candidate.DedupeKey == "" || candidate.Kind == "" {
+		return Alert{}, ErrInvalidEvidence
+	}
+	for id, existing := range m.alerts {
+		if existing.DedupeKey != candidate.DedupeKey || existing.Kind != candidate.Kind {
+			continue
+		}
+		if existing.Status == "closed" {
+			if window > 0 && !existing.UpdatedAt.Before(now.Add(-window)) {
+				return existing, nil
+			}
+			continue
+		}
+		if window > 0 && existing.LastSeenAt.Before(now.Add(-window)) {
+			continue
+		}
+		existing.LastSeenAt = now
+		existing.UpdatedAt = now
+		if candidate.Severity != "" {
+			existing.Severity = candidate.Severity
+		}
+		if candidate.OccurrenceCount > 0 {
+			existing.OccurrenceCount += candidate.OccurrenceCount
+		}
+		if candidate.Title != "" {
+			existing.Title = candidate.Title
+		}
+		if candidate.Message != "" {
+			existing.Message = candidate.Message
+		}
+		if candidate.Evidence != nil {
+			existing.Evidence = cloneEvidence(candidate.Evidence)
+		}
+		if candidate.LastEventID != "" {
+			existing.LastEventID = candidate.LastEventID
+		}
+		m.alerts[id] = existing
+		return existing, nil
+	}
+	if candidate.ID == "" {
+		id, err := newUUID()
+		if err != nil {
+			return Alert{}, err
+		}
+		candidate.ID = id
+	}
+	candidate.Status = "open"
+	candidate.FirstSeenAt = now
+	candidate.LastSeenAt = now
+	candidate.CreatedAt = now
+	candidate.UpdatedAt = now
+	if candidate.OccurrenceCount <= 0 {
+		candidate.OccurrenceCount = 1
+	}
+	candidate.Evidence = cloneEvidence(candidate.Evidence)
+	m.alerts[candidate.ID] = candidate
+	m.alertOrder = append(m.alertOrder, candidate.ID)
+	return candidate, nil
+}
+
+func (m *MemoryStore) GetRuleBaseline(_ context.Context, deviceID, kind string) (RuleBaseline, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	value, ok := m.baselines[deviceID+"\x00"+kind]
+	if !ok {
+		return RuleBaseline{}, ErrNotFound
+	}
+	return value, nil
+}
+
+func (m *MemoryStore) SaveRuleBaseline(_ context.Context, baseline RuleBaseline) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if baseline.DeviceID == "" || baseline.Kind == "" {
+		return ErrInvalidEvidence
+	}
+	m.baselines[baseline.DeviceID+"\x00"+baseline.Kind] = baseline
+	return nil
+}
+
+func cloneEvidence(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
 }
 
 func (m *MemoryStore) ListAlerts(_ context.Context, status string, limit int) ([]Alert, error) {

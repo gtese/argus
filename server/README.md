@@ -168,3 +168,29 @@ The deployment worker creates the one-time enrollment token internally,
 uploads the verified agent, CA, and unit to a mode-0700 temporary directory,
 runs mTLS enrollment, enables/starts the systemd service, waits for the first
 heartbeat, and removes staging files on both success and failure.
+
+## Phase 7 alert rules
+
+The background rule engine evaluates every minute by default:
+
+- inventory baselines for sudo/root-equivalent accounts, sudoers digests and
+  firewall state; first observations establish baselines and do not alert;
+- newly added root-equivalent accounts, sudoers/group changes, firewall
+  changes, newly allowed firewall ports and optional non-loopback listener
+  entries when supplied in inventory;
+- client offline after 15 minutes, certificate expiry within 30 days,
+  encrypted spool usage at or above 80%, dropped events, and quarantined
+  corrupt spool entries;
+- asset IP mismatches, failed scan/deployment/archive jobs, administrative
+  credential failures, host-key mismatches and credential revocation events.
+
+Patch state remains display-only and does not generate alerts. Alert evidence
+contains bounded metadata only; saved credential material is never included.
+The background rule engine is monitor-only and does not modify hosts.
+
+Optional environment settings:
+
+- `ARGUS_ALERT_INTERVAL` — default `1m`, minimum `1s`;
+- `ARGUS_CLIENT_OFFLINE_AFTER` — default `15m`, minimum `1m`;
+- `ARGUS_CERTIFICATE_WARNING` — default `720h` (30 days);
+- `ARGUS_QUEUE_WARNING_PERCENT` — default `80`, range `(0,100]`.

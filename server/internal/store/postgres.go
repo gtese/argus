@@ -60,6 +60,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{5, "migrations/0005_fingerprint_current_order.sql"},
 		{6, "migrations/0006_scan_deploy.sql"},
 		{7, "migrations/0007_release_telemetry.sql"},
+		{8, "migrations/0008_alert_rules.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -577,9 +578,11 @@ func (s *Postgres) DeleteDestinationRule(ctx context.Context, id, actor, reason 
 func (s *Postgres) ListAlerts(ctx context.Context, status string, limit int) ([]Alert, error) {
 	query := `
 		SELECT id::text, dedupe_key, kind, severity, status, title, message,
-		       device_id::text, actor, process, host(destination_ip),
+		       COALESCE(device_id::text, ''), actor, process,
+		       COALESCE(host(destination_ip), ''),
 		       destination_domain, first_seen_at, last_seen_at, occurrence_count,
-		       COALESCE(last_event_id::text, ''), created_at, updated_at
+		       COALESCE(last_event_id::text, ''), created_at, updated_at,
+		       subject, resource, evidence
 		FROM alerts`
 	args := []any{}
 	if status != "" && status != "all" {
@@ -603,6 +606,163 @@ func (s *Postgres) ListAlerts(ctx context.Context, status string, limit int) ([]
 	return out, rows.Err()
 }
 
+func (s *Postgres) UpsertAlert(ctx context.Context, candidate Alert, now time.Time, window time.Duration) (Alert, error) {
+	if candidate.DedupeKey == "" || candidate.Kind == "" {
+		return Alert{}, ErrInvalidEvidence
+	}
+	evidence, err := json.Marshal(candidate.Evidence)
+	if err != nil {
+		return Alert{}, err
+	}
+	if candidate.Evidence == nil {
+		evidence = []byte(`{}`)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Alert{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, candidate.Kind+":"+candidate.DedupeKey); err != nil {
+		return Alert{}, err
+	}
+	var cutoff *time.Time
+	if window > 0 {
+		value := now.Add(-window)
+		cutoff = &value
+	}
+	var existingID, existingStatus string
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, status FROM alerts
+		WHERE dedupe_key=$1 AND kind=$2
+		  AND (($3::timestamptz IS NULL AND status <> 'closed')
+		       OR ($3::timestamptz IS NOT NULL AND GREATEST(last_seen_at, updated_at) >= $3))
+		ORDER BY CASE WHEN status='closed' THEN 1 ELSE 0 END, GREATEST(last_seen_at, updated_at) DESC
+		LIMIT 1 FOR UPDATE`,
+		candidate.DedupeKey, candidate.Kind, cutoff).Scan(&existingID, &existingStatus)
+	if err == nil {
+		if existingStatus == "closed" {
+			row := tx.QueryRow(ctx, `
+				SELECT id::text, dedupe_key, kind, severity, status, title, message,
+				       COALESCE(device_id::text, ''), actor, process,
+				       COALESCE(host(destination_ip), ''),
+				       destination_domain, first_seen_at, last_seen_at, occurrence_count,
+				       COALESCE(last_event_id::text, ''), created_at, updated_at,
+				       subject, resource, evidence
+				FROM alerts WHERE id=$1::uuid`, existingID)
+			alert, scanErr := scanAlert(row)
+			if scanErr != nil {
+				return Alert{}, scanErr
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return Alert{}, err
+			}
+			return alert, nil
+		}
+		increment := candidate.OccurrenceCount
+		if increment < 0 {
+			increment = 0
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE alerts SET last_seen_at=$2, updated_at=$2,
+			       occurrence_count=occurrence_count+$3,
+			       title=CASE WHEN $4='' THEN title ELSE $4 END,
+			       message=CASE WHEN $5='' THEN message ELSE $5 END,
+			       subject=CASE WHEN $6='' THEN subject ELSE $6 END,
+			       resource=CASE WHEN $7='' THEN resource ELSE $7 END,
+			       evidence=CASE WHEN $8::jsonb = '{}'::jsonb THEN evidence ELSE $8::jsonb END,
+			       severity=CASE WHEN $9='' THEN severity ELSE $9 END
+			WHERE id=$1::uuid`,
+			existingID, now, increment, candidate.Title, candidate.Message,
+			candidate.Subject, candidate.Resource, evidence, candidate.Severity); err != nil {
+			return Alert{}, err
+		}
+		row := tx.QueryRow(ctx, `
+			SELECT id::text, dedupe_key, kind, severity, status, title, message,
+			       COALESCE(device_id::text, ''), actor, process,
+			       COALESCE(host(destination_ip), ''),
+			       destination_domain, first_seen_at, last_seen_at, occurrence_count,
+			       COALESCE(last_event_id::text, ''), created_at, updated_at,
+			       subject, resource, evidence
+			FROM alerts WHERE id=$1::uuid`, existingID)
+		alert, scanErr := scanAlert(row)
+		if scanErr != nil {
+			return Alert{}, scanErr
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return Alert{}, err
+		}
+		return alert, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Alert{}, err
+	}
+	candidate.ID, err = newUUID()
+	if err != nil {
+		return Alert{}, err
+	}
+	candidate.Status = "open"
+	candidate.FirstSeenAt = now
+	candidate.LastSeenAt = now
+	candidate.CreatedAt = now
+	candidate.UpdatedAt = now
+	if candidate.OccurrenceCount <= 0 {
+		candidate.OccurrenceCount = 1
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO alerts(
+			id, dedupe_key, kind, severity, status, title, message,
+			device_id, actor, process, destination_ip, destination_domain,
+			first_seen_at, last_seen_at, occurrence_count, last_event_id,
+			created_at, updated_at, subject, resource, evidence
+		) VALUES (
+			$1::uuid, $2, $3, $4, 'open', $5, $6,
+			NULLIF($7, '')::uuid, $8, $9, NULLIF($10, '')::inet, $11,
+			$12, $12, $13, NULLIF($14, '')::uuid, $12, $12, $15, $16, $17::jsonb
+		)`,
+		candidate.ID, candidate.DedupeKey, candidate.Kind, candidate.Severity,
+		candidate.Title, candidate.Message, candidate.DeviceID, candidate.Actor,
+		candidate.Process, candidate.DestinationIP, candidate.DestinationDomain,
+		now, candidate.OccurrenceCount, candidate.LastEventID,
+		candidate.Subject, candidate.Resource, evidence)
+	if err != nil {
+		return Alert{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Alert{}, err
+	}
+	return candidate, nil
+}
+
+func (s *Postgres) GetRuleBaseline(ctx context.Context, deviceID, kind string) (RuleBaseline, error) {
+	var baseline RuleBaseline
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT device_id::text, kind, payload, updated_at
+		FROM rule_baselines WHERE device_id=$1::uuid AND kind=$2`,
+		deviceID, kind).Scan(&baseline.DeviceID, &baseline.Kind, &raw, &baseline.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RuleBaseline{}, ErrNotFound
+	}
+	if err != nil {
+		return RuleBaseline{}, err
+	}
+	baseline.Payload = string(raw)
+	return baseline, nil
+}
+
+func (s *Postgres) SaveRuleBaseline(ctx context.Context, baseline RuleBaseline) error {
+	if baseline.DeviceID == "" || baseline.Kind == "" || !json.Valid([]byte(baseline.Payload)) {
+		return ErrInvalidEvidence
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO rule_baselines(device_id, kind, payload, updated_at)
+		VALUES ($1::uuid, $2, $3::jsonb, $4)
+		ON CONFLICT (device_id, kind) DO UPDATE
+		SET payload=EXCLUDED.payload, updated_at=EXCLUDED.updated_at`,
+		baseline.DeviceID, baseline.Kind, baseline.Payload, baseline.UpdatedAt)
+	return err
+}
+
 func (s *Postgres) AcknowledgeAlert(ctx context.Context, id, actor, reason string, now time.Time) (Alert, error) {
 	return s.transitionAlert(ctx, id, "acknowledged", actor, reason, now)
 }
@@ -619,9 +779,11 @@ func (s *Postgres) transitionAlert(ctx context.Context, id, target, actor, reaso
 	defer func() { _ = tx.Rollback(ctx) }()
 	row := tx.QueryRow(ctx, `
 		SELECT id::text, dedupe_key, kind, severity, status, title, message,
-		       device_id::text, actor, process, host(destination_ip),
+		       COALESCE(device_id::text, ''), actor, process,
+		       COALESCE(host(destination_ip), ''),
 		       destination_domain, first_seen_at, last_seen_at, occurrence_count,
-		       COALESCE(last_event_id::text, ''), created_at, updated_at
+		       COALESCE(last_event_id::text, ''), created_at, updated_at,
+		       subject, resource, evidence
 		FROM alerts WHERE id=$1::uuid FOR UPDATE`, id)
 	alert, err := scanAlert(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -661,12 +823,17 @@ type alertScanner interface {
 
 func scanAlert(row alertScanner) (Alert, error) {
 	var alert Alert
+	var evidenceRaw []byte
 	err := row.Scan(
 		&alert.ID, &alert.DedupeKey, &alert.Kind, &alert.Severity, &alert.Status,
 		&alert.Title, &alert.Message, &alert.DeviceID, &alert.Actor, &alert.Process,
 		&alert.DestinationIP, &alert.DestinationDomain, &alert.FirstSeenAt,
 		&alert.LastSeenAt, &alert.OccurrenceCount, &alert.LastEventID,
-		&alert.CreatedAt, &alert.UpdatedAt,
+		&alert.CreatedAt, &alert.UpdatedAt, &alert.Subject, &alert.Resource,
+		&evidenceRaw,
 	)
+	if err == nil && len(evidenceRaw) > 0 {
+		err = json.Unmarshal(evidenceRaw, &alert.Evidence)
+	}
 	return alert, err
 }
