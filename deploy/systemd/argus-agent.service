@@ -1,0 +1,30 @@
+[Unit]
+Description=Argus Linux Server Security Agent
+Documentation=https://github.com/gtese/argus
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/argus-agent run --server https://sec.tri.local:8443 --server-ca /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt --state-dir /var/lib/argus-agent --interval 60s
+Restart=on-failure
+RestartSec=15s
+StateDirectory=argus-agent
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/argus-agent
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/eda/apps -/eda/workspace -/nas_cifs/pdk/
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
