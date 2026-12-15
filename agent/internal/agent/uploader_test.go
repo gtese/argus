@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +24,7 @@ import (
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
-func makeCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, []byte) {
+func makeCA(t *testing.T, commonName string) (*x509.Certificate, *ecdsa.PrivateKey, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -31,7 +33,7 @@ func makeCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, []byte) {
 	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(100),
-		Subject:               pkix.Name{CommonName: "Argus Test Root"},
+		Subject:               pkix.Name{CommonName: commonName},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(24 * time.Hour),
 		IsCA:                  true,
@@ -77,9 +79,10 @@ func makeCertificate(t *testing.T, cn string, ca *x509.Certificate, caKey *ecdsa
 }
 
 func TestUploaderUsesMutualTLSAndSignedBatch(t *testing.T) {
-	ca, caKey, caPEM := makeCA(t)
-	serverCertPEM, serverKey := makeCertificate(t, "localhost", ca, caKey, true)
-	clientCertPEM, clientKey := makeCertificate(t, "device-1", ca, caKey, false)
+	serverCA, serverCAKey, serverCAPEM := makeCA(t, "Argus Enterprise Server CA")
+	deviceCA, deviceCAKey, deviceCAPEM := makeCA(t, "Argus Device CA")
+	serverCertPEM, serverKey := makeCertificate(t, "localhost", serverCA, serverCAKey, true)
+	clientCertPEM, clientKey := makeCertificate(t, "device-1", deviceCA, deviceCAKey, false)
 	serverKeyDER, err := x509.MarshalPKCS8PrivateKey(serverKey)
 	if err != nil {
 		t.Fatal(err)
@@ -89,8 +92,12 @@ func TestUploaderUsesMutualTLSAndSignedBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(caPEM)
+	clientPool := x509.NewCertPool()
+	clientPool.AppendCertsFromPEM(deviceCAPEM)
+	serverCAFile := filepath.Join(t.TempDir(), "enterprise-server-ca.crt")
+	if err := os.WriteFile(serverCAFile, serverCAPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/agent/v1/events" {
 			http.NotFound(w, r)
@@ -116,7 +123,7 @@ func TestUploaderUsesMutualTLSAndSignedBatch(t *testing.T) {
 	server.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{serverTLSCert},
-		ClientCAs:    pool,
+		ClientCAs:    clientPool,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 	}
 	server.StartTLS()
@@ -128,8 +135,8 @@ func TestUploaderUsesMutualTLSAndSignedBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	client, err := NewMTLSClient(state.Enrollment{
-		DeviceID: "device-1", PrivateKey: clientKey, CertPEM: clientCertPEM, CAPEM: caPEM,
-	}, 5*time.Second)
+		DeviceID: "device-1", PrivateKey: clientKey, CertPEM: clientCertPEM, CAPEM: deviceCAPEM,
+	}, serverCAFile, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

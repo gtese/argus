@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ type Uploader struct {
 	Client    *http.Client
 }
 
-func NewMTLSClient(enrollment state.Enrollment, timeout time.Duration) (*http.Client, error) {
+func NewMTLSClient(enrollment state.Enrollment, serverCAFile string, timeout time.Duration) (*http.Client, error) {
 	keyDER, err := x509.MarshalPKCS8PrivateKey(enrollment.PrivateKey)
 	if err != nil {
 		return nil, fmt.Errorf("marshal client private key: %w", err)
@@ -38,17 +39,23 @@ func NewMTLSClient(enrollment state.Enrollment, timeout time.Duration) (*http.Cl
 	if err != nil {
 		return nil, fmt.Errorf("load client certificate: %w", err)
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(enrollment.CAPEM) {
-		return nil, errors.New("load CA certificate")
+	tlsConfig := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+	}
+	if serverCAFile != "" {
+		raw, err := os.ReadFile(serverCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read server CA certificate: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(raw) {
+			return nil, errors.New("server CA file does not contain a PEM certificate")
+		}
+		tlsConfig.RootCAs = roots
 	}
 	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			RootCAs:      roots,
-			Certificates: []tls.Certificate{cert},
-			ServerName:   "",
-		},
+		TLSClientConfig:   tlsConfig,
 		ForceAttemptHTTP2: true,
 	}
 	return &http.Client{Transport: transport, Timeout: timeout}, nil

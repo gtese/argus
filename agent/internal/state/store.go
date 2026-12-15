@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	v1 "github.com/gtese/argus/contracts/v1"
 )
 
 var ErrAlreadyEnrolled = errors.New("agent is already enrolled")
@@ -155,6 +157,71 @@ func (s *Store) SaveCursor(cursor Cursor) error {
 	return nil
 }
 
+func (s *Store) LoadPendingBatch() (*v1.Batch, error) {
+	path := filepath.Join(s.Dir, "pending-batch.json")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("stat pending batch: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("pending batch must be a regular file with no group or other permissions")
+	}
+	if info.Size() > 1<<20 {
+		return nil, errors.New("pending batch exceeds 1 MiB limit")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read pending batch: %w", err)
+	}
+	var batch v1.Batch
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		return nil, fmt.Errorf("parse pending batch: %w", err)
+	}
+	if err := batch.Validate(); err != nil {
+		return nil, fmt.Errorf("validate pending batch: %w", err)
+	}
+	return &batch, nil
+}
+
+func (s *Store) SavePendingBatch(batch v1.Batch) error {
+	if err := batch.Validate(); err != nil {
+		return fmt.Errorf("validate pending batch: %w", err)
+	}
+	if err := s.Ensure(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		return fmt.Errorf("encode pending batch: %w", err)
+	}
+	if err := atomicWrite(filepath.Join(s.Dir, "pending-batch.json"), append(raw, '\n'), 0o600); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ClearPendingBatch() error {
+	err := os.Remove(filepath.Join(s.Dir, "pending-batch.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("remove pending batch: %w", err)
+	}
+	dir, err := os.Open(s.Dir)
+	if err != nil {
+		return fmt.Errorf("open state directory for sync: %w", err)
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("sync state directory: %w", err)
+	}
+	return nil
+}
+
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".argus-*")
 	if err != nil {
@@ -184,6 +251,17 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("replace %s: %w", filepath.Base(path), err)
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("open directory for sync: %w", err)
+	}
+	if err := dir.Sync(); err != nil {
+		_ = dir.Close()
+		return fmt.Errorf("sync directory: %w", err)
+	}
+	if err := dir.Close(); err != nil {
+		return fmt.Errorf("close directory: %w", err)
 	}
 	remove = false
 	return nil

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -56,6 +58,7 @@ func runEnroll(args []string) error {
 	flags.SetOutput(os.Stderr)
 	serverURL := flags.String("server", "https://sec.tri.local", "Argus enrollment server URL")
 	token := flags.String("token", "", "one-time enrollment token")
+	tokenFile := flags.String("token-file", "", "file containing the one-time enrollment token")
 	stateDir := flags.String("state-dir", "/var/lib/argus-agent", "local state directory")
 	hostnameOverride := flags.String("hostname", "", "override hostname")
 	ipOverride := flags.String("ip", "", "override primary IP")
@@ -63,8 +66,9 @@ func runEnroll(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *token == "" {
-		return errors.New("--token is required")
+	enrollmentToken, err := readEnrollmentToken(*token, *tokenFile)
+	if err != nil {
+		return err
 	}
 	hostname := *hostnameOverride
 	if hostname == "" {
@@ -93,7 +97,7 @@ func runEnroll(args []string) error {
 		ServerURL: *serverURL,
 		Version:   Version,
 		Client:    client,
-	}).Enroll(context.Background(), *token, hostname, ip)
+	}).Enroll(context.Background(), enrollmentToken, hostname, ip)
 	if err != nil {
 		return err
 	}
@@ -109,6 +113,7 @@ func runAgent(args []string) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	serverURL := flags.String("server", "https://sec.tri.local:8443", "Argus mTLS event server URL")
+	serverCA := flags.String("server-ca", "", "optional CA certificate used to verify the Argus server certificate")
 	stateDir := flags.String("state-dir", "/var/lib/argus-agent", "local state directory")
 	interval := flags.Duration("interval", time.Minute, "inventory interval")
 	hostnameOverride := flags.String("hostname", "", "override hostname")
@@ -125,7 +130,7 @@ func runAgent(args []string) error {
 	if err != nil {
 		return err
 	}
-	httpClient, err := agent.NewMTLSClient(enrollment, 20*time.Second)
+	httpClient, err := agent.NewMTLSClient(enrollment, *serverCA, 20*time.Second)
 	if err != nil {
 		return err
 	}
@@ -169,6 +174,42 @@ func runAgent(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return runner.Run(ctx)
+}
+
+func readEnrollmentToken(token, tokenFile string) (string, error) {
+	if token != "" && tokenFile != "" {
+		return "", errors.New("use either --token or --token-file, not both")
+	}
+	if tokenFile != "" {
+		info, err := os.Lstat(tokenFile)
+		if err != nil {
+			return "", fmt.Errorf("stat token file: %w", err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+			return "", errors.New("token file must be a regular file with no group or other permissions")
+		}
+		if info.Size() > 4096 {
+			return "", errors.New("token file is too large")
+		}
+		raw, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return "", fmt.Errorf("read token file: %w", err)
+		}
+		token = strings.TrimSpace(string(raw))
+	} else if token == "" {
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4097))
+		if err != nil {
+			return "", fmt.Errorf("read token from stdin: %w", err)
+		}
+		if len(raw) > 4096 {
+			return "", errors.New("stdin token is too large")
+		}
+		token = strings.TrimSpace(string(raw))
+	}
+	if token == "" {
+		return "", errors.New("enrollment token is required via --token, --token-file, or stdin")
+	}
+	return token, nil
 }
 
 func enrollmentClient(caFile string) (*http.Client, error) {

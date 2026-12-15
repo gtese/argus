@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,8 @@ type RunOptions struct {
 	Key          *ecdsa.PrivateKey
 	Now          func() time.Time
 }
+
+var randomReader io.Reader = rand.Reader
 
 func BuildBatch(snapshot inventory.Snapshot, sequence uint64, previousHash string, options RunOptions) (v1.Batch, error) {
 	if sequence == 0 {
@@ -40,10 +43,17 @@ func BuildBatch(snapshot inventory.Snapshot, sequence uint64, previousHash strin
 	if snapshot.NTPSynchronized {
 		trust = v1.ClockTrustReliable
 	}
-	events := snapshotEvents(snapshot, options.DeviceID, sequence, now, trust, options)
+	events, err := snapshotEvents(snapshot, options.DeviceID, sequence, now, trust, options)
+	if err != nil {
+		return v1.Batch{}, err
+	}
+	batchID, err := newID(now)
+	if err != nil {
+		return v1.Batch{}, fmt.Errorf("generate batch ID: %w", err)
+	}
 	batch := v1.Batch{
 		SchemaVersion: v1.SchemaVersion,
-		BatchID:       newID(now),
+		BatchID:       batchID,
 		DeviceID:      options.DeviceID,
 		PrevChainHash: previousHash,
 		Events:        events,
@@ -64,11 +74,15 @@ func BuildBatch(snapshot inventory.Snapshot, sequence uint64, previousHash strin
 	return batch, nil
 }
 
-func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint64, now time.Time, trust v1.ClockTrust, options RunOptions) []v1.Event {
+func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint64, now time.Time, trust v1.ClockTrust, options RunOptions) ([]v1.Event, error) {
 	host := v1.Host{Hostname: snapshot.Hostname, IP: snapshot.IP}
-	next := func(kind v1.EventKind, attributes map[string]string) v1.Event {
+	next := func(kind v1.EventKind, attributes map[string]string) (v1.Event, error) {
+		eventID, err := newID(now)
+		if err != nil {
+			return v1.Event{}, fmt.Errorf("generate event ID: %w", err)
+		}
 		event := v1.Event{
-			ID:            newID(now),
+			ID:            eventID,
 			SchemaVersion: v1.SchemaVersion,
 			DeviceID:      deviceID,
 			Sequence:      sequence,
@@ -79,14 +93,18 @@ func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint6
 			Attributes:    attributes,
 		}
 		sequence++
-		return event
+		return event, nil
 	}
 	intervalSeconds := int64(options.Interval / time.Second)
 	if intervalSeconds < 1 {
 		intervalSeconds = 1
 	}
-	events := []v1.Event{
-		next(v1.EventKindClientHeartbeat, map[string]string{
+	events := make([]v1.Event, 0, 4)
+	specs := []struct {
+		kind       v1.EventKind
+		attributes map[string]string
+	}{
+		{v1.EventKindClientHeartbeat, map[string]string{
 			"agent_version":      options.AgentVersion,
 			"interval_seconds":   strconv.FormatInt(intervalSeconds, 10),
 			"ntp_synchronized":   strconv.FormatBool(snapshot.NTPSynchronized),
@@ -98,14 +116,14 @@ func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint6
 			"available_updates":  strconv.Itoa(snapshot.AvailableUpdates),
 			"update_check":       snapshot.UpdateCheck,
 			"mounts":             formatMounts(snapshot.Mounts),
-		}),
-		next(v1.EventKindInventorySudo, map[string]string{
+		}},
+		{v1.EventKindInventorySudo, map[string]string{
 			"uid_zero_accounts": strings.Join(snapshot.UIDZeroAccounts, ","),
 			"sudo_members":      strings.Join(snapshot.SudoMembers, ","),
 			"sudoers_files":     strconv.Itoa(snapshot.SudoersFiles),
 			"sudoers_digest":    snapshot.SudoersDigest,
-		}),
-		next(v1.EventKindInventoryFW, map[string]string{
+		}},
+		{v1.EventKindInventoryFW, map[string]string{
 			"service_active":  snapshot.Firewall.ServiceActive,
 			"zone":            snapshot.Firewall.Zone,
 			"target":          snapshot.Firewall.Target,
@@ -114,16 +132,23 @@ func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint6
 			"rich_rule_count": strconv.Itoa(snapshot.Firewall.RichRuleCount),
 			"rule_engine":     snapshot.Firewall.RuleEngine,
 			"rule_count":      strconv.Itoa(snapshot.Firewall.RuleCount),
-		}),
-		next(v1.EventKindInventoryPatch, map[string]string{
+		}},
+		{v1.EventKindInventoryPatch, map[string]string{
 			"installed_packages": strconv.Itoa(snapshot.InstalledPackages),
 			"available_updates":  strconv.Itoa(snapshot.AvailableUpdates),
 			"update_check":       snapshot.UpdateCheck,
 			"reboot_required":    strconv.FormatBool(snapshot.RebootRequired),
 			"kernel_version":     snapshot.KernelVersion,
-		}),
+		}},
 	}
-	return events
+	for _, spec := range specs {
+		event, err := next(spec.kind, spec.attributes)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, nil
 }
 
 func formatMounts(mounts []inventory.Mount) string {
@@ -158,9 +183,11 @@ func VerifyBatchSignature(key *ecdsa.PublicKey, batch v1.Batch) bool {
 	return ecdsa.VerifyASN1(key, digest, signature)
 }
 
-func newID(now time.Time) string {
+func newID(now time.Time) (string, error) {
 	var b [16]byte
-	_, _ = rand.Read(b[:])
+	if _, err := io.ReadFull(randomReader, b[:]); err != nil {
+		return "", fmt.Errorf("read cryptographic randomness: %w", err)
+	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
@@ -169,5 +196,5 @@ func newID(now time.Time) string {
 		uint16(b[6])<<8|uint16(b[7]),
 		uint16(b[8])<<8|uint16(b[9]),
 		uint64(b[10])<<40|uint64(b[11])<<32|uint64(b[12])<<24|uint64(b[13])<<16|uint64(b[14])<<8|uint64(b[15]),
-	)
+	), nil
 }

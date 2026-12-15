@@ -4,6 +4,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +33,55 @@ func testSnapshot() inventory.Snapshot {
 		UpdateCheck:       "ok",
 		NTPSynchronized:   true,
 	}
+}
+
+func TestBuildBatchSignsDecodedHashRatherThanASCIIDigest(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := BuildBatch(testSnapshot(), 1, "", RunOptions{
+		DeviceID: "device-1", AgentVersion: "v", Interval: time.Minute, Key: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := hex.DecodeString(batch.BatchHash)
+	if err != nil || len(digest) != sha256.Size {
+		t.Fatalf("invalid batch hash: %v", err)
+	}
+	signature, err := base64.StdEncoding.DecodeString(batch.Signature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ecdsa.VerifyASN1(&key.PublicKey, digest, signature) {
+		t.Fatal("signature does not verify over decoded 32-byte batch hash")
+	}
+	asciiDigest := sha256.Sum256([]byte(batch.BatchHash))
+	if ecdsa.VerifyASN1(&key.PublicKey, asciiDigest[:], signature) {
+		t.Fatal("signature was computed over ASCII hex characters instead of the decoded hash")
+	}
+}
+
+func TestBuildBatchPropagatesCSPRNGError(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := randomReader
+	randomReader = failingReader{}
+	defer func() { randomReader = previous }()
+	if _, err := BuildBatch(testSnapshot(), 1, "", RunOptions{
+		DeviceID: "device-1", AgentVersion: "v", Interval: time.Minute, Key: key,
+	}); err == nil || !strings.Contains(err.Error(), "randomness") {
+		t.Fatalf("BuildBatch error = %v, want randomness error", err)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) {
+	return 0, errors.New("entropy unavailable")
 }
 
 func TestBuildBatchCreatesValidSignedChainWithoutRestrictedPathData(t *testing.T) {

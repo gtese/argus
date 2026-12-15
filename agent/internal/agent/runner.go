@@ -36,11 +36,7 @@ func (r *Runner) SendOnce(ctx context.Context) (v1.Batch, error) {
 	if err != nil {
 		return v1.Batch{}, err
 	}
-	snapshot, err := r.Collector.Collect(ctx)
-	if err != nil {
-		return v1.Batch{}, fmt.Errorf("collect inventory: %w", err)
-	}
-	batch, err := BuildBatch(snapshot, cursor.NextSequence, cursor.PrevHash, r.Options)
+	batch, err := r.loadOrBuildPending(ctx, cursor)
 	if err != nil {
 		return v1.Batch{}, err
 	}
@@ -53,6 +49,51 @@ func (r *Runner) SendOnce(ctx context.Context) (v1.Batch, error) {
 	}
 	if err := r.Store.SaveCursor(next); err != nil {
 		return v1.Batch{}, fmt.Errorf("persist upload cursor: %w", err)
+	}
+	if err := r.Store.ClearPendingBatch(); err != nil {
+		return v1.Batch{}, err
+	}
+	return batch, nil
+}
+
+func (r *Runner) loadOrBuildPending(ctx context.Context, cursor state.Cursor) (v1.Batch, error) {
+	pending, err := r.Store.LoadPendingBatch()
+	if err != nil {
+		return v1.Batch{}, err
+	}
+	if pending != nil {
+		if r.Options.Key == nil {
+			return v1.Batch{}, fmt.Errorf("signing key is required for pending batch")
+		}
+		firstSequence := pending.Events[0].Sequence
+		afterBatch := nextSequence(*pending)
+		switch cursor.NextSequence {
+		case afterBatch:
+			if cursor.PrevHash != pending.BatchHash {
+				return v1.Batch{}, fmt.Errorf("pending batch is inconsistent with persisted cursor")
+			}
+			if err := r.Store.ClearPendingBatch(); err != nil {
+				return v1.Batch{}, err
+			}
+		case firstSequence:
+			if !VerifyBatchSignature(&r.Options.Key.PublicKey, *pending) {
+				return v1.Batch{}, fmt.Errorf("pending batch signature is invalid")
+			}
+			return *pending, nil
+		default:
+			return v1.Batch{}, fmt.Errorf("pending batch sequence %d is inconsistent with cursor %d", firstSequence, cursor.NextSequence)
+		}
+	}
+	snapshot, err := r.Collector.Collect(ctx)
+	if err != nil {
+		return v1.Batch{}, fmt.Errorf("collect inventory: %w", err)
+	}
+	batch, err := BuildBatch(snapshot, cursor.NextSequence, cursor.PrevHash, r.Options)
+	if err != nil {
+		return v1.Batch{}, err
+	}
+	if err := r.Store.SavePendingBatch(batch); err != nil {
+		return v1.Batch{}, err
 	}
 	return batch, nil
 }
@@ -70,38 +111,25 @@ func (r *Runner) Run(ctx context.Context) error {
 	if retryMax < retryMin {
 		retryMax = time.Minute
 	}
-	var pending *v1.Batch
 	retryDelay := retryMin
 	for {
-		if pending == nil {
-			cursor, err := r.Store.LoadCursor()
-			if err != nil {
-				log.Printf("argus-agent: load cursor failed: %v", err)
-				if !sleepContext(ctx, retryMin) {
-					return ctx.Err()
-				}
-				continue
+		cursor, err := r.Store.LoadCursor()
+		if err != nil {
+			log.Printf("argus-agent: load cursor failed: %v", err)
+			if !sleepContext(ctx, retryMin) {
+				return ctx.Err()
 			}
-			snapshot, err := r.Collector.Collect(ctx)
-			if err != nil {
-				log.Printf("argus-agent: inventory failed: %v", err)
-				if !sleepContext(ctx, retryMin) {
-					return ctx.Err()
-				}
-				continue
-			}
-			batch, err := BuildBatch(snapshot, cursor.NextSequence, cursor.PrevHash, r.Options)
-			if err != nil {
-				log.Printf("argus-agent: build batch failed: %v", err)
-				if !sleepContext(ctx, retryMin) {
-					return ctx.Err()
-				}
-				continue
-			}
-			pending = &batch
-			retryDelay = retryMin
+			continue
 		}
-		if err := r.Sender.Send(ctx, *pending); err != nil {
+		batch, err := r.loadOrBuildPending(ctx, cursor)
+		if err != nil {
+			log.Printf("argus-agent: prepare batch failed: %v", err)
+			if !sleepContext(ctx, retryMin) {
+				return ctx.Err()
+			}
+			continue
+		}
+		if err := r.Sender.Send(ctx, batch); err != nil {
 			log.Printf("argus-agent: upload failed, will retry: %v", err)
 			if !sleepContext(ctx, retryDelay) {
 				return ctx.Err()
@@ -112,11 +140,13 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		cursor := state.Cursor{NextSequence: nextSequence(*pending), PrevHash: pending.BatchHash}
-		if err := r.Store.SaveCursor(cursor); err != nil {
+		next := state.Cursor{NextSequence: nextSequence(batch), PrevHash: batch.BatchHash}
+		if err := r.Store.SaveCursor(next); err != nil {
 			return fmt.Errorf("persist upload cursor: %w", err)
 		}
-		pending = nil
+		if err := r.Store.ClearPendingBatch(); err != nil {
+			return err
+		}
 		retryDelay = retryMin
 		if !sleepContext(ctx, interval) {
 			return ctx.Err()

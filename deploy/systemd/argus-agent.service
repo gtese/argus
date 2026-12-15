@@ -21,6 +21,7 @@ ReadWritePaths=/var/lib/argus-agent
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+InaccessiblePaths=-/eda/apps -/eda/workspace -/nas_cifs/pdk/
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
