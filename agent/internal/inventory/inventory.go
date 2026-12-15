@@ -109,6 +109,10 @@ type Collector struct {
 	Glob          func(string) ([]string, error)
 	PrimaryIP     func() (string, error)
 	LookPath      func(string) (string, error)
+
+	updateCheckedAt time.Time
+	updateCount     int
+	updateStatus    string
 }
 
 func NewCollector() *Collector {
@@ -259,7 +263,7 @@ func (c *Collector) Collect(ctx context.Context) (Snapshot, error) {
 		NTPSynchronized: collectNTP(ctx, cfg),
 	}
 	snapshot.InstalledPackages = collectPackageCount(ctx, cfg)
-	snapshot.AvailableUpdates, snapshot.UpdateCheck = collectUpdates(ctx, cfg)
+	snapshot.AvailableUpdates, snapshot.UpdateCheck = c.collectUpdates(ctx, cfg)
 	snapshot.RebootRequired = collectRebootRequired(ctx, cfg)
 	return snapshot, nil
 }
@@ -600,7 +604,16 @@ func collectPackageCount(ctx context.Context, cfg Collector) int {
 	return count
 }
 
-func collectUpdates(ctx context.Context, cfg Collector) (int, string) {
+func (c *Collector) collectUpdates(ctx context.Context, cfg Collector) (int, string) {
+	if !c.updateCheckedAt.IsZero() {
+		retention := 6 * time.Hour
+		if c.updateStatus != "ok" {
+			retention = 15 * time.Minute
+		}
+		if time.Since(c.updateCheckedAt) < retention {
+			return c.updateCount, c.updateStatus
+		}
+	}
 	out, err := cfg.Runner.Run(
 		ctx, "dnf", "-q",
 		"--setopt=cachedir=/var/lib/argus-agent/dnf-cache",
@@ -615,10 +628,16 @@ func collectUpdates(ctx context.Context, cfg Collector) (int, string) {
 	if err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 100 {
+			c.updateCheckedAt = time.Now()
+			c.updateCount = 0
+			c.updateStatus = "unavailable"
 			return 0, "unavailable"
 		}
 	}
 	if trimmed == "" {
+		c.updateCheckedAt = time.Now()
+		c.updateCount = 0
+		c.updateStatus = "ok"
 		return 0, "ok"
 	}
 	count := 0
@@ -629,6 +648,9 @@ func collectUpdates(ctx context.Context, cfg Collector) (int, string) {
 		}
 		count++
 	}
+	c.updateCheckedAt = time.Now()
+	c.updateCount = count
+	c.updateStatus = "ok"
 	return count, "ok"
 }
 
