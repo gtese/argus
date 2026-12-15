@@ -60,6 +60,16 @@ func TestInitCAAndSignDeviceCSR(t *testing.T) {
 	if len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
 		t.Fatalf("unexpected extended key usage: %#v", cert.ExtKeyUsage)
 	}
+	chain := certificatesFromPEM(t, issuer.CAPEM())
+	if len(chain) != 2 {
+		t.Fatalf("CA chain has %d certificates, want 2", len(chain))
+	}
+	if err := cert.CheckSignatureFrom(chain[0]); err != nil {
+		t.Fatalf("first returned CA certificate does not directly sign the device certificate: %v", err)
+	}
+	if err := chain[0].CheckSignatureFrom(chain[1]); err != nil {
+		t.Fatalf("second returned CA certificate does not sign the issuing CA: %v", err)
+	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(issuer.CAPEM()) {
 		t.Fatal("failed to load CA chain")
@@ -70,6 +80,27 @@ func TestInitCAAndSignDeviceCSR(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("certificate verification failed: %v", err)
 	}
+}
+
+func certificatesFromPEM(t *testing.T, raw []byte) []*x509.Certificate {
+	t.Helper()
+	var certs []*x509.Certificate
+	for len(raw) > 0 {
+		block, rest := pem.Decode(raw)
+		if block == nil {
+			break
+		}
+		raw = rest
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatalf("parse CA certificate: %v", err)
+		}
+		certs = append(certs, cert)
+	}
+	return certs
 }
 
 func TestSignDeviceCSRRejectsInvalidSignature(t *testing.T) {

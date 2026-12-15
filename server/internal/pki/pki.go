@@ -125,7 +125,10 @@ func LoadIssuer(issuingCertPath, issuingKeyPath, rootCertPath string) (*Issuer, 
 	return &Issuer{
 		certificate: cert,
 		key:         signer,
-		caPEM:       append(append([]byte{}, rootPEM...), certPEM...),
+		// Enrollment clients verify the first certificate directly against the
+		// issued device certificate. Put the leaf's issuer first while retaining
+		// the root so TLS and other consumers receive the complete chain.
+		caPEM: append(append([]byte{}, certPEM...), rootPEM...),
 	}, nil
 }
 
