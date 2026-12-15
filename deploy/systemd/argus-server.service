@@ -1,0 +1,30 @@
+[Unit]
+Description=Argus Security Management Control Plane
+Documentation=https://github.com/gtese/argus
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=argus
+Group=argus
+EnvironmentFile=/etc/argus/argus.env
+ExecStart=/opt/argus/bin/argus-server
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/argus
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/eda/apps -/eda/workspace -/nas_cifs/pdk/
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
