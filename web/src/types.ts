@@ -207,3 +207,93 @@ export type ArchiveSegment = {
   verified_at?: string;
   purged_at?: string;
 };
+
+export type ScanScope = {
+  id?: string;
+  cidr: string;
+  label?: string;
+  enabled?: boolean;
+  platform?: string;
+  exclusions?: string[];
+  last_scan_at?: string;
+};
+
+export type ScanRun = {
+  id: string;
+  scope_cidr?: string;
+  scope_id?: string;
+  cidr?: string;
+  status: string;
+  started_at?: string;
+  completed_at?: string;
+  finished_at?: string;
+  scanned_hosts?: number;
+  discovered_hosts?: number;
+  reachable_hosts?: number;
+  hosts_up?: number;
+  total_hosts?: number;
+  completed?: number;
+  message?: string;
+  error?: string;
+};
+
+export type ScanHost = {
+  id?: string;
+  address?: string;
+  ip: string;
+  hostname?: string;
+  reachable?: boolean;
+  status?: string;
+  ssh_available?: boolean;
+  ssh_open?: boolean;
+  ssh_port?: number;
+  ports?: number[] | Record<string, boolean | number | string>;
+  open_ports?: number[];
+  host_key_fingerprint?: string;
+  ssh_host_key_fingerprint?: string;
+  host_key_algorithm?: string;
+  run_id?: string;
+  scanned_at?: string;
+  observed_at?: string;
+  first_seen_at?: string;
+  last_seen_at?: string;
+};
+
+export type SavedCredential = {
+  id: string;
+  label?: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  ssh_port?: number;
+  sudo_mode?: string;
+  hostname?: string;
+  address?: string;
+  auth_type?: string;
+  created_at?: string;
+  rotated_at?: string;
+  last_used_at?: string;
+};
+
+export type DeploymentRecord = {
+  id: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  hostname?: string;
+  address?: string;
+  ip?: string;
+  status: string;
+  phase?: string;
+  message?: string;
+  error?: string;
+  ssh_host_key_fingerprint?: string;
+  expected_host_key_fingerprint?: string;
+  enrollment_token_expires_at?: string;
+  credential_id?: string;
+  started_at?: string;
+  completed_at?: string;
+  finished_at?: string;
+  created_at?: string;
+  updated_at?: string;
+};
