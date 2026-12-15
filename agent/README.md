@@ -43,8 +43,9 @@ argus-agent run --server https://sec.tri.local:8443 \
 ## Content DLP
 
 When `--content-enabled` is true (the default), Argus attaches bounded eBPF
-uprobes at OpenSSL's `SSL_write`/`SSL_write_ex` and libcrypto's
-`EVP_EncryptUpdate`/`EVP_CipherUpdate`/`EVP_Cipher` plaintext boundaries. A kernel-side 16-byte process-name
+uprobes at OpenSSL's `SSL_write`/`SSL_write_ex`, libcrypto's
+`EVP_EncryptUpdate`/`EVP_CipherUpdate`/`EVP_Cipher`, and GnuTLS's
+`gnutls_record_send` plaintext boundaries. A kernel-side 16-byte process-name
 allowlist is checked before any application buffer is read; processes outside
 the allowlist are never copied into a perf record.
 
@@ -84,10 +85,11 @@ Verified on Rocky Linux 8.10 on 2026-12-15:
 | `sftp` | OpenSSH via libcrypto `EVP_Cipher` | scanned; attributed as `sftp` |
 | `rsync` over SSH | OpenSSH via libcrypto `EVP_Cipher` | scanned; attributed as `rsync` |
 | `openssl enc` | `EVP_EncryptUpdate` | scanned |
+| `wget` | GnuTLS `gnutls_record_send` | scanned |
 | Git over SSH | OpenSSH EVP stream is observed, but Git zlib-compresses pack data | `unknown`; no content claim |
 
-`wget` and Git over HTTPS share the OpenSSL user-space boundary but remain
-`unknown` until version-specific acceptance tests pass. Git pack compression
+Git over HTTPS uses the OpenSSL user-space boundary but remains `unknown`
+until a version-specific push acceptance test passes. Git pack compression
 also prevents reliable plaintext content detection over SSH with the default
 configuration. Statically linked TLS, pinned/custom protocols, IPv6 flows,
 and compressed SSH payloads are never described as scanned.
@@ -97,7 +99,7 @@ kernel that permits uprobes:
 
 ```bash
 ARGUS_CONTENT_INTEGRATION=1 /tmp/argus-content.test \
-  -test.run 'Test(SSLWriteUprobeDetects(Curl|Python)Upload|EVPUprobeDetectsPlaintextBeforeEncryption|SSHTransportContentCoverage)'
+  -test.run 'Test(SSLWriteUprobeDetects(Curl|Python)Upload|EVPUprobeDetectsPlaintextBeforeEncryption|GnuTLSUprobeDetectsWgetUpload|SSHTransportContentCoverage)'
 ```
 
 ## Signed autonomous upgrades

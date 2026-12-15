@@ -31,7 +31,7 @@ const (
 var defaultSupportedTools = map[string]struct{}{
 	"curl": {}, "python": {}, "python3": {}, "python3.6": {},
 	"platform-python3.6": {}, "python3.11": {}, "python3.12": {}, "openssl": {},
-	"ssh": {}, "scp": {}, "sftp": {}, "rsync": {},
+	"ssh": {}, "scp": {}, "sftp": {}, "rsync": {}, "wget": {},
 }
 
 var sslWriteTools = map[string]struct{}{
@@ -52,16 +52,25 @@ var verifiedEVPTools = map[string]struct{}{
 	"openssl": {}, "ssh": {}, "scp": {}, "sftp": {}, "rsync": {},
 }
 
+var gnutlsTransportTools = map[string]struct{}{
+	"wget": {},
+}
+
+var verifiedGnuTLSTools = map[string]struct{}{
+	"wget": {},
+}
+
 type CollectorOptions struct {
-	LibraryPath  string
-	Supported    map[string]struct{}
-	ProxyIP      string
-	CaptureAll   bool
-	MaxQueue     int
-	MaxSeen      int
-	DedupeTTL    time.Duration
-	Now          func() time.Time
-	FlowResolver func(pid int) *v1.Flow
+	LibraryPath       string
+	GnuTLSLibraryPath string
+	Supported         map[string]struct{}
+	ProxyIP           string
+	CaptureAll        bool
+	MaxQueue          int
+	MaxSeen           int
+	DedupeTTL         time.Duration
+	Now               func() time.Time
+	FlowResolver      func(pid int) *v1.Flow
 }
 
 type Collector struct {
@@ -146,11 +155,19 @@ func (c *Collector) Start(ctx context.Context) error {
 	if library == "" {
 		library = findOpenSSLLibrary()
 	}
-	if library == "" {
-		c.startErr = errors.New("supported OpenSSL library was not found")
-		return c.startErr
+	gnutlsLibrary := c.options.GnuTLSLibraryPath
+	if gnutlsLibrary == "" {
+		gnutlsLibrary = findGnuTLSLibrary()
 	}
-	runtime, err := startSSLWriteProbe(ctx, library, intersectTools(c.options.Supported, sslWriteTools), intersectTools(c.options.Supported, evpTransportTools), c.events)
+	runtime, err := startSSLWriteProbe(
+		ctx,
+		library,
+		gnutlsLibrary,
+		intersectTools(c.options.Supported, sslWriteTools),
+		intersectTools(c.options.Supported, evpTransportTools),
+		intersectTools(c.options.Supported, gnutlsTransportTools),
+		c.events,
+	)
 	if err != nil {
 		c.startErr = err
 		return err
@@ -189,12 +206,15 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 	lost := uint64(0)
 	if c.runtime != nil {
 		lost = c.runtime.lost.Load() + c.runtime.queueDropped.Load()
-		modes := make([]string, 0, 2)
+		modes := make([]string, 0, 3)
 		if c.runtime.ssl {
 			modes = append(modes, "content_uprobe_ssl_write")
 		}
 		if c.runtime.evp {
 			modes = append(modes, "content_uprobe_evp")
+		}
+		if c.runtime.gnutls {
+			modes = append(modes, "content_uprobe_gnutls")
 		}
 		if len(modes) > 0 {
 			coverage.Mode = strings.Join(modes, "+")
@@ -296,6 +316,12 @@ func (c *Collector) VisibilityFor(executable string) string {
 		return string(v1.VisibilityUnknown)
 	}
 	tool := filepath.Base(executable)
+	if _, ok := gnutlsTransportTools[tool]; ok {
+		if _, verified := verifiedGnuTLSTools[tool]; verified && c.runtime.gnutls {
+			return string(v1.VisibilityScanned)
+		}
+		return string(v1.VisibilityUnknown)
+	}
 	if _, ok := sslWriteTools[tool]; ok {
 		if _, verified := verifiedSSLWriteTools[tool]; verified && c.runtime.ssl {
 			return string(v1.VisibilityScanned)
@@ -523,6 +549,20 @@ func findOpenSSLCryptoLibrary() string {
 		"/lib64/libcrypto.so.1.1", "/usr/lib64/libcrypto.so.1.1",
 		"/usr/lib64/libcrypto.so.3", "/lib/x86_64-linux-gnu/libcrypto.so.3",
 		"/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func findGnuTLSLibrary() string {
+	candidates := []string{
+		"/lib64/libgnutls.so.30", "/usr/lib64/libgnutls.so.30",
+		"/lib/x86_64-linux-gnu/libgnutls.so.30",
+		"/usr/lib/x86_64-linux-gnu/libgnutls.so.30",
 	}
 	for _, candidate := range candidates {
 		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {

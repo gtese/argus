@@ -197,6 +197,69 @@ func TestEVPUprobeDetectsPlaintextBeforeEncryption(t *testing.T) {
 		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops)
 }
 
+func TestGnuTLSUprobeDetectsWgetUploadWithoutPersistingPlaintext(t *testing.T) {
+	if os.Getenv("ARGUS_CONTENT_INTEGRATION") != "1" {
+		t.Skip("requires Linux root/eBPF integration environment")
+	}
+	library := findGnuTLSLibrary()
+	if library == "" {
+		t.Fatal("GnuTLS library not found")
+	}
+	if _, err := exec.LookPath("wget"); err != nil {
+		t.Fatalf("wget is required for integration test: %v", err)
+	}
+	scanner, err := NewScanner(ScannerOptions{HMACKey: bytes.Repeat([]byte{0x75}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := NewCollector(scanner, CollectorOptions{
+		GnuTLSLibraryPath: library,
+		Supported:         map[string]struct{}{"wget": {}},
+		CaptureAll:        true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := collector.Start(ctx); err != nil {
+		t.Fatalf("start GnuTLS uprobe: %v", err)
+	}
+	defer collector.Close()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	const secret = "WgetPlaintextSecret123"
+	command := exec.CommandContext(ctx, "wget", "--quiet", "--no-check-certificate",
+		"--post-data=password="+secret, "--output-document=/dev/null", server.URL)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("wget upload failed: %v: %s", err, output)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		records, _, err := collector.Collect(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
+			if record.Kind == "content.match" && record.Content != nil && len(record.Content.RuleIDs) > 0 {
+				encoded, _ := json.Marshal(record)
+				if strings.Contains(string(encoded), secret) {
+					t.Fatalf("plaintext leaked in event: %s", encoded)
+				}
+				if record.Attributes["capture_source"] != "ebpf-uprobe-gnutls-record-send" {
+					t.Fatalf("capture source = %q", record.Attributes["capture_source"])
+				}
+				assertServerSafeContentEvent(t, record)
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops := collector.DebugCounts()
+	t.Fatalf("no wget content.match observed; captured=%d snapshotDrops=%d unsupported=%d noMatch=%d local=%d noFlow=%d",
+		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops)
+}
+
 func assertServerSafeContentEvent(t *testing.T, record any) {
 	t.Helper()
 	encoded, err := json.Marshal(record)
@@ -238,6 +301,7 @@ func TestCaptureProgramStaysWithinLegacyBPFInstructionLimit(t *testing.T) {
 		{"ssl", 104, 96, adapterSSLWrite},
 		{"evp-update", 88, 72, adapterEVP},
 		{"evp-cipher", 96, 88, adapterEVP},
+		{"gnutls", 104, 96, adapterGnuTLS},
 	} {
 		spec := captureProgramSpec("argus_budget", 0, 0, tc.buffer, tc.length, tc.source)
 		if len(spec.Instructions) > 4096 {

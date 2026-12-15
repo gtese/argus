@@ -26,12 +26,13 @@ func (e captureEvent) adapter() string { return "unsupported" }
 
 type probeRuntime struct {
 	ssl, evp     bool
+	gnutls       bool
 	lost         atomic.Uint64
 	queueDropped atomic.Uint64
 }
 
 func (r *probeRuntime) Close() error { return nil }
 
-func startSSLWriteProbe(context.Context, string, map[string]struct{}, map[string]struct{}, chan<- captureEvent) (*probeRuntime, error) {
+func startSSLWriteProbe(context.Context, string, string, map[string]struct{}, map[string]struct{}, map[string]struct{}, chan<- captureEvent) (*probeRuntime, error) {
 	return nil, errors.New("content uprobes require Linux")
 }

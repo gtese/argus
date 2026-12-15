@@ -32,6 +32,7 @@ const (
 const (
 	adapterSSLWrite uint32 = 1
 	adapterEVP      uint32 = 2
+	adapterGnuTLS   uint32 = 3
 )
 
 type captureEvent struct {
@@ -52,6 +53,8 @@ func (e captureEvent) adapter() string {
 		return "ssl-write"
 	case adapterEVP:
 		return "evp-encrypt-update"
+	case adapterGnuTLS:
+		return "gnutls-record-send"
 	default:
 		return "unknown"
 	}
@@ -64,6 +67,7 @@ type probeRuntime struct {
 	links        []link.Link
 	ssl          bool
 	evp          bool
+	gnutls       bool
 	lost         atomic.Uint64
 	queueDropped atomic.Uint64
 }
@@ -93,7 +97,7 @@ func (r *probeRuntime) Close() error {
 	return first
 }
 
-func startSSLWriteProbe(ctx context.Context, library string, sslTools, evpTools map[string]struct{}, out chan<- captureEvent) (*probeRuntime, error) {
+func startSSLWriteProbe(ctx context.Context, library, gnutlsLibrary string, sslTools, evpTools, gnutlsTools map[string]struct{}, out chan<- captureEvent) (*probeRuntime, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("remove memlock: %w", err)
 	}
@@ -112,20 +116,24 @@ func startSSLWriteProbe(ctx context.Context, library string, sslTools, evpTools 
 	}
 	runtime.reader = reader
 
-	sslAllowed, err := newAllowedCommMap("argus_ssl_ok", sslTools)
-	if err != nil {
-		return fail(err)
+	var attachErrors []string
+	if library != "" && len(sslTools) > 0 {
+		sslAllowed, mapErr := newAllowedCommMap("argus_ssl_ok", sslTools)
+		if mapErr != nil {
+			return fail(mapErr)
+		}
+		runtime.maps = append(runtime.maps, sslAllowed)
+		sslProgram, progErr := ebpf.NewProgram(captureProgramSpec("argus_ssl_write", events.FD(), sslAllowed.FD(), 104, 96, adapterSSLWrite))
+		if progErr != nil {
+			attachErrors = append(attachErrors, "SSL_write load: "+progErr.Error())
+		} else if attachErr := attachUprobes(runtime, library, sslProgram, []string{"SSL_write", "SSL_write_ex"}); attachErr != nil {
+			attachErrors = append(attachErrors, attachErr.Error())
+			_ = sslProgram.Close()
+		} else {
+			runtime.progs = append(runtime.progs, sslProgram)
+			runtime.ssl = true
+		}
 	}
-	runtime.maps = append(runtime.maps, sslAllowed)
-	sslProgram, err := ebpf.NewProgram(captureProgramSpec("argus_ssl_write", events.FD(), sslAllowed.FD(), 104, 96, adapterSSLWrite))
-	if err != nil {
-		return fail(fmt.Errorf("load SSL_write uprobe: %w", err))
-	}
-	runtime.progs = append(runtime.progs, sslProgram)
-	if err := attachUprobes(runtime, library, sslProgram, []string{"SSL_write", "SSL_write_ex"}); err != nil {
-		return fail(err)
-	}
-	runtime.ssl = true
 
 	cryptoLibrary := findOpenSSLCryptoLibrary()
 	if cryptoLibrary != "" {
@@ -153,14 +161,33 @@ func startSSLWriteProbe(ctx context.Context, library string, sslTools, evpTools 
 			} else {
 				_ = cipherProgram.Close()
 			}
+		} else {
+			attachErrors = append(attachErrors, "EVP_Cipher load: "+cipherErr.Error())
 		}
-		if !runtime.evp && runtime.progs == nil {
-			// Keep the explicit error useful when no TLS or EVP path attached.
-			return fail(errors.New("load EVP plaintext uprobes: no compatible symbols"))
+	}
+
+	if gnutlsLibrary != "" && len(gnutlsTools) > 0 {
+		gnutlsAllowed, mapErr := newAllowedCommMap("argus_gnutls_ok", gnutlsTools)
+		if mapErr != nil {
+			return fail(mapErr)
+		}
+		runtime.maps = append(runtime.maps, gnutlsAllowed)
+		gnutlsProgram, progErr := ebpf.NewProgram(captureProgramSpec("argus_gnutls_send", events.FD(), gnutlsAllowed.FD(), 104, 96, adapterGnuTLS))
+		if progErr != nil {
+			attachErrors = append(attachErrors, "gnutls_record_send load: "+progErr.Error())
+		} else if attachErr := attachUprobes(runtime, gnutlsLibrary, gnutlsProgram, []string{"gnutls_record_send"}); attachErr != nil {
+			attachErrors = append(attachErrors, attachErr.Error())
+			_ = gnutlsProgram.Close()
+		} else {
+			runtime.progs = append(runtime.progs, gnutlsProgram)
+			runtime.gnutls = true
 		}
 	}
 	if len(runtime.links) == 0 {
-		return fail(errors.New("no supported OpenSSL plaintext boundary could be attached"))
+		if len(attachErrors) > 0 {
+			return fail(fmt.Errorf("no supported plaintext boundary could be attached: %s", strings.Join(attachErrors, "; ")))
+		}
+		return fail(errors.New("no supported plaintext boundary was available"))
 	}
 	go func() {
 		<-ctx.Done()
