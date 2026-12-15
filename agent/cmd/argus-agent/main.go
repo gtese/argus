@@ -32,6 +32,7 @@ import (
 	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
 	"github.com/gtese/argus/agent/internal/updater"
+	v1 "github.com/gtese/argus/contracts/v1"
 )
 
 var Version = "0.1.0"
@@ -128,6 +129,7 @@ func runAgent(args []string) error {
 	stateDir := flags.String("state-dir", "/var/lib/argus-agent", "local state directory")
 	interval := flags.Duration("interval", time.Minute, "inventory interval")
 	behaviorInterval := flags.Duration("behavior-interval", behavior.DefaultPollInterval, "session/process/network polling interval")
+	behaviorEnabled := flags.Bool("behavior-enabled", true, "enable Linux behavior and network collection")
 	proxyIP := flags.String("proxy-ip", "172.16.10.253", "AI proxy IP used to mark via_proxy connections")
 	contentEnabled := flags.Bool("content-enabled", true, "enabled bounded plaintext DLP capture for supported tools")
 	spoolMaxBytes := flags.Int64("spool-max-bytes", spool.DefaultMaxBytes, "encrypted local spool size limit")
@@ -248,12 +250,17 @@ func runAgent(args []string) error {
 	collector := inventory.NewCollector()
 	collector.Hostname = hostname
 	collector.IP = ip
-	behaviorCollector := behavior.NewLinuxCollector(behavior.LinuxOptions{
-		PollInterval: *behaviorInterval,
-		ProxyIP:      *proxyIP,
-		LocalIP:      ip,
-		EmitInitial:  *once,
-	})
+	var behaviorCollector behavior.Collector
+	var linuxBehavior *behavior.LinuxCollector
+	if *behaviorEnabled {
+		linuxBehavior = behavior.NewLinuxCollector(behavior.LinuxOptions{
+			PollInterval: *behaviorInterval,
+			ProxyIP:      *proxyIP,
+			LocalIP:      ip,
+			EmitInitial:  *once,
+		})
+		behaviorCollector = linuxBehavior
+	}
 	var contentCollector behavior.Collector
 	var contentInstance *content.Collector
 	var refreshFingerprints func(context.Context) error
@@ -263,9 +270,14 @@ func runAgent(args []string) error {
 			return err
 		}
 		contentInstance = content.NewCollector(scanner, content.CollectorOptions{
-			LibraryPath:  *libsslPath,
-			ProxyIP:      *proxyIP,
-			FlowResolver: behaviorCollector.CurrentFlow,
+			LibraryPath: *libsslPath,
+			ProxyIP:     *proxyIP,
+			FlowResolver: func(pid int) *v1.Flow {
+				if linuxBehavior == nil {
+					return nil
+				}
+				return linuxBehavior.CurrentFlow(pid)
+			},
 		})
 		contentCollector = contentInstance
 		if len(pubKey) == ed25519.PublicKeySize && len(hmacKey) >= 16 {
