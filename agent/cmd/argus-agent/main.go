@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -163,6 +164,12 @@ func runAgent(args []string) error {
 	if err != nil {
 		return err
 	}
+	certificateNotAfter := ""
+	if block, _ := pem.Decode(enrollment.CertPEM); block != nil && block.Type == "CERTIFICATE" {
+		if cert, parseErr := x509.ParseCertificate(block.Bytes); parseErr == nil {
+			certificateNotAfter = cert.NotAfter.UTC().Format(time.RFC3339)
+		}
+	}
 	httpClient, err := agent.NewMTLSClient(enrollment, *serverCA, 20*time.Second)
 	if err != nil {
 		return err
@@ -263,11 +270,12 @@ func runAgent(args []string) error {
 		RefreshFingerprints: refreshFingerprints,
 		Sender:              agent.Uploader{ServerURL: *serverURL, Client: httpClient},
 		Options: agent.RunOptions{
-			DeviceID:     enrollment.DeviceID,
-			AgentVersion: Version,
-			Interval:     *interval,
-			Key:          enrollment.PrivateKey,
-			Now:          time.Now,
+			DeviceID:            enrollment.DeviceID,
+			AgentVersion:        Version,
+			CertificateNotAfter: certificateNotAfter,
+			Interval:            *interval,
+			Key:                 enrollment.PrivateKey,
+			Now:                 time.Now,
 		},
 	}
 	if agentUpdater != nil {

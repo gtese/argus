@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,9 +127,6 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) ([]store.Alert, er
 		if err := e.evaluateOffline(device, now, emit); err != nil {
 			return created, err
 		}
-		if err := e.evaluateCertificate(device, now, emit); err != nil {
-			return created, err
-		}
 		latest, err := e.latestEvent(ctx, device.ID, string(v1.EventKindClientHeartbeat))
 		if err != nil {
 			return created, err
@@ -137,6 +135,9 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) ([]store.Alert, er
 			if err := e.evaluateHeartbeat(ctx, device, *latest, now, emit); err != nil {
 				return created, err
 			}
+		}
+		if err := e.evaluateCertificate(device, latest, now, emit); err != nil {
+			return created, err
 		}
 		for _, kind := range []string{string(v1.EventKindInventorySudo), string(v1.EventKindInventoryFW)} {
 			event, err := e.latestEvent(ctx, device.ID, kind)
@@ -196,12 +197,18 @@ func (e *Engine) evaluateOffline(device store.Device, now time.Time, emit func(s
 			"threshold_seconds": int64(e.cfg.OfflineAfter.Seconds()),
 		},
 		OccurrenceCount: 0,
-	}, e.cfg.JobLookback)
+	}, e.cfg.AggregationWindow)
 }
 
-func (e *Engine) evaluateCertificate(device store.Device, now time.Time, emit func(store.Alert, time.Duration) error) error {
-	// Device certificates are issued for exactly 30 days by the embedded PKI.
-	expires := device.EnrolledAt.AddDate(0, 0, 30)
+func (e *Engine) evaluateCertificate(device store.Device, heartbeat *v1.Event, now time.Time, emit func(store.Alert, time.Duration) error) error {
+	expires := device.EnrolledAt.AddDate(0, 0, 90)
+	if heartbeat != nil {
+		if raw := strings.TrimSpace(heartbeat.Attributes["certificate_not_after"]); raw != "" {
+			if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+				expires = parsed.UTC()
+			}
+		}
+	}
 	remaining := expires.Sub(now)
 	if remaining >= e.cfg.CertificateWindow {
 		return nil
@@ -223,7 +230,7 @@ func (e *Engine) evaluateCertificate(device store.Device, now time.Time, emit fu
 			"remaining_seconds":       int64(remaining.Seconds()),
 		},
 		OccurrenceCount: 0,
-	}, e.cfg.JobLookback)
+	}, e.cfg.AggregationWindow)
 }
 
 func (e *Engine) evaluateHeartbeat(ctx context.Context, device store.Device, event v1.Event, now time.Time, emit func(store.Alert, time.Duration) error) error {
@@ -349,7 +356,8 @@ func (e *Engine) evaluateSudo(ctx context.Context, deviceID string, event v1.Eve
 		}, e.cfg.AggregationWindow); err != nil {
 			return err
 		}
-	} else if len(removed) > 0 {
+	}
+	if len(removed) > 0 {
 		if err := emit(store.Alert{
 			DedupeKey: "sudo_accounts_changed:" + deviceID + ":" + strings.Join(removed, ","),
 			Kind:      "sudo_accounts_changed", Severity: "medium",
@@ -398,7 +406,7 @@ func (e *Engine) evaluateFirewall(ctx context.Context, deviceID string, event v1
 	}
 	keys := []string{
 		"service_active", "zone", "target", "services", "ports", "rich_rule_count",
-		"rule_engine", "rule_count", "listen_ports", "listening_ports",
+		"rule_engine", "rule_count", "rule_digest", "listen_ports", "listening_ports",
 	}
 	changed := make([]string, 0)
 	oldValues := make(map[string]string)
@@ -412,7 +420,7 @@ func (e *Engine) evaluateFirewall(ctx context.Context, deviceID string, event v1
 	}
 	if len(changed) > 0 {
 		if err := emit(store.Alert{
-			DedupeKey: ruleKey("firewall_changed", deviceID, current["rule_engine"], current["ports"], current["services"], current["rule_count"], current["rich_rule_count"]),
+			DedupeKey: ruleKey("firewall_changed", deviceID, current["rule_engine"], current["ports"], current["services"], current["rule_count"], current["rich_rule_count"], current["rule_digest"]),
 			Kind:      "firewall_changed", Severity: "high", Title: "Host firewall configuration changed",
 			Message:  fmt.Sprintf("Changed firewall fields: %s", strings.Join(changed, ", ")),
 			DeviceID: deviceID, Subject: "firewall",
@@ -477,12 +485,13 @@ func (e *Engine) evaluateJobs(ctx context.Context, now time.Time, emit func(stor
 				when = *metrics.LastRun.FinishedAt
 			}
 			if now.Sub(when) <= e.cfg.JobLookback {
+				redactedError := redactErrorText(metrics.LastRun.Error)
 				if err := emit(store.Alert{
 					DedupeKey: fmt.Sprintf("archive_job_failed:%d", metrics.LastRun.ID),
 					Kind:      "archive_job_failed", Severity: "high", Title: "Archive job failed",
-					Message:         safeText(metrics.LastRun.Error, "Archive run failed"),
+					Message:         safeText(redactedError, "Archive run failed"),
 					Subject:         fmt.Sprintf("archive-run:%d", metrics.LastRun.ID),
-					Evidence:        map[string]any{"run_id": metrics.LastRun.ID, "error": bounded(metrics.LastRun.Error, maxEvidenceText)},
+					Evidence:        map[string]any{"run_id": metrics.LastRun.ID, "error": redactedError},
 					OccurrenceCount: 0,
 				}, e.cfg.JobLookback); err != nil {
 					return err
@@ -508,11 +517,12 @@ func (e *Engine) evaluateJobs(ctx context.Context, now time.Time, emit func(stor
 		if now.Sub(when) > e.cfg.JobLookback {
 			continue
 		}
+		redactedError := redactErrorText(run.Error)
 		if err := emit(store.Alert{
 			DedupeKey: "scan_job_failed:" + run.ID, Kind: "scan_job_failed", Severity: "medium",
-			Title: "Network scan failed", Message: safeText(run.Error, "Scan run failed"),
+			Title: "Network scan failed", Message: safeText(redactedError, "Scan run failed"),
 			Subject: run.ScopeCIDR, Resource: "scan-run:" + run.ID,
-			Evidence:        map[string]any{"run_id": run.ID, "scope_cidr": run.ScopeCIDR, "error": bounded(run.Error, maxEvidenceText)},
+			Evidence:        map[string]any{"run_id": run.ID, "scope_cidr": run.ScopeCIDR, "error": redactedError},
 			OccurrenceCount: 0,
 		}, e.cfg.JobLookback); err != nil {
 			return err
@@ -541,12 +551,13 @@ func (e *Engine) evaluateJobs(ctx context.Context, now time.Time, emit func(stor
 		case containsAny(lower, "authenticate", "authentication", "permission denied", "sudo password", "passphrase", "credential"):
 			kind, severity, title = "admin_credential_failure", "critical", "Deployment credential failed"
 		}
+		redactedError := redactErrorText(job.Error)
 		if err := emit(store.Alert{
 			DedupeKey: kind + ":" + job.ID, Kind: kind, Severity: severity, Title: title,
-			Message: safeText(job.Error, title), Subject: job.Username, Resource: job.Host,
+			Message: safeText(redactedError, title), Subject: job.Username, Resource: job.Host,
 			Evidence: map[string]any{
 				"job_id": job.ID, "host": job.Host, "username": job.Username,
-				"phase": job.Phase, "error": bounded(job.Error, maxEvidenceText),
+				"phase": job.Phase, "error": redactedError,
 			},
 			OccurrenceCount: 0,
 		}, e.cfg.JobLookback); err != nil {
@@ -704,6 +715,18 @@ func safeText(value, fallback string) string {
 	}
 	return value
 }
+
+func redactErrorText(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	redacted := strings.Join(v1.RedactArgs([]string{value}), " ")
+	redacted = secretWordPattern.ReplaceAllString(redacted, "${1}${2}[REDACTED]")
+	return bounded(redacted, maxEvidenceText)
+}
+
+var secretWordPattern = regexp.MustCompile(`(?i)\b(password|passwd|passphrase|token|secret|authorization|credential|api[_-]?key)(\s*[:=]\s*|\s+)\S+`)
 
 func bounded(value string, limit int) string {
 	value = strings.Map(func(r rune) rune {

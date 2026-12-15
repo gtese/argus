@@ -60,6 +60,9 @@ func TestInitCAAndSignDeviceCSR(t *testing.T) {
 	if len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
 		t.Fatalf("unexpected extended key usage: %#v", cert.ExtKeyUsage)
 	}
+	if got, want := cert.NotAfter, now.AddDate(0, 0, 90); !got.Equal(want) {
+		t.Fatalf("NotAfter = %s, want %s", got, want)
+	}
 	chain := certificatesFromPEM(t, issuer.CAPEM())
 	if len(chain) != 2 {
 		t.Fatalf("CA chain has %d certificates, want 2", len(chain))

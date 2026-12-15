@@ -99,7 +99,8 @@ func TestInventoryBaselinesAndChanges(t *testing.T) {
 	h.add(h.base, v1.EventKindInventoryFW, map[string]string{
 		"service_active": "active", "zone": "public", "target": "default",
 		"services": "ssh", "ports": "22/tcp", "rich_rule_count": "0",
-		"rule_engine": "firewalld", "rule_count": "3", "listen_ports": "127.0.0.1:8000",
+		"rule_engine": "firewalld", "rule_count": "3", "rule_digest": "digest-one",
+		"listen_ports": "127.0.0.1:8000",
 	})
 	initial, err := engine.Evaluate(ctx, h.base)
 	if err != nil {
@@ -116,7 +117,7 @@ func TestInventoryBaselinesAndChanges(t *testing.T) {
 	h.add(h.base.Add(time.Minute), v1.EventKindInventoryFW, map[string]string{
 		"service_active": "active", "zone": "public", "target": "default",
 		"services": "ssh,http", "ports": "22/tcp,8443/tcp", "rich_rule_count": "0",
-		"rule_engine": "firewalld", "rule_count": "4",
+		"rule_engine": "firewalld", "rule_count": "4", "rule_digest": "digest-two",
 		"listen_ports": "127.0.0.1:8000,0.0.0.0:9000",
 	})
 	changed, err := engine.Evaluate(ctx, h.base.Add(time.Minute))
@@ -144,7 +145,7 @@ func TestInventoryBaselinesAndChanges(t *testing.T) {
 	h.add(h.base.Add(2*time.Minute), v1.EventKindInventoryFW, map[string]string{
 		"service_active": "active", "zone": "public", "target": "default",
 		"services": "ssh,http", "ports": "22/tcp,8443/tcp", "rich_rule_count": "0",
-		"rule_engine": "firewalld", "rule_count": "4",
+		"rule_engine": "firewalld", "rule_count": "4", "rule_digest": "digest-two",
 		"listen_ports": "127.0.0.1:8000,0.0.0.0:9000",
 	})
 	repeated, err := engine.Evaluate(ctx, h.base.Add(2*time.Minute))
@@ -263,7 +264,7 @@ func TestOfflineBoundaryAndClosedSuppression(t *testing.T) {
 			t.Fatal("closed offline alert reopened inside aggregation window")
 		}
 	}
-	if _, err := engine.Evaluate(ctx, h.base.Add(24*time.Hour+16*time.Minute)); err != nil {
+	if _, err := engine.Evaluate(ctx, h.base.Add(21*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	open, _ = h.repo.ListAlerts(ctx, "open", 20)
@@ -283,6 +284,9 @@ func TestCertificateExpiryBoundary(t *testing.T) {
 	engine := newRuleEngine(h.repo, h.ops)
 	engine.cfg.CertificateWindow = 30 * 24 * time.Hour
 	ctx := context.Background()
+	h.add(h.base, v1.EventKindClientHeartbeat, map[string]string{
+		"certificate_not_after": h.base.Add(30 * 24 * time.Hour).Format(time.RFC3339),
+	})
 	if alerts, err := engine.Evaluate(ctx, h.base); err != nil || len(alerts) != 0 {
 		t.Fatalf("exactly 30 days remaining: alerts=%#v err=%v", alerts, err)
 	}
@@ -292,6 +296,80 @@ func TestCertificateExpiryBoundary(t *testing.T) {
 	}
 	if _, ok := alertKinds(alerts)["client_certificate_expiring"]; !ok {
 		t.Fatalf("missing certificate expiry alert: %#v", alerts)
+	}
+}
+
+func TestCertificateExpiryUsesRenewedCertificateTime(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.135")
+	engine := newRuleEngine(h.repo, h.ops)
+	engine.cfg.CertificateWindow = 30 * 24 * time.Hour
+	ctx := context.Background()
+	h.add(h.base, v1.EventKindClientHeartbeat, map[string]string{
+		"certificate_not_after": h.base.Add(90 * 24 * time.Hour).Format(time.RFC3339),
+	})
+	alerts, err := engine.Evaluate(ctx, h.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := alertKinds(alerts)["client_certificate_expiring"]; ok {
+		t.Fatalf("fresh renewed certificate produced expiry alert: %#v", alerts)
+	}
+}
+
+func TestSudoAddedAndRemovedProduceIndependentAlerts(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.135")
+	engine := newRuleEngine(h.repo, h.ops)
+	ctx := context.Background()
+	h.add(h.base, v1.EventKindInventorySudo, map[string]string{
+		"uid_zero_accounts": "root", "sudo_members": "user",
+		"sudoers_files": "2", "sudoers_digest": "one",
+	})
+	if _, err := engine.Evaluate(ctx, h.base); err != nil {
+		t.Fatal(err)
+	}
+	h.add(h.base.Add(time.Minute), v1.EventKindInventorySudo, map[string]string{
+		"uid_zero_accounts": "root", "sudo_members": "alice",
+		"sudoers_files": "2", "sudoers_digest": "one",
+	})
+	alerts, err := engine.Evaluate(ctx, h.base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := alertKinds(alerts)
+	if _, ok := kinds["root_equivalent_added"]; !ok {
+		t.Fatalf("missing add alert: %#v", alerts)
+	}
+	if _, ok := kinds["sudo_accounts_changed"]; !ok {
+		t.Fatalf("missing remove alert: %#v", alerts)
+	}
+}
+
+func TestFirewallDigestChangeAlertsWithUnchangedCounts(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.135")
+	engine := newRuleEngine(h.repo, h.ops)
+	ctx := context.Background()
+	base := map[string]string{
+		"service_active": "active", "zone": "public", "target": "default",
+		"services": "ssh", "ports": "22/tcp", "rich_rule_count": "0",
+		"rule_engine": "firewalld", "rule_count": "3", "rule_digest": "digest-one",
+		"listen_ports": "0.0.0.0:22",
+	}
+	h.add(h.base, v1.EventKindInventoryFW, base)
+	if _, err := engine.Evaluate(ctx, h.base); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(map[string]string, len(base))
+	for key, value := range base {
+		changed[key] = value
+	}
+	changed["rule_digest"] = "digest-two"
+	h.add(h.base.Add(time.Minute), v1.EventKindInventoryFW, changed)
+	alerts, err := engine.Evaluate(ctx, h.base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := alertKinds(alerts)["firewall_changed"]; !ok {
+		t.Fatalf("digest-only firewall change did not alert: %#v", alerts)
 	}
 }
 
@@ -335,7 +413,7 @@ func TestBackgroundJobFailuresAndCredentialClassification(t *testing.T) {
 	}
 	if err := h.ops.CreateDeployment(ctx, store.DeploymentJob{
 		ID: "0190f5be-6c00-7000-8000-000000000102", Host: "172.16.50.135", Username: "deployer",
-		Status: "failed", Phase: "auth", Error: "unable to authenticate: permission denied",
+		Status: "failed", Phase: "auth", Error: "unable to authenticate: password=hunter2 permission denied",
 		CreatedBy: "admin", CreatedAt: now, FinishedAt: &finished,
 	}); err != nil {
 		t.Fatal(err)
@@ -367,7 +445,7 @@ func TestBackgroundJobFailuresAndCredentialClassification(t *testing.T) {
 	}
 	for _, alert := range alerts {
 		for _, value := range alert.Evidence {
-			if strings.Contains(fmt.Sprint(value), "password=") {
+			if strings.Contains(fmt.Sprint(value), "hunter2") {
 				t.Fatalf("secret-like content leaked into alert evidence: %#v", alert)
 			}
 		}

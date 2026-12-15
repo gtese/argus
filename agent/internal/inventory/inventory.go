@@ -65,6 +65,8 @@ type FirewallSummary struct {
 	RichRuleCount int      `json:"rich_rule_count"`
 	RuleEngine    string   `json:"rule_engine"`
 	RuleCount     int      `json:"rule_count"`
+	RuleDigest    string   `json:"rule_digest,omitempty"`
+	ListenPorts   []string `json:"listen_ports,omitempty"`
 }
 
 type Mount struct {
@@ -389,6 +391,12 @@ func collectFirewall(ctx context.Context, cfg Collector) FirewallSummary {
 		if err == nil {
 			summary.RuleEngine = "firewalld"
 			parseFirewallOutput(string(out), &summary)
+			parts := []string{"runtime\n" + string(out)}
+			if permanent, permErr := cfg.Runner.Run(ctx, "firewall-cmd", "--permanent", "--list-all"); permErr == nil {
+				parts = append(parts, "permanent\n"+string(permanent))
+			}
+			summary.RuleDigest = rulesDigest(parts...)
+			summary.ListenPorts = collectListenPorts(ctx, cfg)
 			return summary
 		}
 	}
@@ -402,9 +410,108 @@ func collectFirewall(ctx context.Context, cfg Collector) FirewallSummary {
 					summary.RuleCount++
 				}
 			}
+			summary.RuleDigest = rulesDigest("nftables\n" + string(out))
 		}
 	}
+	if summary.RuleEngine == "unavailable" || summary.RuleEngine == "nftables" && strings.TrimSpace(summary.RuleDigest) == "" {
+		var saved []string
+		if _, err := cfg.LookPath("iptables-save"); err == nil {
+			if out, runErr := cfg.Runner.Run(ctx, "iptables-save"); runErr == nil && strings.TrimSpace(string(out)) != "" {
+				saved = append(saved, "ipv4\n"+string(out))
+			}
+		}
+		if _, err := cfg.LookPath("ip6tables-save"); err == nil {
+			if out, runErr := cfg.Runner.Run(ctx, "ip6tables-save"); runErr == nil && strings.TrimSpace(string(out)) != "" {
+				saved = append(saved, "ipv6\n"+string(out))
+			}
+		}
+		if len(saved) > 0 {
+			summary.RuleEngine = "iptables"
+			summary.RuleDigest = rulesDigest(saved...)
+			for _, block := range saved {
+				for _, line := range strings.Split(block, "\n") {
+					line = strings.TrimSpace(line)
+					if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "*") &&
+						!strings.HasPrefix(line, "COMMIT") && !strings.HasPrefix(line, "ipv4") && !strings.HasPrefix(line, "ipv6") {
+						summary.RuleCount++
+					}
+				}
+			}
+		}
+	}
+	summary.ListenPorts = collectListenPorts(ctx, cfg)
 	return summary
+}
+
+func rulesDigest(parts ...string) string {
+	h := sha256.New()
+	wrote := false
+	for _, part := range parts {
+		lines := strings.Split(part, "\n")
+		if len(lines) == 0 {
+			continue
+		}
+		_, _ = fmt.Fprintf(h, "%s\n", strings.TrimSpace(lines[0]))
+		wrote = true
+		for _, line := range lines[1:] {
+			canonical := strings.Join(strings.Fields(line), " ")
+			if canonical == "" {
+				continue
+			}
+			_, _ = fmt.Fprintf(h, "%s\n", canonical)
+		}
+	}
+	if !wrote {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func collectListenPorts(ctx context.Context, cfg Collector) []string {
+	if _, err := cfg.LookPath("ss"); err != nil {
+		return nil
+	}
+	out, err := cfg.Runner.Run(ctx, "ss", "-H", "-lntu")
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		local := strings.TrimSpace(fields[4])
+		index := strings.LastIndex(local, ":")
+		if index <= 0 || index == len(local)-1 {
+			continue
+		}
+		host := strings.TrimSpace(local[:index])
+		if strings.HasPrefix(host, "[") {
+			if end := strings.Index(host, "]"); end > 0 {
+				host = host[:end+1]
+			}
+		} else if zone := strings.LastIndex(host, "%"); zone >= 0 {
+			host = host[:zone]
+		}
+		port := local[index+1:]
+		if host == "*" {
+			host = "0.0.0.0"
+		}
+		if host == "" {
+			continue
+		}
+		seen[strings.ToLower(host)+":"+port] = struct{}{}
+	}
+	outPorts := make([]string, 0, len(seen))
+	for value := range seen {
+		outPorts = append(outPorts, value)
+	}
+	sort.Strings(outPorts)
+	if len(outPorts) > 1024 {
+		outPorts = outPorts[:1024]
+	}
+	return outPorts
 }
 
 func parseFirewallOutput(output string, summary *FirewallSummary) {
