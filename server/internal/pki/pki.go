@@ -159,7 +159,7 @@ func (i *Issuer) SignDeviceCSR(csrPEM []byte, deviceID string, now time.Time) (c
 		SerialNumber: randomSerial(),
 		Subject:      pkix.Name{CommonName: deviceID, Organization: []string{"Argus Device"}},
 		URIs:         []*url.URL{deviceURI},
-		NotBefore:    now.Add(-time.Minute), NotAfter: now.AddDate(0, 0, 30),
+		NotBefore:    now.Add(-time.Minute), NotAfter: now.AddDate(0, 0, 90),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,

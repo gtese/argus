@@ -65,6 +65,39 @@ func TestBuildBatchSignsDecodedHashRatherThanASCIIDigest(t *testing.T) {
 	}
 }
 
+func TestBuildBatchReportsCertificateExpiryAndFirewallIntegrationFields(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := testSnapshot()
+	snapshot.Firewall.RuleDigest = strings.Repeat("b", 64)
+	snapshot.Firewall.ListenPorts = []string{"0.0.0.0:22"}
+	batch, err := BuildBatch(snapshot, 1, "", RunOptions{
+		DeviceID: "device-1", AgentVersion: "0.2.2",
+		CertificateNotAfter: "2027-03-15T12:00:00Z",
+		Interval:            time.Minute, Key: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var heartbeat, firewall map[string]string
+	for _, event := range batch.Events {
+		switch event.Kind {
+		case v1.EventKindClientHeartbeat:
+			heartbeat = event.Attributes
+		case v1.EventKindInventoryFW:
+			firewall = event.Attributes
+		}
+	}
+	if heartbeat["certificate_not_after"] != "2027-03-15T12:00:00Z" {
+		t.Fatalf("heartbeat certificate expiry = %q", heartbeat["certificate_not_after"])
+	}
+	if firewall["rule_digest"] != strings.Repeat("b", 64) || firewall["listen_ports"] != "0.0.0.0:22" {
+		t.Fatalf("firewall integration fields = %#v", firewall)
+	}
+}
+
 func TestBuildBatchPropagatesCSPRNGError(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

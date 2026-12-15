@@ -19,13 +19,14 @@ import (
 )
 
 type RunOptions struct {
-	DeviceID     string
-	AgentVersion string
-	Interval     time.Duration
-	Key          *ecdsa.PrivateKey
-	Now          func() time.Time
-	Update       UpdateStatus
-	Spool        SpoolStatus
+	DeviceID            string
+	AgentVersion        string
+	CertificateNotAfter string
+	Interval            time.Duration
+	Key                 *ecdsa.PrivateKey
+	Now                 func() time.Time
+	Update              UpdateStatus
+	Spool               SpoolStatus
 }
 
 type UpdateStatus struct {
@@ -202,6 +203,9 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 			heartbeatAttributes["spool_newest_dropped_at"] = options.Spool.NewestDroppedAt.UTC().Format(time.RFC3339Nano)
 		}
 	}
+	if options.CertificateNotAfter != "" {
+		heartbeatAttributes["certificate_not_after"] = options.CertificateNotAfter
+	}
 	specs := []struct {
 		kind       v1.EventKind
 		attributes map[string]string
@@ -222,6 +226,8 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 			"rich_rule_count": strconv.Itoa(snapshot.Firewall.RichRuleCount),
 			"rule_engine":     snapshot.Firewall.RuleEngine,
 			"rule_count":      strconv.Itoa(snapshot.Firewall.RuleCount),
+			"rule_digest":     snapshot.Firewall.RuleDigest,
+			"listen_ports":    strings.Join(snapshot.Firewall.ListenPorts, ","),
 		}},
 		{v1.EventKindInventoryPatch, map[string]string{
 			"installed_packages": strconv.Itoa(snapshot.InstalledPackages),

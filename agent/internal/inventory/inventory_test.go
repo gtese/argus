@@ -52,6 +52,8 @@ func TestCollectReadOnlyInventoryFromSyntheticFixtures(t *testing.T) {
 	runner := fakeRunner{outputs: map[string]string{
 		"systemctl is-active firewalld":               "active\n",
 		"firewall-cmd --list-all":                     "public (active)\n  zone: public\n  services: ssh dhcpv6-client\n  ports: 8443/tcp\n  rich rules:\n    rule family=\"ipv4\" source address=\"10.0.0.0/8\" accept\n",
+		"firewall-cmd --permanent --list-all":         "public (active)\n  zone: public\n  services: ssh dhcpv6-client\n  ports: 8443/tcp\n  rich rules:\n    rule family=\"ipv4\" source address=\"10.0.0.0/8\" accept\n",
+		"ss -H -lntu":                                 "tcp LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*\ntcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\ntcp LISTEN 0 128 [::]:8443 [::]:*\n",
 		"findmnt -rn -o TARGET,FSTYPE":                "/ xfs\n/boot ext4\n",
 		"timedatectl show -p NTPSynchronized --value": "yes\n",
 		"rpm -qa":                         "bash-1\nkernel-4\nopenssl-3\n",
@@ -93,11 +95,37 @@ func TestCollectReadOnlyInventoryFromSyntheticFixtures(t *testing.T) {
 	if got.Firewall.ServiceActive != "active" || got.Firewall.Zone != "public" || got.Firewall.RichRuleCount != 1 {
 		t.Fatalf("firewall = %+v", got.Firewall)
 	}
+	if len(got.Firewall.RuleDigest) != 64 {
+		t.Fatalf("firewall digest = %q", got.Firewall.RuleDigest)
+	}
+	if !reflect.DeepEqual(got.Firewall.ListenPorts, []string{"0.0.0.0:22", "127.0.0.1:8080", "::1:8443"}) &&
+		!reflect.DeepEqual(got.Firewall.ListenPorts, []string{"0.0.0.0:22", "127.0.0.1:8080", "[::]:8443"}) {
+		t.Fatalf("listeners = %#v", got.Firewall.ListenPorts)
+	}
 	if got.InstalledPackages != 3 || got.AvailableUpdates != 2 || got.UpdateCheck != "ok" {
 		t.Fatalf("packages/updates = %d/%d/%s", got.InstalledPackages, got.AvailableUpdates, got.UpdateCheck)
 	}
 	if !got.NTPSynchronized || len(got.Mounts) != 2 || got.RebootRequired {
 		t.Fatalf("unexpected status: %+v", got)
+	}
+}
+
+func TestFirewallDigestDetectsContentChangeWithSameCounts(t *testing.T) {
+	base := map[string]string{
+		"systemctl is-active firewalld": "active\n",
+		"firewall-cmd --list-all":       "public (active)\n  zone: public\n  services: ssh\n  ports: 443/tcp\n  rich rules:\n    rule family=\"ipv4\" source address=\"10.0.0.0/8\" accept\n",
+		"ss -H -lntu":                   "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n",
+	}
+	collector := &Collector{
+		Runner:   fakeRunner{outputs: base},
+		LookPath: func(string) (string, error) { return "/usr/bin/command", nil },
+	}
+	cfg := collector.withDefaults()
+	first := collectFirewall(context.Background(), cfg)
+	base["firewall-cmd --list-all"] = "public (active)\n  zone: public\n  services: ssh\n  ports: 443/tcp\n  rich rules:\n    rule family=\"ipv4\" source address=\"192.168.0.0/16\" accept\n"
+	second := collectFirewall(context.Background(), cfg)
+	if first.RuleCount != 0 || first.RuleDigest == "" || first.RuleDigest == second.RuleDigest {
+		t.Fatalf("rule digest did not reflect rich-rule content change: first=%+v second=%+v", first, second)
 	}
 }
 
