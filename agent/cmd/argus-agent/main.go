@@ -28,6 +28,7 @@ import (
 	"github.com/gtese/argus/agent/internal/content"
 	"github.com/gtese/argus/agent/internal/enroll"
 	"github.com/gtese/argus/agent/internal/inventory"
+	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
 	"github.com/gtese/argus/agent/internal/updater"
 )
@@ -128,6 +129,7 @@ func runAgent(args []string) error {
 	behaviorInterval := flags.Duration("behavior-interval", behavior.DefaultPollInterval, "session/process/network polling interval")
 	proxyIP := flags.String("proxy-ip", "172.16.10.253", "AI proxy IP used to mark via_proxy connections")
 	contentEnabled := flags.Bool("content-enabled", true, "enabled bounded plaintext DLP capture for supported tools")
+	spoolMaxBytes := flags.Int64("spool-max-bytes", spool.DefaultMaxBytes, "encrypted local spool size limit")
 	libsslPath := flags.String("libssl-path", "", "optional path to OpenSSL libssl used by the content sensor")
 	fingerprintBundle := flags.String("fingerprint-bundle", "", "optional signed digest-only fingerprint bundle")
 	fingerprintPublicKey := flags.String("fingerprint-public-key", "", "Ed25519 public key for the fingerprint bundle")
@@ -158,7 +160,14 @@ func runAgent(args []string) error {
 	if *updateActivationWindow < 10*time.Second {
 		return errors.New("--update-activation-window must be at least 10s")
 	}
+	if *spoolMaxBytes < 1024 {
+		return errors.New("--spool-max-bytes must be at least 1024")
+	}
 	store := state.New(*stateDir)
+	spoolStore, err := spool.Open(*stateDir, spool.Options{MaxBytes: *spoolMaxBytes})
+	if err != nil {
+		return fmt.Errorf("open encrypted spool: %w", err)
+	}
 	enrollment, err := store.LoadEnrollment()
 	if err != nil {
 		return err
@@ -257,6 +266,7 @@ func runAgent(args []string) error {
 	}
 	runner := &agent.Runner{
 		Store:               store,
+		Spool:               spoolStore,
 		Collector:           collector,
 		Behavior:            behaviorCollector,
 		Content:             contentCollector,

@@ -196,3 +196,25 @@ offline release key. The signature is not recomputed from a re-marshaled JSON
 object. Artifacts are fetched from
 `/agent/v1/releases/{version}/artifacts/argus-agent`,
 `.../argus-agent.service`, and `.../tri.local_ca.crt`.
+
+## Encrypted offline spool
+
+The agent stores collected events under `/var/lib/argus-agent/spool`:
+
+- `spool.key` is a random 32-byte per-device AES key with mode `0600`;
+- every queue entry and the pending replay batch are AES-256-GCM encrypted,
+  with priority/time-bound additional authenticated data;
+- entries are bounded to 64 events and 1 MiB, and the default total cap is
+  2,048 MiB (`--spool-max-bytes`);
+- high-priority authentication, sudo, inventory, content findings and client
+  health are retained ahead of process/network detail; when the cap is reached
+  the oldest low-priority entries are evicted first;
+- eviction records event counts, priority counts and the oldest/newest dropped
+  timestamps, which are reported in heartbeat attributes;
+- unsent batches are signed and persisted before upload. A crash after server
+  acceptance replays the exact batch idempotently; corrupt entries are moved
+  to `spool/quarantine` and reported instead of blocking the uploader.
+
+At the default cap, entries are retained for at least 72 hours when the event
+volume fits. Collection continues while the platform is unreachable, and the
+uploader drains queued entries when connectivity returns.

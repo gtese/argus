@@ -1,0 +1,136 @@
+package agent
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gtese/argus/agent/internal/spool"
+	"github.com/gtese/argus/agent/internal/state"
+)
+
+func spoolTestRunner(t *testing.T, sender BatchSender) (*Runner, *spool.Store, *state.Store) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	store := state.New(dir)
+	encrypted, err := spool.Open(dir, spool.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := RunOptions{
+		DeviceID: "device-1", AgentVersion: "0.2.1", Interval: time.Minute, Key: key,
+		Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+	}
+	return &Runner{
+		Store: store, Spool: encrypted, Collector: staticCollector{snapshot: testSnapshot()},
+		Sender: sender, Options: options,
+	}, encrypted, store
+}
+
+func TestRunnerSpoolReplaysExactPendingAfterAmbiguousUpload(t *testing.T) {
+	captured := &recordingSender{}
+	first, encrypted, store := spoolTestRunner(t, captureThenFail{sender: captured})
+	if _, err := first.SendOnce(context.Background()); err == nil {
+		t.Fatal("SendOnce succeeded after ambiguous transport failure")
+	}
+	cursor, err := store.LoadCursor()
+	if err != nil || cursor.NextSequence != 1 || cursor.PrevHash != "" {
+		t.Fatalf("cursor after failed upload = %+v, %v", cursor, err)
+	}
+	pending, err := encrypted.LoadPending()
+	if err != nil || pending == nil {
+		t.Fatalf("encrypted pending = %#v, %v", pending, err)
+	}
+	if encrypted.Stats().Entries == 0 {
+		t.Fatal("spool entry disappeared before acknowledgement")
+	}
+	raw, err := os.ReadFile(filepath.Join(store.Dir, "spool", "pending", "pending.sp1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "client.heartbeat") || strings.Contains(string(raw), "inventory.sudo") {
+		t.Fatal("pending spool contains readable event content")
+	}
+
+	successful := &recordingSender{}
+	second := *first
+	second.Sender = successful
+	replayed, err := second.SendOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(captured.batches) != 1 || len(successful.batches) != 1 ||
+		!reflect.DeepEqual(captured.batches[0], successful.batches[0]) ||
+		!reflect.DeepEqual(captured.batches[0], replayed) {
+		t.Fatalf("pending batch was not replayed exactly")
+	}
+	if encrypted.Stats().Entries != 0 {
+		t.Fatalf("acknowledged entry remains in spool: %+v", encrypted.Stats())
+	}
+}
+
+func TestRunnerSpoolContinuesCollectingWhileOffline(t *testing.T) {
+	sender := &recordingSender{err: errors.New("platform offline")}
+	runner, encrypted, store := spoolTestRunner(t, sender)
+	if _, err := runner.SendOnce(context.Background()); err == nil {
+		t.Fatal("offline SendOnce succeeded")
+	}
+	before := encrypted.Stats().Entries
+	if err := runner.collectIntoSpool(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := encrypted.Stats().Entries; got <= before {
+		t.Fatalf("offline collection did not grow spool: before=%d after=%d", before, got)
+	}
+	sender.err = nil
+	for encrypted.HasEntries() {
+		if _, err := runner.SendOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cursor, err := store.LoadCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor.NextSequence <= 1 {
+		t.Fatalf("drained batches did not advance cursor: %+v", cursor)
+	}
+}
+
+func TestRunnerSpoolMigratesLegacyPlaintextPending(t *testing.T) {
+	sender := &recordingSender{}
+	runner, encrypted, store := spoolTestRunner(t, sender)
+	legacy, err := BuildBatch(testSnapshot(), 1, "", runner.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePendingBatch(legacy); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := runner.SendOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.batches) != 1 || !reflect.DeepEqual(sender.batches[0], legacy) ||
+		!reflect.DeepEqual(replayed, legacy) {
+		t.Fatal("legacy pending batch was not replayed exactly")
+	}
+	if _, err := os.Stat(filepath.Join(store.Dir, "pending-batch.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy plaintext pending file still exists: %v", err)
+	}
+	if encrypted.Stats().Entries != 0 {
+		t.Fatal("migrated entry remains after acknowledgement")
+	}
+}
