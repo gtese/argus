@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"github.com/gtese/argus/agent/internal/enroll"
 	"github.com/gtese/argus/agent/internal/inventory"
 	"github.com/gtese/argus/agent/internal/state"
+	"github.com/gtese/argus/agent/internal/updater"
 )
 
 var Version = "0.1.0"
@@ -130,6 +132,14 @@ func runAgent(args []string) error {
 	fingerprintBundle := flags.String("fingerprint-bundle", "", "optional signed digest-only fingerprint bundle")
 	fingerprintPublicKey := flags.String("fingerprint-public-key", "", "Ed25519 public key for the fingerprint bundle")
 	fingerprintKeyFile := flags.String("fingerprint-key-file", "", "file containing the HMAC key for keyed fingerprints")
+	releasePublicKeyFile := flags.String("release-public-key-file", "/etc/argus/release-signing-public.key", "Ed25519 public key for signed agent releases; absent file disables updates")
+	releaseURL := flags.String("release-url", "https://sec.tri.local:8443", "signed agent release service URL")
+	updateCheckInterval := flags.Duration("update-check-interval", updater.DefaultCheckInterval, "signed release check interval")
+	updateActivationWindow := flags.Duration("update-activation-window", updater.DefaultActivationWindow, "time allowed for a new agent version to confirm activation")
+	updateBinaryPath := flags.String("update-binary-path", "/usr/local/bin/argus-agent", "installed agent binary path")
+	updateUnitPath := flags.String("update-unit-path", "/etc/systemd/system/argus-agent.service", "installed agent systemd unit path")
+	updateCAPath := flags.String("update-ca-path", "/etc/pki/ca-trust/source/anchors/argus-tri-ca.crt", "installed internal CA path")
+	allowSignedRollback := flags.Bool("allow-signed-rollback", false, "allow a signed release to roll back to the previous recorded version")
 	hostnameOverride := flags.String("hostname", "", "override hostname")
 	ipOverride := flags.String("ip", "", "override primary IP")
 	once := flags.Bool("once", false, "send one batch and exit")
@@ -142,6 +152,12 @@ func runAgent(args []string) error {
 	if *behaviorInterval < time.Second {
 		return errors.New("--behavior-interval must be at least 1s")
 	}
+	if *updateCheckInterval < 10*time.Second {
+		return errors.New("--update-check-interval must be at least 10s")
+	}
+	if *updateActivationWindow < 10*time.Second {
+		return errors.New("--update-activation-window must be at least 10s")
+	}
 	store := state.New(*stateDir)
 	enrollment, err := store.LoadEnrollment()
 	if err != nil {
@@ -150,6 +166,33 @@ func runAgent(args []string) error {
 	httpClient, err := agent.NewMTLSClient(enrollment, *serverCA, 20*time.Second)
 	if err != nil {
 		return err
+	}
+	var agentUpdater *updater.Updater
+	if !*once && strings.TrimSpace(*releasePublicKeyFile) != "" {
+		rawKey, readErr := readSmallFile(*releasePublicKeyFile, 4096)
+		if errors.Is(readErr, os.ErrNotExist) {
+			log.Printf("argus-agent: signed updates disabled; release public key %s is absent", *releasePublicKeyFile)
+		} else if readErr != nil {
+			return fmt.Errorf("read release public key: %w", readErr)
+		} else {
+			publicKey, decodeErr := decodeEd25519PublicKey(rawKey)
+			if decodeErr != nil {
+				return fmt.Errorf("release public key: %w", decodeErr)
+			}
+			agentUpdater, err = updater.New(updater.Config{
+				ServerURL: *releaseURL, StateDir: *stateDir,
+				BinaryPath: *updateBinaryPath, UnitPath: *updateUnitPath, CAPath: *updateCAPath,
+				CurrentVersion: Version, PublicKey: publicKey, AllowRollback: *allowSignedRollback,
+				CheckInterval: *updateCheckInterval, ActivationWindow: *updateActivationWindow,
+				Client: httpClient,
+			})
+			if err != nil {
+				return fmt.Errorf("initialize signed updater: %w", err)
+			}
+			agentUpdater.SetErrorHandler(func(updateErr error) {
+				log.Printf("argus-agent: signed update check failed: %v", updateErr)
+			})
+		}
 	}
 	hostname := *hostnameOverride
 	if hostname == "" {
@@ -227,13 +270,40 @@ func runAgent(args []string) error {
 			Now:          time.Now,
 		},
 	}
+	if agentUpdater != nil {
+		runner.OnHeartbeatSent = func(version string) error {
+			return agentUpdater.ConfirmHeartbeat(version)
+		}
+		runner.UpdateStatus = func() agent.UpdateStatus {
+			state := agentUpdater.State()
+			return agent.UpdateStatus{
+				State: state.Status, PreviousVersion: state.PreviousVersion,
+				TargetVersion: state.AttemptedVersion, RollbackCount: state.RollbackCount,
+				Error: state.LastError,
+			}
+		}
+	}
 	if *once {
 		_, err := runner.SendOnce(context.Background())
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if agentUpdater != nil {
+		go agentUpdater.Run(ctx)
+	}
 	return runner.Run(ctx)
+}
+
+func readSmallFile(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		return nil, errors.New("public key file must be a small regular file")
+	}
+	return os.ReadFile(path)
 }
 
 func buildContentScanner(bundlePath, publicKeyPath, keyPath string) (*content.Scanner, ed25519.PublicKey, []byte, error) {
@@ -302,7 +372,7 @@ func decodeEd25519PublicKey(raw []byte) (ed25519.PublicKey, error) {
 			return ed25519.PublicKey(decoded), nil
 		}
 	}
-	return nil, errors.New("fingerprint public key must encode exactly 32 bytes")
+	return nil, errors.New("Ed25519 public key must encode exactly 32 bytes")
 }
 
 func fetchCurrentFingerprintBundle(ctx context.Context, client *http.Client, serverURL string, publicKey ed25519.PublicKey) (content.ImportedBundle, bool, error) {

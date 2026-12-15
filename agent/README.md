@@ -81,3 +81,67 @@ kernel that permits uprobes:
 ARGUS_CONTENT_INTEGRATION=1 /tmp/argus-content.test \
   -test.run 'Test(SSLWriteUprobeDetects(Curl|Python)Upload|EVPUprobeDetectsPlaintextBeforeEncryption)'
 ```
+
+## Signed autonomous upgrades
+
+When `/etc/argus/release-signing-public.key` exists, the agent periodically
+checks `GET /agent/v1/releases/current` over its existing device mTLS
+connection. The file contains the 32-byte Ed25519 release public key as hex or
+base64 and is not itself secret. If the file is absent, updates remain
+disabled and the current monitoring service continues normally.
+
+The updater:
+
+- verifies the detached Ed25519 signature over the exact manifest bytes;
+- accepts only a newer semantic version, unless signed rollback is explicitly
+  enabled for the previously installed version;
+- downloads `argus-agent`, `argus-agent.service`, and `tri.local_ca.crt` into
+  a root-only staging directory, enforcing size, basename, ELF/unit/CA shape,
+  and SHA-256 checks;
+- writes verified artifacts to its root-only state directory and starts an
+  independent `systemd-run` watchdog; the running, sandboxed agent never
+  writes `/usr/local/bin`, `/etc/systemd/system`, or CA trust paths directly;
+- the root watchdog independently re-verifies SHA-256 digests, backs up the
+  installed binary/unit/CA, installs with temporary files and atomic rename,
+  restarts the service, and waits for a new-version heartbeat accepted by the
+  server;
+- restores the complete prior binary/unit/CA set and restarts the old version
+  if the new version does not confirm before the activation deadline.
+
+Relevant flags:
+
+```text
+--release-url https://sec.tri.local:8443
+--release-public-key-file /etc/argus/release-signing-public.key
+--update-check-interval 15m
+--update-activation-window 5m
+--allow-signed-rollback=false
+```
+
+The release signing private key must remain offline. Release download failures
+do not affect event delivery or the running agent binary.
+
+The current-release endpoint normally returns the exact signed manifest bytes
+as the response body with the detached signature in:
+
+```text
+X-Argus-Release-Signature: base64(Ed25519 signature)
+```
+
+For compatible servers it may instead return either JSON envelope:
+
+```json
+{"manifest_b64":"...","signature_b64":"..."}
+```
+
+or:
+
+```json
+{"manifest":"{\"version\":\"...\",...}","signature":"base64(Ed25519 signature)"}
+```
+
+The decoded manifest bytes must be identical to the bytes signed by the
+offline release key. The signature is not recomputed from a re-marshaled JSON
+object. Artifacts are fetched from
+`/agent/v1/releases/{version}/artifacts/argus-agent`,
+`.../argus-agent.service`, and `.../tri.local_ca.crt`.

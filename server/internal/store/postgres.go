@@ -59,6 +59,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{4, "migrations/0004_content_fingerprints_archive.sql"},
 		{5, "migrations/0005_fingerprint_current_order.sql"},
 		{6, "migrations/0006_scan_deploy.sql"},
+		{7, "migrations/0007_release_telemetry.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -198,10 +199,14 @@ func (s *Postgres) GetDevice(ctx context.Context, id string) (Device, error) {
 	var d Device
 	err := s.pool.QueryRow(ctx, `
 		SELECT id::text, hostname, host(ip), agent_version, public_key_pem,
-		       certificate_fingerprint, enrolled_at, last_seen_at
+		       certificate_fingerprint, enrolled_at, last_seen_at,
+		       update_state, previous_version, update_target_version,
+		       rollback_count, update_error, last_release_check_at
 		FROM devices WHERE id=$1::uuid`, id).
 		Scan(&d.ID, &d.Hostname, &d.IP, &d.AgentVersion, &d.PublicKeyPEM,
-			&d.CertificateFingerprint, &d.EnrolledAt, &d.LastSeenAt)
+			&d.CertificateFingerprint, &d.EnrolledAt, &d.LastSeenAt,
+			&d.UpdateState, &d.PreviousVersion, &d.UpdateTargetVersion,
+			&d.RollbackCount, &d.UpdateError, &d.LastReleaseCheckAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Device{}, ErrNotFound
 	}
@@ -211,7 +216,9 @@ func (s *Postgres) GetDevice(ctx context.Context, id string) (Device, error) {
 func (s *Postgres) ListDevices(ctx context.Context) ([]Device, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, hostname, host(ip), agent_version, public_key_pem,
-		       certificate_fingerprint, enrolled_at, last_seen_at
+		       certificate_fingerprint, enrolled_at, last_seen_at,
+		       update_state, previous_version, update_target_version,
+		       rollback_count, update_error, last_release_check_at
 		FROM devices ORDER BY hostname, enrolled_at`)
 	if err != nil {
 		return nil, err
@@ -221,7 +228,9 @@ func (s *Postgres) ListDevices(ctx context.Context) ([]Device, error) {
 	for rows.Next() {
 		var d Device
 		if err := rows.Scan(&d.ID, &d.Hostname, &d.IP, &d.AgentVersion, &d.PublicKeyPEM,
-			&d.CertificateFingerprint, &d.EnrolledAt, &d.LastSeenAt); err != nil {
+			&d.CertificateFingerprint, &d.EnrolledAt, &d.LastSeenAt,
+			&d.UpdateState, &d.PreviousVersion, &d.UpdateTargetVersion,
+			&d.RollbackCount, &d.UpdateError, &d.LastReleaseCheckAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -264,6 +273,18 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 	if err != nil {
 		return AcceptResult{}, err
 	}
+	releaseDevice := Device{ID: deviceID}
+	err = tx.QueryRow(ctx, `
+		SELECT hostname, agent_version, update_state, previous_version,
+		       update_target_version, rollback_count, update_error, last_release_check_at
+		FROM devices WHERE id=$1::uuid FOR UPDATE`, deviceID).
+		Scan(&releaseDevice.Hostname, &releaseDevice.AgentVersion, &releaseDevice.UpdateState,
+			&releaseDevice.PreviousVersion, &releaseDevice.UpdateTargetVersion,
+			&releaseDevice.RollbackCount, &releaseDevice.UpdateError, &releaseDevice.LastReleaseCheckAt)
+	if err != nil {
+		return AcceptResult{}, err
+	}
+	rollbackAudit := ApplyReleaseTelemetry(&releaseDevice, batch.Events, receivedAt)
 	if batch.PrevChainHash != lastHash {
 		return AcceptResult{}, ErrChainMismatch
 	}
@@ -352,8 +373,25 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		deviceID, batch.BatchHash, last); err != nil {
 		return AcceptResult{}, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at=$2 WHERE id=$1::uuid`, deviceID, receivedAt); err != nil {
+	if _, err := tx.Exec(ctx, `
+		UPDATE devices SET last_seen_at=$2, agent_version=$3, update_state=$4,
+		       previous_version=$5, update_target_version=$6, rollback_count=$7,
+		       update_error=$8, last_release_check_at=$9
+		WHERE id=$1::uuid`,
+		deviceID, receivedAt, releaseDevice.AgentVersion, releaseDevice.UpdateState,
+		releaseDevice.PreviousVersion, releaseDevice.UpdateTargetVersion,
+		releaseDevice.RollbackCount, releaseDevice.UpdateError, releaseDevice.LastReleaseCheckAt); err != nil {
 		return AcceptResult{}, err
+	}
+	if rollbackAudit != nil {
+		details, _ := json.Marshal(rollbackAudit.Details)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO admin_audit(actor, action, target, result, occurred_at, details)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+			rollbackAudit.Actor, rollbackAudit.Action, rollbackAudit.Target,
+			rollbackAudit.Result, rollbackAudit.OccurredAt, details); err != nil {
+			return AcceptResult{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return AcceptResult{}, err

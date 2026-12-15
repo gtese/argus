@@ -24,6 +24,15 @@ type RunOptions struct {
 	Interval     time.Duration
 	Key          *ecdsa.PrivateKey
 	Now          func() time.Time
+	Update       UpdateStatus
+}
+
+type UpdateStatus struct {
+	State           string
+	PreviousVersion string
+	TargetVersion   string
+	RollbackCount   uint64
+	Error           string
 }
 
 var randomReader io.Reader = rand.Reader
@@ -106,26 +115,45 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 	}
 	events := make([]v1.Event, 0, 4)
 	behaviorReasons := strings.Join(coverage.Reasons, ",")
+	heartbeatAttributes := map[string]string{
+		"agent_version":      options.AgentVersion,
+		"interval_seconds":   strconv.FormatInt(intervalSeconds, 10),
+		"ntp_synchronized":   strconv.FormatBool(snapshot.NTPSynchronized),
+		"reboot_required":    strconv.FormatBool(snapshot.RebootRequired),
+		"os_name":            snapshot.OSName,
+		"os_version":         snapshot.OSVersion,
+		"kernel_version":     snapshot.KernelVersion,
+		"installed_packages": strconv.Itoa(snapshot.InstalledPackages),
+		"available_updates":  strconv.Itoa(snapshot.AvailableUpdates),
+		"update_check":       snapshot.UpdateCheck,
+		"mounts":             formatMounts(snapshot.Mounts),
+		"behavior_mode":      coverage.Mode,
+		"behavior_degraded":  strconv.FormatBool(coverage.Degraded),
+		"behavior_reasons":   behaviorReasons,
+	}
+	if options.Update.State != "" {
+		heartbeatAttributes["update_state"] = options.Update.State
+		heartbeatAttributes["previous_version"] = options.Update.PreviousVersion
+		heartbeatAttributes["update_target_version"] = options.Update.TargetVersion
+		heartbeatAttributes["rollback_count"] = strconv.FormatUint(options.Update.RollbackCount, 10)
+		if options.Update.Error != "" {
+			message := strings.Map(func(r rune) rune {
+				if r < 0x20 || r == 0x7f {
+					return ' '
+				}
+				return r
+			}, options.Update.Error)
+			if len(message) > 256 {
+				message = message[:256]
+			}
+			heartbeatAttributes["update_error"] = message
+		}
+	}
 	specs := []struct {
 		kind       v1.EventKind
 		attributes map[string]string
 	}{
-		{v1.EventKindClientHeartbeat, map[string]string{
-			"agent_version":      options.AgentVersion,
-			"interval_seconds":   strconv.FormatInt(intervalSeconds, 10),
-			"ntp_synchronized":   strconv.FormatBool(snapshot.NTPSynchronized),
-			"reboot_required":    strconv.FormatBool(snapshot.RebootRequired),
-			"os_name":            snapshot.OSName,
-			"os_version":         snapshot.OSVersion,
-			"kernel_version":     snapshot.KernelVersion,
-			"installed_packages": strconv.Itoa(snapshot.InstalledPackages),
-			"available_updates":  strconv.Itoa(snapshot.AvailableUpdates),
-			"update_check":       snapshot.UpdateCheck,
-			"mounts":             formatMounts(snapshot.Mounts),
-			"behavior_mode":      coverage.Mode,
-			"behavior_degraded":  strconv.FormatBool(coverage.Degraded),
-			"behavior_reasons":   behaviorReasons,
-		}},
+		{v1.EventKindClientHeartbeat, heartbeatAttributes},
 		{v1.EventKindInventorySudo, map[string]string{
 			"uid_zero_accounts": strings.Join(snapshot.UIDZeroAccounts, ","),
 			"sudo_members":      strings.Join(snapshot.SudoMembers, ","),

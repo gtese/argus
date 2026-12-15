@@ -189,6 +189,44 @@ func TestBuildBatchMarksMissingNTPSyncUnreliable(t *testing.T) {
 	}
 }
 
+func TestBuildBatchReportsBoundedUpdateStateInHeartbeat(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longError := "failed\nactivation\t" + strings.Repeat("x", 400)
+	batch, err := BuildBatch(testSnapshot(), 1, "", RunOptions{
+		DeviceID: "device-1", AgentVersion: "2.0.0", Interval: time.Minute, Key: key,
+		Update: UpdateStatus{
+			State: "rolled_back", PreviousVersion: "1.9.0", TargetVersion: "2.0.0",
+			RollbackCount: 2, Error: longError,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var heartbeat *v1.Event
+	for i := range batch.Events {
+		if batch.Events[i].Kind == v1.EventKindClientHeartbeat {
+			heartbeat = &batch.Events[i]
+			break
+		}
+	}
+	if heartbeat == nil {
+		t.Fatal("heartbeat missing")
+	}
+	if heartbeat.Attributes["update_state"] != "rolled_back" ||
+		heartbeat.Attributes["previous_version"] != "1.9.0" ||
+		heartbeat.Attributes["update_target_version"] != "2.0.0" ||
+		heartbeat.Attributes["rollback_count"] != "2" {
+		t.Fatalf("update attributes = %#v", heartbeat.Attributes)
+	}
+	updateError := heartbeat.Attributes["update_error"]
+	if len(updateError) > 256 || strings.ContainsAny(updateError, "\n\t\r") {
+		t.Fatalf("unsafe update_error %q", updateError)
+	}
+}
+
 func TestBuildBatchWithBehaviorRedactsAndMarksDegradedCoverage(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

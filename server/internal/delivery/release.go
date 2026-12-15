@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -25,12 +27,17 @@ type Release struct {
 }
 
 type Package struct {
-	Release   Release
-	Agent     []byte
-	Service   []byte
-	CACert    []byte
-	Directory string
+	Release         Release
+	Agent           []byte
+	Service         []byte
+	CACert          []byte
+	Directory       string
+	Manifest        []byte
+	SignatureBase64 string
+	ArtifactSHA256  map[string]string
 }
+
+var releaseVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`)
 
 func LoadRelease(directory, publicKey string) (*Package, error) {
 	if strings.TrimSpace(directory) == "" {
@@ -61,10 +68,25 @@ func LoadRelease(directory, publicKey string) (*Package, error) {
 	if err := decoder.Decode(&release); err != nil {
 		return nil, fmt.Errorf("decode release manifest: %w", err)
 	}
-	if release.OS != "linux" || release.Arch != "amd64" || release.Version == "" || release.PublishedAt.IsZero() {
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("release manifest must contain exactly one JSON object")
+	}
+	if release.OS != "linux" || release.Arch != "amd64" ||
+		!releaseVersionPattern.MatchString(release.Version) || release.PublishedAt.IsZero() {
 		return nil, errors.New("release manifest has unsupported platform or metadata")
 	}
-	pkg := &Package{Release: release, Directory: directory}
+	signatureText := strings.TrimSpace(string(sigText))
+	pkg := &Package{
+		Release: release, Directory: directory,
+		Manifest:        append([]byte(nil), manifestBytes...),
+		SignatureBase64: signatureText,
+		ArtifactSHA256: map[string]string{
+			"argus-agent":         release.AgentSHA256,
+			"argus-agent.service": release.ServiceSHA256,
+			"tri.local_ca.crt":    release.CASHA256,
+		},
+	}
 	files := []struct {
 		name   string
 		digest string
@@ -91,6 +113,26 @@ func LoadRelease(directory, publicKey string) (*Package, error) {
 	return pkg, nil
 }
 
+// Artifact returns an allowlisted file from the release that was validated
+// when LoadRelease ran. It never reads from disk again.
+func (p *Package) Artifact(name string) ([]byte, bool) {
+	if p == nil {
+		return nil, false
+	}
+	var data []byte
+	switch name {
+	case "argus-agent":
+		data = p.Agent
+	case "argus-agent.service":
+		data = p.Service
+	case "tri.local_ca.crt":
+		data = p.CACert
+	default:
+		return nil, false
+	}
+	return append([]byte(nil), data...), true
+}
+
 func decodePublicKey(raw string) (ed25519.PublicKey, error) {
 	raw = strings.TrimSpace(raw)
 	var decoded []byte
@@ -109,8 +151,9 @@ func decodePublicKey(raw string) (ed25519.PublicKey, error) {
 // SignRelease hashes the three release artifacts, writes manifest.json, and
 // writes a detached Ed25519 signature over those exact manifest bytes.
 func SignRelease(directory, version, privateKeyText string) error {
-	if strings.TrimSpace(version) == "" {
-		return errors.New("version is required")
+	version = strings.TrimSpace(version)
+	if !releaseVersionPattern.MatchString(version) {
+		return errors.New("version must be a bounded ASCII version identifier")
 	}
 	privateKey, err := decodePrivateKey(privateKeyText)
 	if err != nil {
@@ -140,7 +183,7 @@ func SignRelease(directory, version, privateKeyText string) error {
 		return err
 	}
 	release := Release{
-		Version: strings.TrimSpace(version), OS: "linux", Arch: "amd64",
+		Version: version, OS: "linux", Arch: "amd64",
 		PublishedAt: time.Now().UTC(), AgentSHA256: agentHash,
 		ServiceSHA256: serviceHash, CASHA256: caHash,
 	}

@@ -56,6 +56,30 @@ The administrator import/list responses never return digest values.
 Verified agents fetch the current bundle from the mTLS-only endpoint
 `/agent/v1/fingerprints/current`.
 
+## Signed agent release distribution
+
+The signed release directory contains `manifest.json`, `manifest.sig`,
+`argus-agent`, `argus-agent.service`, and `tri.local_ca.crt`.
+
+- `GET /agent/v1/releases/current` requires an enrolled device's mTLS headers
+  and returns the exact signed manifest bytes. The detached signature is in
+  `X-Argus-Release-Signature` (Base64), and the active version is in
+  `X-Argus-Release-Version`.
+- `GET /agent/v1/releases/{version}/artifacts/{name}` streams only a validated
+  artifact from the active signed release. Only `argus-agent`,
+  `argus-agent.service`, and `tri.local_ca.crt` are accepted; the validated
+  SHA-256 is returned in `X-Argus-Artifact-SHA256`.
+- `GET /api/v1/releases/status` summarizes the active release, deployed and
+  previous versions, update states, failed target versions, and rollback
+  counts for administrators.
+
+Agent heartbeats may report `agent_version`, `update_state`,
+`previous_version`, `update_target_version` (or `target_version`),
+`rollback_count`, `update_error`, and `last_release_check_at` (or
+`release_checked_at`). These fields are bounded and appear in the release
+status API. A transition into `rolled_back` writes a `release.rollback` audit
+record; startup activation of a verified release writes `release.publish`.
+
 ### HMAC key configuration and rotation
 
 The HMAC key is deliberately separate from the Ed25519 bundle-signing key and
