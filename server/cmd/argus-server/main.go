@@ -51,6 +51,9 @@ func runSignRelease(args []string, out io.Writer) error {
 	directory := fs.String("dir", "", "release artifact directory")
 	version := fs.String("version", "", "agent release version")
 	privateKeyFile := fs.String("private-key-file", "", "file containing Ed25519 seed/private key as hex or base64")
+	sequence := fs.Uint64("sequence", 0, "monotonic release sequence")
+	rollbackFrom := fs.String("rollback-from", "", "signed rollback source version")
+	rollbackTo := fs.String("rollback-to", "", "signed rollback target version")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -61,7 +64,14 @@ func runSignRelease(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read release private key: %w", err)
 	}
-	if err := delivery.SignRelease(*directory, *version, string(keyBytes)); err != nil {
+	var rollback *delivery.RollbackIntent
+	if *rollbackFrom != "" || *rollbackTo != "" {
+		if *rollbackFrom == "" || *rollbackTo == "" || *sequence == 0 {
+			return fmt.Errorf("--rollback-from and --rollback-to require each other and --sequence")
+		}
+		rollback = &delivery.RollbackIntent{FromVersion: *rollbackFrom, ToVersion: *rollbackTo}
+	}
+	if err := delivery.SignReleaseWithOptions(*directory, *version, string(keyBytes), *sequence, rollback); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintln(out, "Argus signed release manifest")

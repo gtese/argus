@@ -17,13 +17,20 @@ import (
 )
 
 type Release struct {
-	Version       string    `json:"version"`
-	OS            string    `json:"os"`
-	Arch          string    `json:"arch"`
-	PublishedAt   time.Time `json:"published_at"`
-	AgentSHA256   string    `json:"agent_sha256"`
-	ServiceSHA256 string    `json:"service_sha256"`
-	CASHA256      string    `json:"ca_sha256"`
+	Version         string          `json:"version"`
+	OS              string          `json:"os"`
+	Arch            string          `json:"arch"`
+	PublishedAt     time.Time       `json:"published_at"`
+	ReleaseSequence uint64          `json:"release_sequence,omitempty"`
+	AgentSHA256     string          `json:"agent_sha256"`
+	ServiceSHA256   string          `json:"service_sha256"`
+	CASHA256        string          `json:"ca_sha256"`
+	Rollback        *RollbackIntent `json:"rollback,omitempty"`
+}
+
+type RollbackIntent struct {
+	FromVersion string `json:"from_version"`
+	ToVersion   string `json:"to_version"`
 }
 
 type Package struct {
@@ -151,6 +158,10 @@ func decodePublicKey(raw string) (ed25519.PublicKey, error) {
 // SignRelease hashes the three release artifacts, writes manifest.json, and
 // writes a detached Ed25519 signature over those exact manifest bytes.
 func SignRelease(directory, version, privateKeyText string) error {
+	return SignReleaseWithOptions(directory, version, privateKeyText, 0, nil)
+}
+
+func SignReleaseWithOptions(directory, version, privateKeyText string, sequence uint64, rollback *RollbackIntent) error {
 	version = strings.TrimSpace(version)
 	if !releaseVersionPattern.MatchString(version) {
 		return errors.New("version must be a bounded ASCII version identifier")
@@ -184,8 +195,10 @@ func SignRelease(directory, version, privateKeyText string) error {
 	}
 	release := Release{
 		Version: version, OS: "linux", Arch: "amd64",
-		PublishedAt: time.Now().UTC(), AgentSHA256: agentHash,
+		PublishedAt: time.Now().UTC(), ReleaseSequence: sequence,
+		AgentSHA256:   agentHash,
 		ServiceSHA256: serviceHash, CASHA256: caHash,
+		Rollback: rollback,
 	}
 	manifest, err := json.MarshalIndent(release, "", "  ")
 	if err != nil {
