@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -111,6 +112,7 @@ func (c *LinuxCollector) Start(ctx context.Context) error {
 	c.startOnce.Do(func() {
 		var closers []io.Closer
 		if closer, err := startEBPF(ctx, c.ebpfCh); err != nil {
+			fmt.Fprintf(os.Stderr, "argus-agent: eBPF collector unavailable: %v\n", err)
 			c.addStartupReason("ebpf_tracepoint_collector_unavailable")
 		} else {
 			closers = append(closers, closer)
