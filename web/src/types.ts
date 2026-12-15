@@ -162,16 +162,12 @@ export type FingerprintBundle = {
 };
 
 export type FingerprintImport = {
-  filename: string;
-  sha256: string;
   version: string;
   key_id: string;
-  signature?: string;
-  payload_sha256?: string;
-  algorithm?: string;
-  issued_at?: string;
+  algorithm: "hmac-sha256-cdc-v1";
+  issued_at: string;
+  signature: string;
   digests: string[];
-  reason: string;
 };
 
 export type RetentionStatus = {
@@ -199,4 +195,15 @@ export type ArchiveVerification = {
   failed?: number;
   message?: string;
   checked_at?: string;
+  errors?: string[];
+};
+
+export type ArchiveSegment = {
+  id: string;
+  file_name?: string;
+  first_collected_at?: string;
+  last_collected_at?: string;
+  event_count?: number;
+  verified_at?: string;
+  purged_at?: string;
 };

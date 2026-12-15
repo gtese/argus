@@ -276,6 +276,7 @@ function Console({
 }) {
   const [devices, setDevices] = useState<Device[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
+  const [contentEvents, setContentEvents] = useState<EventRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -328,6 +329,34 @@ function Console({
     return () => window.clearInterval(timer);
   }, [load]);
 
+  useEffect(() => {
+    if (auditScope !== "content") return;
+    let active = true;
+    void api.events(500, undefined, "content.match")
+      .then((payload) => {
+        if (!active) return;
+        setContentEvents(
+          flattenEvents(payload)
+            .filter((event) => event.kind === "content.match")
+            .sort((left, right) =>
+              Date.parse(right.collected_at || right.received_at || "") -
+              Date.parse(left.collected_at || left.received_at || "")
+            )
+        );
+      })
+      .catch((reason) => {
+        if (!active) return;
+        if (reason instanceof ApiError && reason.status === 401) {
+          onSignedOut();
+          return;
+        }
+        setError(reason instanceof Error ? reason.message : "无法加载内容审计事件");
+      });
+    return () => {
+      active = false;
+    };
+  }, [auditScope, onSignedOut]);
+
   const selectedDevice = devices.find((device) => deviceId(device) === selectedId) || null;
   const selectedInventory = selectedDevice
     ? inventoryFor(selectedDevice, events)
@@ -343,7 +372,8 @@ function Console({
   }).length;
   const visibleEvents = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return events.filter((event) => {
+    const source = auditScope === "content" ? contentEvents : events;
+    return source.filter((event) => {
       if (auditScope === "content" && event.kind !== "content.match") return false;
       if (!needle) return true;
       const haystack = [
@@ -364,7 +394,7 @@ function Console({
         .toLowerCase();
       return haystack.includes(needle);
     });
-  }, [auditScope, events, query]);
+  }, [auditScope, contentEvents, events, query]);
 
   async function signOut() {
     try {

@@ -52,7 +52,10 @@ describe("content evidence and retention views", () => {
 
   it("filters masked content findings and never renders raw or secret fields", async () => {
     const fetchMock = vi.mocked(fetch);
-    fetchMock.mockImplementation(() => jsonResponse({
+    let requestedUrl = "";
+    fetchMock.mockImplementation((input) => {
+      requestedUrl = String(input);
+      return jsonResponse({
       events: [
         {
           event: {
@@ -92,12 +95,14 @@ describe("content evidence and retention views", () => {
           }
         }
       ]
-    }));
+    });
+    });
 
     const user = userEvent.setup();
     render(<ContentFindingsPage onSignedOut={vi.fn()} />);
 
     expect(await screen.findByText("hmac:9f2a")).toBeInTheDocument();
+    expect(requestedUrl).toBe("/api/v1/events?limit=500&kind=content.match");
     expect(screen.getByText("hmac:1a2b")).toBeInTheDocument();
     expect(screen.getByText("private-key, api-token")).toBeInTheDocument();
     expect(screen.queryByText(/TOP-SECRET-BODY/)).not.toBeInTheDocument();
@@ -165,7 +170,14 @@ describe("content evidence and retention views", () => {
       }
       if (url === "/api/v1/fingerprints/import" && init?.method === "POST") {
         posted = JSON.parse(String(init.body)) as Record<string, unknown>;
-        return jsonResponse({ bundle: posted }, 201);
+        return jsonResponse({
+          id: "bundle-2",
+          version: "2026.12.15.1",
+          key_id: "fp-key-01",
+          algorithm: "hmac-sha256-cdc-v1",
+          issued_at: "2026-12-15T10:00:00Z",
+          digest_count: 2
+        }, 201);
       }
       return jsonResponse({}, 404);
     });
@@ -173,11 +185,12 @@ describe("content evidence and retention views", () => {
     const digestA = "a".repeat(64);
     const digestB = "b".repeat(64);
     const bundleFile = digestFile(JSON.stringify({
-      version: "2026.12",
-      key_id: "key-01",
-      signature: "signed-manifest",
-      digests: [`hmac-sha256:${digestA}`, digestB],
-      body: "THIS FIELD MUST NEVER BE READ AS CONTENT"
+      version: "2026.12.15.1",
+      key_id: "fp-key-01",
+      algorithm: "hmac-sha256-cdc-v1",
+      issued_at: "2026-12-15T10:00:00Z",
+      digests: [digestB, digestA],
+      signature: "bu8Bwlbv1wC4ug6RHTKPd2IznkBWaT/r5Cn6+7MHzjfLvWZljpz9cqo1s1+ZrOsY50J+p/gJ5FwSnUAtM9NwAg=="
     }));
     const user = userEvent.setup();
     render(<FingerprintsPage onSignedOut={vi.fn()} />);
@@ -186,24 +199,32 @@ describe("content evidence and retention views", () => {
     const input = screen.getByLabelText("指纹 JSON 文件");
     await user.upload(input, bundleFile);
     const preview = await screen.findByLabelText("指纹包校验信息");
-    expect(within(preview).getByText("key-01")).toBeInTheDocument();
+    expect(within(preview).getByText("fp-key-01")).toBeInTheDocument();
     expect(within(preview).getByText("2")).toBeInTheDocument();
-    expect(within(preview).getByText(/文件中包含签名/)).toBeInTheDocument();
+    expect(within(preview).getByText(/Ed25519 签名格式有效/)).toBeInTheDocument();
 
     const computedDigest = within(preview).getByText(/^[a-f0-9]{64}$/);
     expect(computedDigest).toBeInTheDocument();
     expect(screen.queryByText(/THIS FIELD MUST NEVER/)).not.toBeInTheDocument();
 
-    await user.type(screen.getByLabelText("指纹导入原因"), "Chip design owner approved");
     await user.click(screen.getByRole("button", { name: "导入摘要指纹包" }));
     expect(await screen.findByText(/已导入/)).toBeInTheDocument();
     await waitFor(() => expect(posted).not.toBeNull());
     expect(posted).toMatchObject({
-      version: "2026.12",
-      key_id: "key-01",
-      digests: [digestA, digestB],
-      reason: "Chip design owner approved"
+      version: "2026.12.15.1",
+      key_id: "fp-key-01",
+      algorithm: "hmac-sha256-cdc-v1",
+      issued_at: "2026-12-15T10:00:00Z",
+      digests: [digestB, digestA],
+      signature: expect.any(String)
     });
+    expect(Object.keys(posted || {}).sort()).toEqual([
+      "algorithm", "digests", "issued_at", "key_id", "signature", "version"
+    ]);
+    expect(posted).not.toHaveProperty("reason");
+    expect(posted).not.toHaveProperty("filename");
+    expect(posted).not.toHaveProperty("sha256");
+    expect(posted).not.toHaveProperty("payload_sha256");
     expect(posted).not.toHaveProperty("body");
     expect(posted).not.toHaveProperty("content");
     expect(localStorage.length).toBe(0);
@@ -222,42 +243,73 @@ describe("content evidence and retention views", () => {
           digestFile(JSON.stringify({
             version: "bad",
             key_id: "k",
+            algorithm: "hmac-sha256-cdc-v1",
+            issued_at: "2026-12-15T10:00:00Z",
+            signature: "bu8Bwlbv1wC4ug6RHTKPd2IznkBWaT/r5Cn6+7MHzjfLvWZljpz9cqo1s1+ZrOsY50J+p/gJ5FwSnUAtM9NwAg==",
             digests: ["plaintext-is-not-a-digest"]
           }))
         ]
       }
     });
-    expect(await screen.findByRole("alert")).toHaveTextContent("64 位十六进制");
+    expect(await screen.findByRole("alert")).toHaveTextContent("64 位小写十六进制");
+  });
+
+  it("rejects unsigned or protocol-incompatible fingerprint files without rendering secrets", async () => {
+    vi.mocked(fetch).mockImplementation(() => jsonResponse({ bundles: [] }));
+    const user = userEvent.setup();
+    render(<FingerprintsPage onSignedOut={vi.fn()} />);
+    await screen.findByText(/尚未导入指纹包/);
+    const input = screen.getByLabelText("指纹 JSON 文件");
+    fireEvent.change(input, {
+      target: {
+        files: [
+          digestFile(JSON.stringify({
+            version: "2026.12.15.2",
+            key_id: "fp-key-02",
+            algorithm: "hmac-sha256-cdc-v1",
+            issued_at: "2026-12-15T10:00:00Z",
+            signature: "bu8Bwlbv1wC4ug6RHTKPd2IznkBWaT/r5Cn6+7MHzjfLvWZljpz9cqo1s1+ZrOsY50J+p/gJ5FwSnUAtM9NwAg==",
+            digests: ["a".repeat(64)],
+            body: "ABSOLUTELY-NOT-A-FINGERPRINT"
+          }))
+        ]
+      }
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("协议不支持的字段");
+    expect(screen.queryByText(/ABSOLUTELY-NOT/)).not.toBeInTheDocument();
   });
 
   it("shows retention failures and verifies archive integrity", async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementation((input, init) => {
       const url = String(input);
-      if (url === "/api/v1/archives/status") {
+      if (url === "/api/v1/archive/status") {
         return jsonResponse({
-          status: {
-            online_start: "2026-11-16T00:00:00Z",
-            online_end: "2026-12-15T00:00:00Z",
-            archive_start: "2026-06-19T00:00:00Z",
-            archive_end: "2026-11-15T00:00:00Z",
-            segments_verified: 12,
-            segments_failed: 1,
-            failures: ["segment 2026-11-08 checksum mismatch"],
-            last_rollover_at: "2026-12-15T01:00:00Z",
-            last_verified_at: "2026-12-15T01:05:00Z",
-            next_run_at: "2026-12-16T01:00:00Z",
-            dry_run: true
+          online_events: 100,
+          oldest_online: "2026-11-16T00:00:00Z",
+          newest_online: "2026-12-15T00:00:00Z",
+          segments: 2,
+          archived_events: 500,
+          unverified_segments: 1,
+          purged_segments: 0,
+          last_run: {
+            id: 7,
+            started_at: "2026-12-15T01:00:00Z",
+            finished_at: "2026-12-15T01:01:00Z",
+            dry_run: true,
+            status: "failed",
+            error: "segment 2026-11-08 checksum mismatch"
           }
         });
       }
-      if (url === "/api/v1/archives/verify" && init?.method === "POST") {
-        return jsonResponse({
-          verified: true,
-          checked: 13,
-          message: "归档完整性校验通过",
-          checked_at: "2026-12-15T02:00:00Z"
-        });
+      if (url === "/api/v1/archive/segments?limit=500") {
+        return jsonResponse({ segments: [{ id: "seg-1", file_name: "2026-11-08.zst.enc" }, { id: "seg-2", file_name: "2026-11-09.zst.enc" }] });
+      }
+      if (url === "/api/v1/archive/seg-1/verify" && init?.method === "POST") {
+        return jsonResponse({ id: "seg-1", verified_at: "2026-12-15T02:00:00Z" });
+      }
+      if (url === "/api/v1/archive/seg-2/verify" && init?.method === "POST") {
+        return jsonResponse({ id: "seg-2", verified_at: "2026-12-15T02:00:00Z" });
       }
       return jsonResponse({}, 404);
     });
@@ -271,9 +323,9 @@ describe("content evidence and retention views", () => {
 
     await user.click(screen.getByRole("button", { name: "校验归档完整性" }));
     expect(await screen.findByText(/归档完整性校验通过/)).toBeInTheDocument();
-    expect(screen.getByText(/检查 13 个段/)).toBeInTheDocument();
+    expect(screen.getByText(/检查 2 个段/)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/archives/verify",
+      "/api/v1/archive/seg-1/verify",
       expect.objectContaining({ method: "POST", credentials: "include" })
     );
   });
@@ -317,7 +369,11 @@ describe("content evidence and retention views", () => {
     await screen.findByRole("heading", { name: "运行态势总览" });
     expect(await screen.findByText("sudo 账号盘点")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "仅内容命中" }));
-    expect(screen.getByText(/credential/)).toBeInTheDocument();
+    expect(await screen.findByText(/credential/)).toBeInTheDocument();
     expect(screen.queryByText("sudo 账号盘点")).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/events?limit=500&kind=content.match",
+      expect.objectContaining({ credentials: "include" })
+    );
   });
 });

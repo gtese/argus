@@ -184,7 +184,7 @@ export function ContentFindingsPage({
     setLoading(true);
     setError("");
     try {
-      const payload = await api.events(500);
+      const payload = await api.events(500, undefined, "content.match");
       setFindings(
         flattenEvents(payload)
           .filter((event) => event.kind === "content.match")
@@ -396,7 +396,22 @@ async function readFileBytes(file: File): Promise<Uint8Array> {
   });
 }
 
-function parseDigestBundle(bytes: Uint8Array): Omit<FingerprintImport, "sha256" | "filename" | "reason"> {
+type FingerprintPreview = FingerprintImport & { file_sha256: string };
+
+const FINGERPRINT_ALGORITHM = "hmac-sha256-cdc-v1";
+const FINGERPRINT_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const FINGERPRINT_RFC3339 =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function validEd25519Signature(value: string): boolean {
+  try {
+    return atob(value).length === 64;
+  } catch {
+    return false;
+  }
+}
+
+function parseDigestBundle(bytes: Uint8Array): FingerprintImport {
   if (bytes.byteLength > 2 * 1024 * 1024) throw new Error("指纹文件不能超过 2 MiB。");
   const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   let raw: unknown;
@@ -407,30 +422,45 @@ function parseDigestBundle(bytes: Uint8Array): Omit<FingerprintImport, "sha256" 
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("指纹文件结构无效。");
   const record = raw as Record<string, unknown>;
-  const version = String(record.version || "").trim();
-  const keyId = String(record.key_id || record.keyId || "").trim();
-  if (!version || !keyId) throw new Error("指纹文件必须包含 version 和 key_id。");
-  const source = Array.isArray(record.digests)
-    ? record.digests
-    : Array.isArray(record.entries)
-      ? record.entries.map((entry) =>
-          entry && typeof entry === "object" && "digest" in entry
-            ? (entry as { digest: unknown }).digest
-            : entry
-        )
-      : null;
-  if (!source || source.length === 0) throw new Error("指纹文件没有摘要条目。");
-  const digests = source.map((entry) => String(entry).replace(/^hmac-sha256:/i, "").toLowerCase());
-  if (digests.some((digest) => !/^[a-f0-9]{64}$/.test(digest))) {
-    throw new Error("每个指纹都必须是 64 位十六进制 HMAC-SHA-256 摘要。");
+  const allowed = new Set(["version", "key_id", "algorithm", "issued_at", "digests", "signature"]);
+  if (Object.keys(record).some((key) => !allowed.has(key))) {
+    throw new Error("指纹文件包含协议不支持的字段。");
   }
+  if (typeof record.version !== "string" || !FINGERPRINT_IDENTIFIER.test(record.version)) {
+    throw new Error("version 必须是 1–64 位标识符。");
+  }
+  if (typeof record.key_id !== "string" || !FINGERPRINT_IDENTIFIER.test(record.key_id)) {
+    throw new Error("key_id 必须是 1–64 位标识符。");
+  }
+  if (record.algorithm !== FINGERPRINT_ALGORITHM) {
+    throw new Error(`algorithm 必须是 ${FINGERPRINT_ALGORITHM}。`);
+  }
+  if (
+    typeof record.issued_at !== "string" ||
+    !FINGERPRINT_RFC3339.test(record.issued_at) ||
+    Number.isNaN(Date.parse(record.issued_at))
+  ) {
+    throw new Error("issued_at 必须是有效的 RFC 3339 时间。");
+  }
+  if (typeof record.signature !== "string" || !validEd25519Signature(record.signature)) {
+    throw new Error("signature 必须是 Base64 编码的 Ed25519 签名。");
+  }
+  if (!Array.isArray(record.digests) || record.digests.length === 0 || record.digests.length > 100000) {
+    throw new Error("指纹文件必须包含 1–100000 条摘要。");
+  }
+  const digests = record.digests.map((entry) => {
+    if (typeof entry !== "string" || !/^[0-9a-f]{64}$/.test(entry)) {
+      throw new Error("每个指纹都必须是 64 位小写十六进制 HMAC-SHA-256 摘要。");
+    }
+    return entry;
+  });
+  if (new Set(digests).size !== digests.length) throw new Error("指纹文件中存在重复摘要。");
   return {
-    version,
-    key_id: keyId,
-    algorithm: typeof record.algorithm === "string" ? record.algorithm : undefined,
-    issued_at: typeof record.issued_at === "string" ? record.issued_at : undefined,
-    payload_sha256: typeof record.payload_sha256 === "string" ? record.payload_sha256 : undefined,
-    signature: typeof record.signature === "string" ? record.signature : undefined,
+    version: record.version,
+    key_id: record.key_id,
+    algorithm: FINGERPRINT_ALGORITHM,
+    issued_at: record.issued_at,
+    signature: record.signature,
     digests
   };
 }
@@ -441,9 +471,7 @@ export function FingerprintsPage({ onSignedOut }: { onSignedOut: () => void }) {
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [reason, setReason] = useState("");
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [preview, setPreview] = useState<Omit<FingerprintImport, "filename" | "reason"> | null>(null);
+  const [preview, setPreview] = useState<FingerprintPreview | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -468,14 +496,12 @@ export function FingerprintsPage({ onSignedOut }: { onSignedOut: () => void }) {
     setError("");
     setNotice("");
     setPreview(null);
-    setSelectedFile(null);
     const file = event.target.files?.[0];
     if (!file) return;
     try {
       const bytes = await readFileBytes(file);
       const parsed = parseDigestBundle(bytes);
-      setSelectedFile(file);
-      setPreview({ ...parsed, sha256: await sha256File(bytes) });
+      setPreview({ ...parsed, file_sha256: await sha256File(bytes) });
     } catch (reasonValue) {
       setError(reasonValue instanceof Error ? reasonValue.message : "无法读取指纹文件");
       event.target.value = "";
@@ -484,8 +510,8 @@ export function FingerprintsPage({ onSignedOut }: { onSignedOut: () => void }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!selectedFile || !preview || !reason.trim()) {
-      setError("请选择有效指纹文件并填写导入原因。");
+    if (!preview) {
+      setError("请选择通过本地校验的签名指纹文件。");
       return;
     }
     setImporting(true);
@@ -493,15 +519,16 @@ export function FingerprintsPage({ onSignedOut }: { onSignedOut: () => void }) {
     setNotice("");
     try {
       const response = await api.importFingerprintBundle({
-        ...preview,
-        filename: selectedFile.name,
-        reason: reason.trim()
+        version: preview.version,
+        key_id: preview.key_id,
+        algorithm: preview.algorithm,
+        issued_at: preview.issued_at,
+        signature: preview.signature,
+        digests: preview.digests
       });
       const imported = bundleFrom(response);
       setNotice(`指纹包 ${imported?.version || preview.version} 已导入，摘要文件未被回显。`);
-      setReason("");
       setPreview(null);
-      setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       await load();
     } catch (reasonValue) {
@@ -556,23 +583,13 @@ export function FingerprintsPage({ onSignedOut }: { onSignedOut: () => void }) {
               type="file"
             />
           </label>
-          <label className="field operations-reason">
-            <span>导入原因</span>
-            <input
-              aria-label="指纹导入原因"
-              onChange={(event) => setReason(event.target.value)}
-              placeholder="说明数据所有者、用途或变更单号"
-              required
-              value={reason}
-            />
-          </label>
           {preview ? (
             <dl className="fingerprint-preview" aria-label="指纹包校验信息">
               <div><dt>版本</dt><dd>{preview.version}</dd></div>
               <div><dt>密钥 ID</dt><dd>{preview.key_id}</dd></div>
               <div><dt>摘要数量</dt><dd>{preview.digests.length}</dd></div>
-              <div><dt>文件 SHA-256</dt><dd><code>{preview.sha256}</code></dd></div>
-              <div><dt>签名</dt><dd>{preview.signature ? "文件中包含签名，待服务端校验" : "未提供"}</dd></div>
+              <div><dt>文件 SHA-256</dt><dd><code>{preview.file_sha256}</code></dd></div>
+              <div><dt>签名</dt><dd>Ed25519 签名格式有效，待服务端校验</dd></div>
             </dl>
           ) : null}
           <button className="primary-button primary-button--compact" disabled={!preview || importing} type="submit">
@@ -690,7 +707,25 @@ export function RetentionPage({ onSignedOut }: { onSignedOut: () => void }) {
     setLoading(true);
     setError("");
     try {
-      setStatus(normalizeRetention(await api.archiveStatus()));
+      const [statusPayload, segmentPayload] = await Promise.all([
+        api.archiveStatus(),
+        api.archiveSegments()
+      ]);
+      const normalized = normalizeRetention(statusPayload);
+      const segments = Array.isArray(segmentPayload.segments) ? segmentPayload.segments : [];
+      const starts = segments
+        .map((segment) => segment.first_collected_at)
+        .filter((value): value is string => Boolean(value))
+        .sort();
+      const ends = segments
+        .map((segment) => segment.last_collected_at)
+        .filter((value): value is string => Boolean(value))
+        .sort();
+      setStatus({
+        ...normalized,
+        archive_start: normalized.archive_start || starts[0],
+        archive_end: normalized.archive_end || ends[ends.length - 1]
+      });
     } catch (reason) {
       if (!handleAuthError(reason, onSignedOut)) {
         setError(reason instanceof Error ? reason.message : "无法加载归档与保留状态");
