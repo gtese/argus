@@ -78,7 +78,125 @@ func (s *Store) SaveEnrollment(deviceID string, key *ecdsa.PrivateKey, certPEM, 
 	return nil
 }
 
+// ReplaceEnrollment atomically advances a valid enrollment to a newly issued
+// key and certificate. A small rollback journal is written before any live
+// credential file changes and recovered at the start of LoadEnrollment.
+func (s *Store) ReplaceEnrollment(deviceID string, key *ecdsa.PrivateKey, certPEM, caPEM []byte) error {
+	if err := s.Ensure(); err != nil {
+		return err
+	}
+	if _, err := s.LoadEnrollment(); err != nil {
+		return fmt.Errorf("load current enrollment: %w", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return fmt.Errorf("marshal private key: %w", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	current, err := os.ReadFile(filepath.Join(s.Dir, "device-id"))
+	if err != nil {
+		return fmt.Errorf("read device id: %w", err)
+	}
+	if string(current) != deviceID+"\n" && string(current) != deviceID {
+		return errors.New("enrollment device id changed during renewal")
+	}
+	backups := []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"device.key", 0o600},
+		{"device.crt", 0o600},
+		{"ca.crt", 0o600},
+	}
+	for _, backup := range backups {
+		raw, err := os.ReadFile(filepath.Join(s.Dir, backup.name))
+		if err != nil {
+			return fmt.Errorf("read %s for renewal backup: %w", backup.name, err)
+		}
+		if err := atomicWrite(filepath.Join(s.Dir, ".renew-backup-"+backup.name), raw, backup.mode); err != nil {
+			return err
+		}
+	}
+	if err := atomicWrite(filepath.Join(s.Dir, ".renew-in-progress"), []byte("v1\n"), 0o600); err != nil {
+		return err
+	}
+	replacement := []struct {
+		name string
+		data []byte
+		mode os.FileMode
+	}{
+		{"device.key", keyPEM, 0o600},
+		{"device.crt", certPEM, 0o600},
+		{"ca.crt", caPEM, 0o600},
+	}
+	for _, file := range replacement {
+		if err := atomicWrite(filepath.Join(s.Dir, file.name), file.data, file.mode); err != nil {
+			_ = s.recoverInterruptedRenewal()
+			return err
+		}
+	}
+	if err := os.Remove(filepath.Join(s.Dir, ".renew-in-progress")); err != nil {
+		_ = s.recoverInterruptedRenewal()
+		return fmt.Errorf("finish renewal journal: %w", err)
+	}
+	if err := syncDir(s.Dir); err != nil {
+		_ = s.recoverInterruptedRenewal()
+		return err
+	}
+	for _, backup := range backups {
+		_ = os.Remove(filepath.Join(s.Dir, ".renew-backup-"+backup.name))
+	}
+	_ = syncDir(s.Dir)
+	return nil
+}
+
+func (s *Store) recoverInterruptedRenewal() error {
+	marker := filepath.Join(s.Dir, ".renew-in-progress")
+	if _, err := os.Lstat(marker); errors.Is(err, os.ErrNotExist) {
+		for _, name := range []string{"device.key", "device.crt", "ca.crt"} {
+			_ = os.Remove(filepath.Join(s.Dir, ".renew-backup-"+name))
+		}
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("stat renewal journal: %w", err)
+	}
+	for _, file := range []struct {
+		name string
+		mode os.FileMode
+	}{{"device.key", 0o600}, {"device.crt", 0o600}, {"ca.crt", 0o600}} {
+		raw, err := os.ReadFile(filepath.Join(s.Dir, ".renew-backup-"+file.name))
+		if err != nil {
+			return fmt.Errorf("read renewal backup %s: %w", file.name, err)
+		}
+		if err := atomicWrite(filepath.Join(s.Dir, file.name), raw, file.mode); err != nil {
+			return fmt.Errorf("restore renewal backup %s: %w", file.name, err)
+		}
+	}
+	if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove renewal journal: %w", err)
+	}
+	for _, name := range []string{"device.key", "device.crt", "ca.crt"} {
+		_ = os.Remove(filepath.Join(s.Dir, ".renew-backup-"+name))
+	}
+	return syncDir(s.Dir)
+}
+
+func syncDir(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open directory for sync: %w", err)
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("sync directory: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) LoadEnrollment() (Enrollment, error) {
+	if err := s.recoverInterruptedRenewal(); err != nil {
+		return Enrollment{}, err
+	}
 	keyPath := filepath.Join(s.Dir, "device.key")
 	info, err := os.Lstat(keyPath)
 	if err != nil {

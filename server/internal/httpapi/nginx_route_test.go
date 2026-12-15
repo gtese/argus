@@ -20,6 +20,7 @@ func TestNginxMTLSRoutesIncludeEventsFingerprintAndSignedReleases(t *testing.T) 
 	mtls := config[index:]
 	for _, route := range []string{
 		"location = /agent/v1/events",
+		"location = /agent/v1/renew",
 		"location = /agent/v1/fingerprints/current",
 		"location ^~ /agent/v1/releases/",
 	} {

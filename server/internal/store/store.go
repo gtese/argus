@@ -146,6 +146,7 @@ type Store interface {
 	CreateEnrollmentToken(context.Context, EnrollmentToken) error
 	EnrollDevice(context.Context, string, Device, time.Time) (Device, error)
 	GetDevice(context.Context, string) (Device, error)
+	RenewDeviceCertificate(context.Context, string, string, string, time.Time) (Device, error)
 	ListDevices(context.Context) ([]Device, error)
 	AcceptBatch(context.Context, string, v1.Batch, time.Time) (AcceptResult, error)
 	ListEvents(context.Context, string, int) ([]EventRecord, error)

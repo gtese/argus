@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"github.com/gtese/argus/agent/internal/content"
 	"github.com/gtese/argus/agent/internal/enroll"
 	"github.com/gtese/argus/agent/internal/inventory"
+	certrenew "github.com/gtese/argus/agent/internal/renew"
 	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
 	"github.com/gtese/argus/agent/internal/updater"
@@ -173,11 +173,28 @@ func runAgent(args []string) error {
 	if err != nil {
 		return err
 	}
-	certificateNotAfter := ""
-	if block, _ := pem.Decode(enrollment.CertPEM); block != nil && block.Type == "CERTIFICATE" {
-		if cert, parseErr := x509.ParseCertificate(block.Bytes); parseErr == nil {
-			certificateNotAfter = cert.NotAfter.UTC().Format(time.RFC3339)
+	if needsRenewal, _, renewalErr := certrenew.NeedsRenewal(enrollment.CertPEM, time.Now()); renewalErr != nil {
+		log.Printf("argus-agent: certificate renewal check failed, continuing with current certificate: %v", renewalErr)
+	} else if needsRenewal {
+		oldClient, clientErr := agent.NewMTLSClient(enrollment, *serverCA, 20*time.Second)
+		if clientErr != nil {
+			log.Printf("argus-agent: certificate renewal skipped: %v", clientErr)
+		} else {
+			renewCtx, cancelRenew := context.WithTimeout(context.Background(), 25*time.Second)
+			renewed, renewErr := certrenew.Renew(renewCtx, enrollment, store, oldClient, *serverURL, time.Now())
+			cancelRenew()
+			oldClient.CloseIdleConnections()
+			if renewErr != nil {
+				log.Printf("argus-agent: certificate renewal failed, continuing with current certificate: %v", renewErr)
+			} else {
+				enrollment = renewed
+				log.Printf("argus-agent: device certificate renewed; new expiry %s", certificateExpiry(renewed.CertPEM))
+			}
 		}
+	}
+	certificateNotAfter := ""
+	if expiry, parseErr := certrenew.CertificateNotAfter(enrollment.CertPEM, time.Now()); parseErr == nil {
+		certificateNotAfter = expiry.UTC().Format(time.RFC3339)
 	}
 	httpClient, err := agent.NewMTLSClient(enrollment, *serverCA, 20*time.Second)
 	if err != nil {
@@ -307,10 +324,57 @@ func runAgent(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go runRenewalLoop(ctx, stop, store, *serverCA, *serverURL)
 	if agentUpdater != nil {
 		go agentUpdater.Run(ctx)
 	}
 	return runner.Run(ctx)
+}
+
+func certificateExpiry(certPEM []byte) time.Time {
+	expiry, _ := certrenew.CertificateNotAfter(certPEM, time.Now())
+	return expiry.UTC()
+}
+
+func runRenewalLoop(ctx context.Context, cancel context.CancelFunc, store *state.Store, serverCA, serverURL string) {
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			current, err := store.LoadEnrollment()
+			if err != nil {
+				log.Printf("argus-agent: certificate renewal load failed: %v", err)
+				continue
+			}
+			needsRenewal, _, err := certrenew.NeedsRenewal(current.CertPEM, time.Now())
+			if err != nil {
+				log.Printf("argus-agent: certificate renewal check failed: %v", err)
+				continue
+			}
+			if !needsRenewal {
+				continue
+			}
+			client, err := agent.NewMTLSClient(current, serverCA, 20*time.Second)
+			if err != nil {
+				log.Printf("argus-agent: certificate renewal client failed: %v", err)
+				continue
+			}
+			renewCtx, renewCancel := context.WithTimeout(ctx, 25*time.Second)
+			_, err = certrenew.Renew(renewCtx, current, store, client, serverURL, time.Now())
+			renewCancel()
+			client.CloseIdleConnections()
+			if err != nil {
+				log.Printf("argus-agent: certificate renewal failed: %v", err)
+				continue
+			}
+			log.Printf("argus-agent: device certificate renewed; restarting agent to activate new identity")
+			cancel()
+			return
+		}
+	}
 }
 
 func readSmallFile(path string, limit int64) ([]byte, error) {

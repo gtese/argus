@@ -160,6 +160,19 @@ func (m *MemoryStore) GetDevice(_ context.Context, id string) (Device, error) {
 	return device, nil
 }
 
+func (m *MemoryStore) RenewDeviceCertificate(_ context.Context, id, publicKeyPEM, fingerprint string, _ time.Time) (Device, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	device, ok := m.devices[id]
+	if !ok {
+		return Device{}, ErrNotFound
+	}
+	device.PublicKeyPEM = publicKeyPEM
+	device.CertificateFingerprint = fingerprint
+	m.devices[id] = device
+	return device, nil
+}
+
 func (m *MemoryStore) ListDevices(context.Context) ([]Device, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

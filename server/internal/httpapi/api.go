@@ -112,6 +112,7 @@ func NewAgentHandler(service Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("POST /agent/v1/enroll", s.enroll)
+	mux.HandleFunc("POST /agent/v1/renew", s.renewDevice)
 	mux.HandleFunc("POST /agent/v1/events", s.ingest)
 	mux.HandleFunc("GET /agent/v1/fingerprints/current", s.currentFingerprintBundle)
 	mux.HandleFunc("GET /agent/v1/releases/current", s.currentAgentRelease)
@@ -655,6 +656,57 @@ func (s *server) listEvents(w http.ResponseWriter, r *http.Request, username str
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"events": events, "has_more": hasMore, "next_cursor": nextCursor,
+	})
+}
+
+func (s *server) renewDevice(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Argus-Client-Verify") != "SUCCESS" {
+		writeError(w, http.StatusUnauthorized, "mtls_required", "verified client certificate required")
+		return
+	}
+	deviceID := normalizeCN(r.Header.Get("X-Argus-Client-CN"))
+	if !uuidPattern.MatchString(deviceID) {
+		writeError(w, http.StatusUnauthorized, "mtls_required", "client identity missing")
+		return
+	}
+	var request struct {
+		CSRPEM string `json:"csr_pem"`
+	}
+	if err := readJSON(w, r, 256<<10, &request); err != nil || strings.TrimSpace(request.CSRPEM) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid renewal request")
+		return
+	}
+	if _, err := s.Store.GetDevice(r.Context(), deviceID); err != nil {
+		s.audit(r.Context(), "device:"+deviceID, "device.renew", deviceID, "denied", map[string]any{"reason": "unknown_device"})
+		writeError(w, http.StatusUnauthorized, "unknown_device", "device is not enrolled")
+		return
+	}
+	publicKeyPEM, err := s.Issuer.PublicKeyFromCSR([]byte(request.CSRPEM))
+	if err != nil {
+		s.audit(r.Context(), "device:"+deviceID, "device.renew", deviceID, "denied", map[string]any{"reason": "invalid_csr"})
+		writeError(w, http.StatusBadRequest, "invalid_csr", "invalid certificate request")
+		return
+	}
+	certPEM, fingerprint, err := s.Issuer.SignDeviceCSR([]byte(request.CSRPEM), deviceID, s.Now())
+	if err != nil {
+		s.audit(r.Context(), "device:"+deviceID, "device.renew", deviceID, "denied", map[string]any{"reason": "sign_failed"})
+		writeError(w, http.StatusBadRequest, "invalid_csr", "could not issue certificate")
+		return
+	}
+	if _, err := s.Store.RenewDeviceCertificate(r.Context(), deviceID, publicKeyPEM, fingerprint, s.Now()); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "unknown_device", "device is not enrolled")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not update device certificate")
+		}
+		return
+	}
+	s.audit(r.Context(), "device:"+deviceID, "device.renew", deviceID, "allowed", map[string]any{
+		"certificate_fingerprint": fingerprint,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"device_id": deviceID, "certificate_pem": string(certPEM),
+		"ca_certificate_pem": string(s.Issuer.CAPEM()),
 	})
 }
 

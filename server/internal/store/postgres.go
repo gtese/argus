@@ -214,6 +214,20 @@ func (s *Postgres) GetDevice(ctx context.Context, id string) (Device, error) {
 	return d, err
 }
 
+func (s *Postgres) RenewDeviceCertificate(ctx context.Context, id, publicKeyPEM, fingerprint string, _ time.Time) (Device, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE devices
+		SET public_key_pem=$2, certificate_fingerprint=$3
+		WHERE id=$1::uuid`, id, publicKeyPEM, fingerprint)
+	if err != nil {
+		return Device{}, err
+	}
+	if tag.RowsAffected() != 1 {
+		return Device{}, ErrNotFound
+	}
+	return s.GetDevice(ctx, id)
+}
+
 func (s *Postgres) ListDevices(ctx context.Context) ([]Device, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, hostname, host(ip), agent_version, public_key_pem,
