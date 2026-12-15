@@ -30,6 +30,8 @@ type Runner struct {
 	RetryMin            time.Duration
 	RetryMax            time.Duration
 	RefreshFingerprints func(context.Context) error
+	OnHeartbeatSent     func(version string) error
+	UpdateStatus        func() UpdateStatus
 }
 
 type contentVisibilityProvider interface {
@@ -60,6 +62,11 @@ func (r *Runner) SendOnce(ctx context.Context) (v1.Batch, error) {
 	}
 	if err := r.Store.ClearPendingBatch(); err != nil {
 		return v1.Batch{}, err
+	}
+	if r.OnHeartbeatSent != nil {
+		if err := r.OnHeartbeatSent(r.Options.AgentVersion); err != nil {
+			return v1.Batch{}, fmt.Errorf("confirm agent activation: %w", err)
+		}
 	}
 	return batch, nil
 }
@@ -97,7 +104,11 @@ func (r *Runner) loadOrBuildPending(ctx context.Context, cursor state.Cursor) (v
 	if err != nil {
 		return v1.Batch{}, fmt.Errorf("collect inventory: %w", err)
 	}
-	batch, err := BuildBatchWithBehavior(snapshot, records, coverage, cursor.NextSequence, cursor.PrevHash, r.Options)
+	options := r.Options
+	if r.UpdateStatus != nil {
+		options.Update = r.UpdateStatus()
+	}
+	batch, err := BuildBatchWithBehavior(snapshot, records, coverage, cursor.NextSequence, cursor.PrevHash, options)
 	if err != nil {
 		return v1.Batch{}, err
 	}
@@ -170,6 +181,11 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		if err := r.Store.ClearPendingBatch(); err != nil {
 			return err
+		}
+		if r.OnHeartbeatSent != nil {
+			if err := r.OnHeartbeatSent(r.Options.AgentVersion); err != nil {
+				log.Printf("argus-agent: update activation confirmation failed: %v", err)
+			}
 		}
 		if r.RefreshFingerprints != nil {
 			if err := r.RefreshFingerprints(ctx); err != nil {

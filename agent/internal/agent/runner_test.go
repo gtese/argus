@@ -175,3 +175,38 @@ func TestSendOncePersistsCursorOnlyAfterSuccessfulUpload(t *testing.T) {
 		t.Fatalf("failed upload changed cursor: %+v", cursor)
 	}
 }
+
+func TestSendOnceConfirmsActivationOnlyAfterServerAcceptsHeartbeat(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &recordingSender{err: errors.New("offline")}
+	confirmed := ""
+	runner := &Runner{
+		Store:     state.New(t.TempDir()),
+		Collector: staticCollector{snapshot: testSnapshot()},
+		Sender:    sender,
+		Options: RunOptions{
+			DeviceID: "device-1", AgentVersion: "1.2.3", Interval: time.Minute, Key: key,
+			Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+		},
+		OnHeartbeatSent: func(version string) error {
+			confirmed = version
+			return nil
+		},
+	}
+	if _, err := runner.SendOnce(context.Background()); err == nil {
+		t.Fatal("offline send succeeded")
+	}
+	if confirmed != "" {
+		t.Fatalf("activation confirmed before accepted heartbeat: %q", confirmed)
+	}
+	sender.err = nil
+	if _, err := runner.SendOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed != "1.2.3" {
+		t.Fatalf("confirmed version = %q", confirmed)
+	}
+}
