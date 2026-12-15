@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import { ApiError, api } from "./api";
+import { AlertsPage, WhitelistPage } from "./Operations";
 import {
   ActivityIcon,
   BellIcon,
@@ -34,6 +35,7 @@ import type {
   EnrollmentToken,
   EventRecord,
   InventoryView,
+  OidcStatus,
   SessionUser
 } from "./types";
 
@@ -133,6 +135,22 @@ function LoginScreen({
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [oidc, setOidc] = useState<OidcStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .oidcStatus()
+      .then((status) => {
+        if (active) setOidc(status);
+      })
+      .catch(() => {
+        if (active) setOidc(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -194,6 +212,15 @@ function LoginScreen({
             <p>使用本机全局管理员凭据进入平台。</p>
           </div>
 
+          {oidc?.enabled && oidc.login_url ? (
+            <>
+              <a className="sso-button" href={oidc.login_url}>
+                使用企业统一身份登录
+              </a>
+              <div className="login-divider"><span>或使用本地应急管理员</span></div>
+            </>
+          ) : null}
+
           <label className="field">
             <span>管理员账号</span>
             <input
@@ -254,6 +281,7 @@ function Console({
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [enrollmentOpen, setEnrollmentOpen] = useState(false);
+  const [page, setPage] = useState<"overview" | "whitelist" | "alerts">("overview");
 
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -350,9 +378,15 @@ function Console({
           </div>
         </div>
         <nav className="topnav" aria-label="主导航">
-          <a className="active" href="#overview">资产总览</a>
-          <a href="#devices">受管服务器</a>
-          <a href="#audit">访问审计</a>
+          <button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")} type="button">
+            资产总览
+          </button>
+          <button className={page === "whitelist" ? "active" : ""} onClick={() => setPage("whitelist")} type="button">
+            外发白名单
+          </button>
+          <button className={page === "alerts" ? "active" : ""} onClick={() => setPage("alerts")} type="button">
+            告警中心
+          </button>
         </nav>
         <div className="topbar-actions">
           <button
@@ -377,6 +411,12 @@ function Console({
       </header>
 
       <main className="page">
+        {page === "whitelist" ? (
+          <WhitelistPage onSignedOut={onSignedOut} />
+        ) : page === "alerts" ? (
+          <AlertsPage devices={devices} onSignedOut={onSignedOut} />
+        ) : (
+          <>
         <section className="hero-row" id="overview">
           <div>
             <p className="eyebrow eyebrow--dark">SECURITY OVERVIEW</p>
@@ -553,6 +593,8 @@ function Console({
             </div>
           )}
         </section>
+          </>
+        )}
       </main>
 
       {enrollmentOpen ? (
