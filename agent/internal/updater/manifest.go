@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"strconv"
 	"strings"
@@ -13,18 +14,26 @@ import (
 )
 
 const (
-	MaxManifestBytes = 1 << 20
-	MaxArtifactBytes = 64 << 20
+	MaxManifestBytes     = 1 << 20
+	MaxArtifactBytes     = 64 << 20
+	MaxReleaseFutureSkew = 10 * time.Minute
 )
 
+type RollbackIntent struct {
+	FromVersion string `json:"from_version"`
+	ToVersion   string `json:"to_version"`
+}
+
 type Manifest struct {
-	Version       string    `json:"version"`
-	OS            string    `json:"os"`
-	Arch          string    `json:"arch"`
-	PublishedAt   time.Time `json:"published_at"`
-	AgentSHA256   string    `json:"agent_sha256"`
-	ServiceSHA256 string    `json:"service_sha256"`
-	CASHA256      string    `json:"ca_sha256"`
+	Version         string          `json:"version"`
+	OS              string          `json:"os"`
+	Arch            string          `json:"arch"`
+	PublishedAt     time.Time       `json:"published_at"`
+	ReleaseSequence uint64          `json:"release_sequence,omitempty"`
+	AgentSHA256     string          `json:"agent_sha256"`
+	ServiceSHA256   string          `json:"service_sha256"`
+	CASHA256        string          `json:"ca_sha256"`
+	Rollback        *RollbackIntent `json:"rollback,omitempty"`
 }
 
 type SignedRelease struct {
@@ -53,11 +62,37 @@ func ParseSignedRelease(manifestBytes, signatureText []byte, publicKey ed25519.P
 	if err := decoder.Decode(&manifest); err != nil {
 		return SignedRelease{}, fmt.Errorf("decode release manifest: %w", err)
 	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return SignedRelease{}, errors.New("release manifest contains trailing data")
+	}
 	if manifest.Version == "" || manifest.OS == "" || manifest.Arch == "" || manifest.PublishedAt.IsZero() {
 		return SignedRelease{}, errors.New("release manifest is missing required metadata")
 	}
+	if _, err := parseVersion(manifest.Version); err != nil {
+		return SignedRelease{}, fmt.Errorf("release manifest version: %w", err)
+	}
+	if manifest.PublishedAt.Before(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)) ||
+		manifest.PublishedAt.After(time.Now().UTC().Add(MaxReleaseFutureSkew)) {
+		return SignedRelease{}, errors.New("release manifest published_at is outside the accepted time range")
+	}
 	if manifest.OS != runtime.GOOS || manifest.Arch != runtime.GOARCH {
 		return SignedRelease{}, fmt.Errorf("release targets %s/%s, host is %s/%s", manifest.OS, manifest.Arch, runtime.GOOS, runtime.GOARCH)
+	}
+	if manifest.Rollback != nil {
+		if manifest.ReleaseSequence == 0 {
+			return SignedRelease{}, errors.New("rollback release requires a positive release_sequence")
+		}
+		if _, err := parseVersion(manifest.Rollback.FromVersion); err != nil {
+			return SignedRelease{}, errors.New("rollback manifest has an invalid from_version")
+		}
+		if _, err := parseVersion(manifest.Rollback.ToVersion); err != nil {
+			return SignedRelease{}, errors.New("rollback manifest has an invalid to_version")
+		}
+		if manifest.Rollback.ToVersion != manifest.Version ||
+			manifest.Rollback.FromVersion == manifest.Rollback.ToVersion {
+			return SignedRelease{}, errors.New("rollback intent does not match the release version")
+		}
 	}
 	for name, digest := range map[string]string{
 		"agent": manifest.AgentSHA256, "service": manifest.ServiceSHA256, "ca": manifest.CASHA256,

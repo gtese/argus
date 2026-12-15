@@ -17,15 +17,22 @@ const (
 )
 
 type State struct {
-	CurrentVersion     string    `json:"current_version"`
-	PreviousVersion    string    `json:"previous_version,omitempty"`
-	AttemptedVersion   string    `json:"attempted_version,omitempty"`
-	Status             string    `json:"status"`
-	LastError          string    `json:"last_error,omitempty"`
-	RollbackCount      uint64    `json:"rollback_count"`
-	BackupDirectory    string    `json:"backup_directory,omitempty"`
-	ActivationDeadline time.Time `json:"activation_deadline,omitempty"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	CurrentVersion      string    `json:"current_version"`
+	PreviousVersion     string    `json:"previous_version,omitempty"`
+	AttemptedVersion    string    `json:"attempted_version,omitempty"`
+	Status              string    `json:"status"`
+	LastError           string    `json:"last_error,omitempty"`
+	RollbackCount       uint64    `json:"rollback_count"`
+	BackupDirectory     string    `json:"backup_directory,omitempty"`
+	ActivationDeadline  time.Time `json:"activation_deadline,omitempty"`
+	Attempts            uint32    `json:"attempts,omitempty"`
+	Retryable           bool      `json:"retryable,omitempty"`
+	NextAttemptAt       time.Time `json:"next_attempt_at,omitempty"`
+	HighestPublishedAt  time.Time `json:"highest_published_at,omitempty"`
+	HighestReleaseSeq   uint64    `json:"highest_release_sequence,omitempty"`
+	AttemptedPublished  time.Time `json:"attempted_published_at,omitempty"`
+	AttemptedReleaseSeq uint64    `json:"attempted_release_sequence,omitempty"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 func loadState(dir string, now time.Time) (State, error) {

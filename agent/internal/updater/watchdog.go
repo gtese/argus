@@ -42,9 +42,12 @@ restore_file() {
     tmp="$target.argus-rollback"
     cp "$backup" "$tmp"
     chmod "$mode" "$tmp"
+    sync
     mv -f "$tmp" "$target"
+    sync
   elif [ -f "$absent" ] && [ -f "$target" ]; then
     unlink "$target"
+    sync
   fi
 }
 
@@ -95,8 +98,10 @@ backup_target() {
   fi
   if [ -f "$target" ]; then
     cp "$target" "$backup_dir/$name.bak"
+    sync
   else
     printf 'absent\n' > "$backup_dir/$name.absent"
+    sync
   fi
 }
 
@@ -109,8 +114,10 @@ install_atomic() {
   fi
   tmp="$target.argus-update"
   cp "$source" "$tmp"
+  sync
   chmod "$mode" "$tmp"
   mv -f "$tmp" "$target"
+  sync
 }
 
 sleep 1
@@ -164,14 +171,8 @@ exit 0
 		"@SECONDS@", strconv.Itoa(int(window/time.Second)),
 	)
 	text := replacer.Replace(template)
-	if err := os.WriteFile(scriptPath, []byte(text), 0o700); err != nil {
+	if err := atomicWrite(scriptPath, []byte(text), 0o700); err != nil {
 		return "", fmt.Errorf("write upgrade watchdog: %w", err)
-	}
-	if err := os.Chmod(scriptPath, 0o700); err != nil {
-		return "", err
-	}
-	if err := syncDir(cfg.StateDir); err != nil {
-		return "", err
 	}
 	return scriptPath, nil
 }
