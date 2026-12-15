@@ -12,7 +12,7 @@ import (
 
 var (
 	ErrWeakKey = errors.New("content key must be at least 16 bytes")
-	digestRE   = regexp.MustCompile(`^hmac:[0-9a-f]{16}$`)
+	digestRE   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 type Fingerprint struct {
@@ -36,7 +36,7 @@ func (f Fingerprint) Validate() error {
 
 func validContentClass(class string) bool {
 	switch class {
-	case "credential", "private_key", "source_code", "chip_rd":
+	case "credential", "private_key", "source_code", "chip_rd", "fingerprint":
 		return true
 	default:
 		return false
@@ -78,11 +78,16 @@ func ChunkDigests(hmacKey, data []byte) []string {
 		}
 		mac := hmac.New(sha256.New, hmacKey)
 		_, _ = mac.Write(state.cdcBuf)
-		digests = append(digests, "hmac:"+hex.EncodeToString(mac.Sum(nil)[:8]))
+		digests = append(digests, hex.EncodeToString(mac.Sum(nil)))
 		state.cdcBuf = state.cdcBuf[:0]
 		state.cdcHash = 0
 		state.cdcPos = 0
 		state.cdcFilled = 0
+	}
+	if len(state.cdcBuf) > 0 {
+		mac := hmac.New(sha256.New, hmacKey)
+		_, _ = mac.Write(state.cdcBuf)
+		digests = append(digests, hex.EncodeToString(mac.Sum(nil)))
 	}
 	return digests
 }

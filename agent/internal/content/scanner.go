@@ -15,10 +15,10 @@ const (
 	DefaultMaxStreams    = 1024
 	DefaultStreamTTL     = 10 * time.Minute
 	DefaultTailBytes     = 2048
-	defaultCDCWindow     = 64
-	defaultCDCMinChunk   = 2048
-	defaultCDCMaxChunk   = 8192
-	defaultCDCMask       = uint32(1023)
+	defaultCDCWindow     = 32
+	defaultCDCMinChunk   = 64
+	defaultCDCMaxChunk   = 1024
+	defaultCDCMask       = uint32(127)
 	defaultMaxMatchesRun = 32
 )
 
@@ -36,11 +36,11 @@ type Finding struct {
 }
 
 type ScannerOptions struct {
-	HMACKey       []byte
+	HMACKey      []byte
 	Fingerprints []Fingerprint
-	MaxStreams    int
-	StreamTTL     time.Duration
-	Now           func() time.Time
+	MaxStreams   int
+	StreamTTL    time.Duration
+	Now          func() time.Time
 }
 
 type Scanner struct {
@@ -186,13 +186,13 @@ func (s *Scanner) scanFingerprints(state *streamState, data []byte) []Finding {
 		if !boundary && len(state.cdcBuf) < defaultCDCMaxChunk {
 			continue
 		}
-		digest := s.maskedDigest(state.cdcBuf)
-		if fp, ok := s.fingerprints["hmac:"+digest]; ok {
+		digest := s.chunkDigest(state.cdcBuf)
+		if fp, ok := s.fingerprints[digest]; ok {
 			findings = append(findings, Finding{
-				RuleID: "fingerprint." + fp.Class, Class: fp.Class,
-				MaskedHash: digest, Count: 1,
+				RuleID: fingerprintRuleID(fp.Class), Class: "fingerprint",
+				MaskedHash: digest[:16], Count: 1,
 			})
-			state.lastDigest = digest
+			state.lastDigest = digest[:16]
 		}
 		state.cdcBuf = state.cdcBuf[:0]
 		state.cdcHash = 0
@@ -204,6 +204,12 @@ func (s *Scanner) scanFingerprints(state *streamState, data []byte) []Finding {
 
 func cdcTable(b byte) uint32 {
 	return table32[b]
+}
+
+func fingerprintRuleID(class string) string {
+	class = strings.ReplaceAll(class, "_", "-")
+	class = strings.ReplaceAll(class, " ", "-")
+	return "fingerprint." + class
 }
 
 var table32 = func() [256]uint32 {
@@ -222,6 +228,74 @@ func (s *Scanner) maskedDigest(data []byte) string {
 	mac := hmac.New(sha256.New, s.key)
 	_, _ = mac.Write(data)
 	return hex.EncodeToString(mac.Sum(nil)[:8])
+}
+
+func (s *Scanner) chunkDigest(data []byte) string {
+	mac := hmac.New(sha256.New, s.key)
+	_, _ = mac.Write(data)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// FlushStream closes the current content-defined chunk for a stream and
+// returns any tail fingerprint match. It is called when a stream becomes
+// inactive, allowing small files and final short tails to match the same
+// algorithm used by ChunkDigests.
+func (s *Scanner) FlushStream(streamID string) []Finding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.streams[streamID]
+	if state == nil || len(state.cdcBuf) == 0 || len(s.fingerprints) == 0 {
+		return nil
+	}
+	digest := s.chunkDigest(state.cdcBuf)
+	zeroBytes(state.cdcBuf)
+	state.cdcBuf = state.cdcBuf[:0]
+	state.cdcHash, state.cdcPos, state.cdcFilled = 0, 0, 0
+	if fp, ok := s.fingerprints[digest]; ok {
+		return []Finding{{
+			RuleID: fingerprintRuleID(fp.Class), Class: "fingerprint",
+			MaskedHash: digest[:16], Count: 1,
+		}}
+	}
+	return nil
+}
+
+// CandidateTailFindings tests the current unfinished CDC tail without
+// consuming it. The collector invokes this at an SSL_write/transport call
+// boundary, allowing the final tail digest from ChunkDigests to match even
+// when the stream continues later.
+func (s *Scanner) CandidateTailFindings(streamID string) []Finding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.streams[streamID]
+	if state == nil || len(state.cdcBuf) == 0 || len(s.fingerprints) == 0 {
+		return nil
+	}
+	digest := s.chunkDigest(state.cdcBuf)
+	if fp, ok := s.fingerprints[digest]; ok {
+		return []Finding{{
+			RuleID: fingerprintRuleID(fp.Class), Class: "fingerprint",
+			MaskedHash: digest[:16], Count: 1,
+		}}
+	}
+	return nil
+}
+
+// Reset securely clears all buffered stream fragments and fingerprint rules.
+func (s *Scanner) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, state := range s.streams {
+		if state != nil {
+			zeroStream(state)
+		}
+		delete(s.streams, id)
+	}
+	for digest := range s.fingerprints {
+		delete(s.fingerprints, digest)
+	}
+	zeroBytes(s.key)
+	s.key = nil
 }
 
 func (s *Scanner) expire(now time.Time) {

@@ -42,34 +42,42 @@ argus-agent run --server https://sec.tri.local:8443 \
 
 ## Content DLP
 
-When `--content-enabled` is true (the default), Argus attaches a bounded eBPF
-uprobe only to OpenSSL's `SSL_write`/`SSL_write_ex` plaintext boundary. It
-supports dynamically linked `curl`, `wget`, Git HTTPS, and Python HTTPS tools
-that use the configured OpenSSL library. It does not decrypt TLS, install a
-trust root, or save matched content.
+When `--content-enabled` is true (the default), Argus attaches bounded eBPF
+uprobes at OpenSSL's `SSL_write`/`SSL_write_ex` and libcrypto's
+`EVP_EncryptUpdate` plaintext boundaries. A kernel-side 16-byte process-name
+allowlist is checked before any application buffer is read; processes outside
+the allowlist are never copied into a perf record.
 
-- Each perf sample contains only process identity and at most 216 bytes of
-  write-buffer data; userspace scans it immediately and zeroes the buffer.
+- A transport call is split into bounded 216-byte perf samples up to 17,280
+  bytes per call. Larger calls are explicitly marked as truncated. Userspace
+  scans chunks in stream order and zeroes every copy after scanning.
 - Rules cover common credential/token/private-key patterns, source-code
   indicators, and chip RTL indicators.
-- Events contain rule IDs, content class, match count, and a keyed 64-bit
-  masked digest. They never contain matched text or HTTP headers/bodies.
-- Local/private destinations are skipped unless the flow is through the
-  configured proxy; short-lived process metadata falls back to the eBPF
-  comm/UID captured in the sample.
-- Content-defined fingerprints use keyed HMAC-SHA-256 digests. An offline
-  signed bundle can be loaded with `--fingerprint-bundle` and an Ed25519
-  public-key file with `--fingerprint-public-key`.
+- Events contain rule IDs, content class, match count, and only the first 16
+  hex characters of a keyed HMAC-SHA-256 evidence digest. They never contain
+  matched text, argv, headers, or HTTP bodies.
+- The destination is resolved before scanning. Loopback/private traffic and
+  internal `.local` domains are skipped; proxy traffic requires an observed
+  non-internal target domain. Short-lived processes use the behavior
+  collector's recent-flow cache.
+- Content-defined fingerprints use full lowercase 64-hex HMAC-SHA-256
+  digests. The HMAC key is provisioned separately with a mode-0600
+  `--fingerprint-key-file`. The signed digest-only bundle can be loaded with
+  `--fingerprint-bundle`, or refreshed automatically from the mTLS endpoint
+  `/agent/v1/fingerprints/current` using `--fingerprint-public-key`.
 
-Current coverage limitation: statically linked TLS runtimes, SSH transports
-such as `scp`/`rsync`/Git SSH, pinned/custom protocols, and IPv6 flows do not
-pass through this OpenSSL `SSL_write` boundary. They retain behavior and
-destination events and are marked unsupported rather than decrypted.
+Verified on Rocky Linux 8: dynamically linked `curl`, Python `urllib` over
+OpenSSL, and OpenSSL's EVP encryption path. `wget` and Git HTTPS share the
+OpenSSL boundary but remain marked `unknown` until version-specific tests
+pass. `ssh`/`scp`/`sftp`/`rsync` EVP adapters are attempted but not yet
+verified and therefore remain `unknown`; no claim is made that their content
+is fully inspected. Statically linked TLS, pinned/custom protocols, and IPv6
+flows are unsupported and are never described as scanned.
 
 Run the root-only Linux integration checks in an isolated root shell on a
 kernel that permits uprobes:
 
 ```bash
 ARGUS_CONTENT_INTEGRATION=1 /tmp/argus-content.test \
-  -test.run 'TestSSLWriteUprobeDetects(Curl|Python)Upload'
+  -test.run 'Test(SSLWriteUprobeDetects(Curl|Python)Upload|EVPUprobeDetectsPlaintextBeforeEncryption)'
 ```

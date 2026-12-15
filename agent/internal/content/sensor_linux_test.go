@@ -48,8 +48,9 @@ func TestSSLWriteUprobeDetectsCurlUploadWithoutPersistingPlaintext(t *testing.T)
 	}))
 	defer server.Close()
 	const secret = "password=VerySecretValue123"
+	payload := strings.Repeat("x", 16000) + secret
 	command := exec.CommandContext(ctx, "curl", "--silent", "--show-error", "--insecure", "--fail",
-		"--request", "POST", "--data-binary", secret, server.URL)
+		"--request", "POST", "--data-binary", payload, server.URL)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("curl upload failed: %v: %s", err, output)
 	}
@@ -65,14 +66,15 @@ func TestSSLWriteUprobeDetectsCurlUploadWithoutPersistingPlaintext(t *testing.T)
 				if strings.Contains(string(encoded), "VerySecretValue123") {
 					t.Fatalf("plaintext leaked in event: %s", encoded)
 				}
+				assertServerSafeContentEvent(t, record)
 				return
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops := collector.DebugCounts()
-	t.Fatalf("no content.match observed; captured=%d snapshotDrops=%d unsupported=%d noMatch=%d local=%d",
-		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops)
+	captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops := collector.DebugCounts()
+	t.Fatalf("no content.match observed; captured=%d snapshotDrops=%d unsupported=%d noMatch=%d local=%d noFlow=%d",
+		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops)
 }
 
 func TestSSLWriteUprobeDetectsPythonUploadWithoutPersistingPlaintext(t *testing.T) {
@@ -126,12 +128,103 @@ urllib.request.urlopen(req,context=ctx,timeout=3).read()`
 				if strings.Contains(string(encoded), "PythonSecretValue123") {
 					t.Fatalf("plaintext leaked in event: %s", encoded)
 				}
+				assertServerSafeContentEvent(t, record)
 				return
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops := collector.DebugCounts()
-	t.Fatalf("no Python content.match observed; captured=%d snapshotDrops=%d unsupported=%d noMatch=%d local=%d",
-		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops)
+	captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops := collector.DebugCounts()
+	t.Fatalf("no Python content.match observed; captured=%d snapshotDrops=%d unsupported=%d noMatch=%d local=%d noFlow=%d",
+		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops)
+}
+
+func TestEVPUprobeDetectsPlaintextBeforeEncryption(t *testing.T) {
+	if os.Getenv("ARGUS_CONTENT_INTEGRATION") != "1" {
+		t.Skip("requires Linux root/eBPF integration environment")
+	}
+	library := findOpenSSLLibrary()
+	if library == "" {
+		t.Fatal("OpenSSL library not found")
+	}
+	if findOpenSSLCryptoLibrary() == "" {
+		t.Fatal("OpenSSL libcrypto not found")
+	}
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Fatalf("openssl is required for integration test: %v", err)
+	}
+	scanner, err := NewScanner(ScannerOptions{HMACKey: bytes.Repeat([]byte{0x73}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := NewCollector(scanner, CollectorOptions{
+		LibraryPath: library,
+		Supported:   map[string]struct{}{"openssl": {}},
+		CaptureAll:  true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := collector.Start(ctx); err != nil {
+		t.Fatalf("start EVP uprobe: %v", err)
+	}
+	defer collector.Close()
+	const secret = "password=EvpPlaintextSecret123"
+	command := exec.CommandContext(ctx, "openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-salt", "-pass", "pass:fixture")
+	command.Stdin = strings.NewReader(strings.Repeat("x", 5000) + secret)
+	if output, err := command.Output(); err != nil {
+		t.Fatalf("openssl enc failed: %v: %s", err, output)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		records, _, err := collector.Collect(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
+			if record.Kind == "content.match" && record.Content != nil && len(record.Content.RuleIDs) > 0 {
+				encoded, _ := json.Marshal(record)
+				if strings.Contains(string(encoded), "EvpPlaintextSecret123") {
+					t.Fatalf("plaintext leaked in event: %s", encoded)
+				}
+				assertServerSafeContentEvent(t, record)
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops := collector.DebugCounts()
+	t.Fatalf("no EVP content.match observed; captured=%d snapshotDrops=%d unsupported=%d noMatch=%d local=%d noFlow=%d",
+		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops)
+}
+
+func assertServerSafeContentEvent(t *testing.T, record any) {
+	t.Helper()
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event struct {
+		Process struct {
+			Args []string `json:"args"`
+		} `json:"process"`
+		Flow struct {
+			DestinationIP string `json:"destination_ip"`
+		} `json:"flow"`
+		Attributes map[string]string `json:"attributes"`
+	}
+	if err := json.Unmarshal(encoded, &event); err != nil {
+		t.Fatal(err)
+	}
+	if len(event.Process.Args) != 0 {
+		t.Fatalf("content event retained argv: %s", encoded)
+	}
+	if event.Flow.DestinationIP == "" {
+		t.Fatalf("content event has no valid flow: %s", encoded)
+	}
+	for key, value := range event.Attributes {
+		_ = key
+		if strings.ContainsAny(value, " _") {
+			t.Fatalf("attribute %q=%q is outside the server evidence grammar", key, value)
+		}
+	}
 }

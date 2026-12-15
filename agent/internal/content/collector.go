@@ -27,36 +27,56 @@ const (
 )
 
 var defaultSupportedTools = map[string]struct{}{
+	"curl": {}, "python": {}, "python3": {}, "python3.6": {},
+	"python3.11": {}, "python3.12": {}, "openssl": {},
+}
+
+var sslWriteTools = map[string]struct{}{
 	"curl": {}, "wget": {}, "git": {}, "python": {}, "python3": {},
 	"python3.6": {}, "python3.11": {}, "python3.12": {},
 }
 
+var evpTransportTools = map[string]struct{}{
+	"ssh": {}, "scp": {}, "sftp": {}, "rsync": {}, "openssl": {},
+}
+
+var verifiedSSLWriteTools = map[string]struct{}{
+	"curl": {}, "python": {}, "python3": {}, "python3.6": {}, "python3.11": {}, "python3.12": {},
+}
+
+var verifiedEVPTools = map[string]struct{}{
+	"openssl": {},
+}
+
 type CollectorOptions struct {
-	LibraryPath   string
-	Supported     map[string]struct{}
-	ProxyIP       string
-	CaptureAll    bool
-	MaxQueue      int
-	MaxSeen       int
-	DedupeTTL     time.Duration
-	Now           func() time.Time
+	LibraryPath  string
+	Supported    map[string]struct{}
+	ProxyIP      string
+	CaptureAll   bool
+	MaxQueue     int
+	MaxSeen      int
+	DedupeTTL    time.Duration
+	Now          func() time.Time
+	FlowResolver func(pid int) *v1.Flow
 }
 
 type Collector struct {
-	scanner   *Scanner
-	options   CollectorOptions
-	events    chan captureEvent
-	mu        sync.Mutex
-	runtime   *probeRuntime
-	started   bool
-	startErr  error
-	seen      map[string]time.Time
+	scanner         atomic.Pointer[Scanner]
+	options         CollectorOptions
+	events          chan captureEvent
+	mu              sync.Mutex
+	runtime         *probeRuntime
+	started         bool
+	startErr        error
+	seen            map[string]time.Time
 	now             func() time.Time
 	captured        atomic.Uint64
 	dropSnapshot    atomic.Uint64
 	dropUnsupported atomic.Uint64
 	dropNoMatch     atomic.Uint64
 	dropLocal       atomic.Uint64
+	dropNoFlow      atomic.Uint64
+	truncated       atomic.Uint64
 }
 
 func NewCollector(scanner *Scanner, options CollectorOptions) *Collector {
@@ -75,9 +95,23 @@ func NewCollector(scanner *Scanner, options CollectorOptions) *Collector {
 	if options.Supported == nil {
 		options.Supported = defaultSupportedTools
 	}
-	return &Collector{
-		scanner: scanner, options: options, events: make(chan captureEvent, options.MaxQueue),
+	collector := &Collector{
+		options: options, events: make(chan captureEvent, options.MaxQueue),
 		seen: make(map[string]time.Time), now: options.Now,
+	}
+	collector.scanner.Store(scanner)
+	return collector
+}
+
+// SetScanner atomically swaps the active rule/fingerprint scanner. Existing
+// streams are intentionally discarded with the old scanner so EOF/tail state
+// cannot mix versions.
+func (c *Collector) SetScanner(scanner *Scanner) {
+	if scanner != nil {
+		old := c.scanner.Swap(scanner)
+		if old != nil {
+			old.Reset()
+		}
 	}
 }
 
@@ -88,7 +122,7 @@ func (c *Collector) Start(ctx context.Context) error {
 		return nil
 	}
 	c.started = true
-	if c.scanner == nil {
+	if c.scanner.Load() == nil {
 		c.startErr = errors.New("content scanner is not configured")
 		return c.startErr
 	}
@@ -100,7 +134,7 @@ func (c *Collector) Start(ctx context.Context) error {
 		c.startErr = errors.New("supported OpenSSL library was not found")
 		return c.startErr
 	}
-	runtime, err := startSSLWriteProbe(ctx, library, c.events)
+	runtime, err := startSSLWriteProbe(ctx, library, intersectTools(c.options.Supported, sslWriteTools), intersectTools(c.options.Supported, evpTransportTools), c.events)
 	if err != nil {
 		c.startErr = err
 		return err
@@ -127,7 +161,7 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 	c.mu.Lock()
 	startErr := c.startErr
 	c.mu.Unlock()
-	coverage := behavior.Coverage{Mode: "content_uprobe_ssl_write", CollectedAt: c.now().UTC()}
+	coverage := behavior.Coverage{Mode: "content_unavailable", CollectedAt: c.now().UTC()}
 	if startErr != nil {
 		coverage.Mode = "content_unavailable"
 		coverage.Degraded = true
@@ -138,11 +172,25 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 	lost := uint64(0)
 	if c.runtime != nil {
 		lost = c.runtime.lost.Load()
+		modes := make([]string, 0, 2)
+		if c.runtime.ssl {
+			modes = append(modes, "content_uprobe_ssl_write")
+		}
+		if c.runtime.evp {
+			modes = append(modes, "content_uprobe_evp")
+		}
+		if len(modes) > 0 {
+			coverage.Mode = strings.Join(modes, "+")
+		}
 	}
 	c.mu.Unlock()
 	if lost > 0 {
 		coverage.Dropped = lost
 		coverage.Reasons = append(coverage.Reasons, "content_perf_lost_samples")
+		coverage.Degraded = true
+	}
+	if c.truncated.Load() > 0 {
+		coverage.Reasons = append(coverage.Reasons, "content_write_truncated")
 		coverage.Degraded = true
 	}
 	records := make([]behavior.Record, 0, 8)
@@ -163,8 +211,33 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 
 func (c *Collector) CaptureCount() uint64 { return c.captured.Load() }
 
-func (c *Collector) DebugCounts() (captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops uint64) {
-	return c.captured.Load(), c.dropSnapshot.Load(), c.dropUnsupported.Load(), c.dropNoMatch.Load(), c.dropLocal.Load()
+// VisibilityFor describes whether plaintext for a process can be observed by
+// the active, verified adapters. It is an annotation for behavior events; it
+// never asserts that content was scanned when a probe failed to load.
+func (c *Collector) VisibilityFor(executable string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.startErr != nil || c.runtime == nil {
+		return string(v1.VisibilityUnknown)
+	}
+	tool := filepath.Base(executable)
+	if _, ok := sslWriteTools[tool]; ok {
+		if _, verified := verifiedSSLWriteTools[tool]; verified && c.runtime.ssl {
+			return string(v1.VisibilityScanned)
+		}
+		return string(v1.VisibilityUnknown)
+	}
+	if _, ok := evpTransportTools[tool]; ok {
+		if _, verified := verifiedEVPTools[tool]; verified && c.runtime.evp {
+			return string(v1.VisibilityScanned)
+		}
+		return string(v1.VisibilityUnknown)
+	}
+	return string(v1.VisibilityUnsupported)
+}
+
+func (c *Collector) DebugCounts() (captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops, noFlowDrops uint64) {
+	return c.captured.Load(), c.dropSnapshot.Load(), c.dropUnsupported.Load(), c.dropNoMatch.Load(), c.dropLocal.Load(), c.dropNoFlow.Load()
 }
 
 func (c *Collector) processCapture(event captureEvent) (behavior.Record, bool) {
@@ -179,7 +252,7 @@ func (c *Collector) processCapture(event captureEvent) (behavior.Record, bool) {
 			return behavior.Record{}, false
 		}
 		snapshot = processSnapshot{
-			Actor: v1.Actor{UID: event.UID, EUID: event.UID, Username: lookupUsername(event.UID)},
+			Actor:   v1.Actor{UID: event.UID, EUID: event.UID, Username: lookupUsername(event.UID)},
 			Process: v1.Process{Executable: event.Comm},
 		}
 	}
@@ -187,7 +260,44 @@ func (c *Collector) processCapture(event captureEvent) (behavior.Record, bool) {
 		c.dropUnsupported.Add(1)
 		return behavior.Record{}, false
 	}
-	findings := c.scanner.Scan(fmt.Sprintf("%d:%08x", event.PID, event.StreamKey), event.Data)
+	if event.TotalLength > sampleMaxCapture {
+		c.truncated.Add(1)
+	}
+	flow := snapshotFlow(event.PID, snapshot.Process.Args, c.options.ProxyIP)
+	if flow == nil && c.options.FlowResolver != nil {
+		flow = c.options.FlowResolver(event.PID)
+	}
+	if flow == nil && c.options.CaptureAll {
+		flow = &v1.Flow{
+			DestinationIP: "0.0.0.0", Protocol: "tcp", Domain: "test-fixture.invalid",
+			DomainSource: "integration_fixture", DomainVisibility: v1.VisibilityKnown,
+		}
+	}
+	if flow == nil {
+		c.dropNoFlow.Add(1)
+		return behavior.Record{}, false
+	}
+	if !c.options.CaptureAll {
+		if flow.ViaProxy {
+			if flow.Domain == "" || internalDomain(flow.Domain) {
+				c.dropLocal.Add(1)
+				return behavior.Record{}, false
+			}
+		} else if destinationIsLocal(flow.DestinationIP) {
+			c.dropLocal.Add(1)
+			return behavior.Record{}, false
+		}
+	}
+	scanner := c.scanner.Load()
+	if scanner == nil {
+		return behavior.Record{}, false
+	}
+	streamID := fmt.Sprintf("%d:%08x", event.PID, event.StreamKey)
+	findings := scanner.Scan(streamID, event.Data)
+	if event.TotalLength > 0 && event.TotalLength <= sampleMaxCapture &&
+		event.Offset+uint32(len(event.Data)) >= event.TotalLength {
+		findings = mergeFindings(append(findings, scanner.CandidateTailFindings(streamID)...))
+	}
 	if len(findings) == 0 {
 		c.dropNoMatch.Add(1)
 		return behavior.Record{}, false
@@ -208,26 +318,28 @@ func (c *Collector) processCapture(event captureEvent) (behavior.Record, bool) {
 	if len(ruleIDs) == 0 {
 		return behavior.Record{}, false
 	}
-	flow := snapshotFlow(event.PID, snapshot.Process.Args, c.options.ProxyIP)
-	if !c.options.CaptureAll && flow != nil && !flow.ViaProxy && destinationIsLocal(flow.DestinationIP) {
-		c.dropLocal.Add(1)
-		return behavior.Record{}, false
+	process := snapshot.Process
+	process.Args = nil
+	process.WorkDir = ""
+	flowCopy := *flow
+	if flowCopy.DomainVisibility == "" {
+		flowCopy.DomainVisibility = v1.VisibilityUnknown
 	}
 	return behavior.Record{
 		ObservedAt: now,
 		Kind:       v1.EventKindContentMatch,
 		Actor:      &snapshot.Actor,
-		Process:    &snapshot.Process,
-		Flow:       flow,
+		Process:    &process,
+		Flow:       &flowCopy,
 		Content: &v1.ContentEvidence{
 			Visibility:  v1.ContentVisibilityScanned,
 			RuleIDs:     ruleIDs,
 			ContentType: class,
 			MatchCount:  count,
-			MaskedHash:  c.scanner.maskedDigest(event.Data),
+			MaskedHash:  scanner.maskedDigest(event.Data),
 		},
 		Attributes: map[string]string{
-			"capture_source": "ebpf_uprobe_ssl_write",
+			"capture_source": "ebpf-uprobe-" + event.adapter(),
 			"tool":           filepath.Base(snapshot.Process.Executable),
 		},
 	}, true
@@ -239,6 +351,11 @@ func destinationIsLocal(value string) bool {
 		return false
 	}
 	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast()
+}
+
+func internalDomain(domain string) bool {
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+	return domain == "localhost" || strings.HasSuffix(domain, ".local") || strings.HasSuffix(domain, ".tri.local")
 }
 
 func (c *Collector) isDuplicate(key string, now time.Time) bool {
@@ -268,7 +385,7 @@ func zeroBytes(data []byte) {
 }
 
 func higherPriorityClass(current, candidate string) string {
-	priority := map[string]int{"source_code": 1, "chip_rd": 2, "credential": 3, "private_key": 4}
+	priority := map[string]int{"source_code": 1, "chip_rd": 2, "fingerprint": 3, "credential": 4, "private_key": 5}
 	if priority[candidate] > priority[current] {
 		return candidate
 	}
@@ -287,6 +404,30 @@ func findOpenSSLLibrary() string {
 		}
 	}
 	return ""
+}
+
+func findOpenSSLCryptoLibrary() string {
+	candidates := []string{
+		"/lib64/libcrypto.so.1.1", "/usr/lib64/libcrypto.so.1.1",
+		"/usr/lib64/libcrypto.so.3", "/lib/x86_64-linux-gnu/libcrypto.so.3",
+		"/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func intersectTools(supported, allowed map[string]struct{}) map[string]struct{} {
+	out := make(map[string]struct{})
+	for name := range supported {
+		if _, ok := allowed[name]; ok {
+			out[name] = struct{}{}
+		}
+	}
+	return out
 }
 
 type processSnapshot struct {
