@@ -28,7 +28,12 @@ type Config struct {
 }
 
 type Scanner struct {
-	cfg Config
+	cfg    Config
+	active atomic.Bool
+
+	rateMu      sync.Mutex
+	rateTokens  float64
+	rateUpdated time.Time
 }
 
 func New(cfg Config) (*Scanner, error) {
@@ -50,10 +55,23 @@ func New(cfg Config) (*Scanner, error) {
 	if cfg.MaxHosts <= 0 || cfg.MaxHosts > 4096 {
 		cfg.MaxHosts = 1024
 	}
-	return &Scanner{cfg: cfg}, nil
+	for i := range cfg.AllowedCIDRs {
+		cfg.AllowedCIDRs[i] = cfg.AllowedCIDRs[i].Masked()
+	}
+	return &Scanner{
+		cfg: cfg, rateTokens: 1, rateUpdated: time.Now(),
+	}, nil
 }
 
 func (s *Scanner) Config() Config { return s.cfg }
+
+// TryAcquire admits at most one scan run at a time. Run releases the slot
+// before returning, including on cancellation or validation failure.
+func (s *Scanner) TryAcquire() bool { return s.active.CompareAndSwap(false, true) }
+
+func (s *Scanner) Release() { s.release() }
+
+func (s *Scanner) release() { s.active.Store(false) }
 
 func (s *Scanner) AllowsAddress(address string) bool {
 	addr, err := netip.ParseAddr(strings.TrimSpace(address))
@@ -82,7 +100,9 @@ func (s *Scanner) ValidateScope(value string) (netip.Prefix, error) {
 	}
 	allowed := false
 	for _, candidate := range s.cfg.AllowedCIDRs {
-		if candidate.Contains(prefix.Addr()) {
+		if candidate.Bits() <= prefix.Bits() &&
+			candidate.Contains(prefix.Addr()) &&
+			candidate.Contains(lastAddress(prefix)) {
 			allowed = true
 			break
 		}
@@ -137,6 +157,7 @@ func lastAddress(prefix netip.Prefix) netip.Addr {
 }
 
 func (s *Scanner) Run(ctx context.Context, repository store.OpsStore, run store.ScanRun) {
+	defer s.release()
 	now := time.Now().UTC()
 	run.Status = "running"
 	run.StartedAt = &now
@@ -150,9 +171,6 @@ func (s *Scanner) Run(ctx context.Context, repository store.OpsStore, run store.
 	run.TotalHosts = len(addresses)
 	_ = repository.UpdateScanRun(ctx, run)
 
-	interval := time.Second / time.Duration(s.cfg.RatePerSec)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	jobs := make(chan netip.Addr)
 	results := make(chan store.ScanHost, s.cfg.Concurrency)
 	var wg sync.WaitGroup
@@ -173,8 +191,7 @@ func (s *Scanner) Run(ctx context.Context, repository store.OpsStore, run store.
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				jobs <- addr
+			case jobs <- addr:
 			}
 		}
 	}()
@@ -217,6 +234,9 @@ func (s *Scanner) probeHost(ctx context.Context, runID string, addr netip.Addr) 
 		if ctx.Err() != nil {
 			break
 		}
+		if err := s.waitConnection(ctx); err != nil {
+			break
+		}
 		conn, err := (&net.Dialer{Timeout: s.cfg.Timeout}).DialContext(ctx, "tcp", net.JoinHostPort(addr.String(), fmt.Sprint(port)))
 		if err != nil {
 			continue
@@ -227,10 +247,47 @@ func (s *Scanner) probeHost(ctx context.Context, runID string, addr netip.Addr) 
 	}
 	if containsPort(host.OpenPorts, 22) {
 		host.SSHOpen = true
-		alg, fp, pub := identifySSH(ctx, net.JoinHostPort(addr.String(), "22"), s.cfg.Timeout)
-		host.SSHHostKeyAlgorithm, host.SSHHostKeyFingerprint, host.SSHHostKeyPublic = alg, fp, pub
+		host.SSHHostKeyAlgorithm, host.SSHHostKeyFingerprint, host.SSHHostKeyPublic =
+			s.identifySSH(ctx, net.JoinHostPort(addr.String(), "22"), s.cfg.Timeout)
 	}
 	return host
+}
+
+func (s *Scanner) waitConnection(ctx context.Context) error {
+	for {
+		s.rateMu.Lock()
+		now := time.Now()
+		elapsed := now.Sub(s.rateUpdated).Seconds()
+		s.rateUpdated = now
+		s.rateTokens += elapsed * float64(s.cfg.RatePerSec)
+		if s.rateTokens > 1 {
+			s.rateTokens = 1
+		}
+		if s.rateTokens >= 1 {
+			s.rateTokens--
+			s.rateMu.Unlock()
+			return nil
+		}
+		delay := time.Duration((1 - s.rateTokens) / float64(s.cfg.RatePerSec) * float64(time.Second))
+		s.rateMu.Unlock()
+		if delay < time.Millisecond {
+			delay = time.Millisecond
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *Scanner) identifySSH(ctx context.Context, target string, timeout time.Duration) (alg, fingerprint, public string) {
+	if err := s.waitConnection(ctx); err != nil {
+		return "", "", ""
+	}
+	return identifySSH(ctx, target, timeout)
 }
 
 func identifySSH(ctx context.Context, target string, timeout time.Duration) (alg, fingerprint, public string) {

@@ -147,6 +147,9 @@ func runServer() error {
 		FingerprintKeyIDs: cfg.FingerprintKeyIDs,
 		Ops:               repository,
 	}
+	if err := repository.FailInterruptedOps(ctx, time.Now().UTC()); err != nil {
+		return fmt.Errorf("recover interrupted scan/deployment jobs: %w", err)
+	}
 	var allowedCIDRs []netip.Prefix
 	for _, raw := range cfg.ScanAllowedCIDRs {
 		prefix, parseErr := netip.ParsePrefix(raw)

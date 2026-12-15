@@ -148,9 +148,24 @@ func TestDeploymentSavesEncryptedCredentialAndNeverReturnsSecret(t *testing.T) {
 	if err != nil || string(plaintext) != secret {
 		t.Fatalf("stored credential did not decrypt correctly: %v", err)
 	}
-	resp = perform(t, env.admin, http.MethodDelete, "/api/v1/credentials/"+credentialID, nil, map[string]string{"Cookie": cookie})
+	resp = perform(t, env.admin, http.MethodDelete, "/api/v1/credentials/"+credentialID, map[string]string{"reason": "pilot credential retired"}, map[string]string{"Cookie": cookie})
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete credential status = %d", resp.StatusCode)
+	}
+}
+
+func TestDeploymentCredentialDeleteRequiresReason(t *testing.T) {
+	env, ops, _ := newOpsTestEnv(t)
+	cookie := env.login(t)
+	if err := ops.CreateCredential(context.Background(), store.SavedCredential{
+		ID: "11111111-1111-4111-8111-111111111111", Label: "lab", Host: "172.16.50.135", Port: 22,
+		Username: "deploy", AuthType: "password", SudoMode: "nopasswd", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := perform(t, env.admin, http.MethodDelete, "/api/v1/credentials/11111111-1111-4111-8111-111111111111", nil, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("delete without reason status = %d", resp.StatusCode)
 	}
 }
 

@@ -59,6 +59,16 @@ func (s *server) createScanRun(w http.ResponseWriter, r *http.Request, username 
 		writeError(w, http.StatusBadRequest, "invalid_scope", err.Error())
 		return
 	}
+	if !s.Scanner.TryAcquire() {
+		writeError(w, http.StatusTooManyRequests, "scan_in_progress", "another scan run is active")
+		return
+	}
+	acquired := true
+	defer func() {
+		if acquired {
+			s.Scanner.Release()
+		}
+	}()
 	id, err := store.NewID()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not create scan id")
@@ -75,6 +85,7 @@ func (s *server) createScanRun(w http.ResponseWriter, r *http.Request, username 
 		defer cancel()
 		s.Scanner.Run(ctx, s.Ops, run)
 	}()
+	acquired = false
 	writeJSON(w, http.StatusAccepted, run)
 }
 
@@ -155,6 +166,18 @@ func (s *server) deleteCredential(w http.ResponseWriter, r *http.Request, userna
 		writeError(w, http.StatusBadRequest, "invalid_credential_id", "credential id must be a UUID")
 		return
 	}
+	var request struct {
+		Reason string `json:"reason"`
+	}
+	if err := readJSON(w, r, 8<<10, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "reason is required")
+		return
+	}
+	request.Reason = strings.TrimSpace(request.Reason)
+	if request.Reason == "" || len(request.Reason) > 500 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "reason is required and must not exceed 500 bytes")
+		return
+	}
 	if err := s.Ops.DeleteCredential(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "credential not found")
@@ -163,7 +186,7 @@ func (s *server) deleteCredential(w http.ResponseWriter, r *http.Request, userna
 		}
 		return
 	}
-	s.audit(r.Context(), username, "credential.delete", id, "allowed", nil)
+	s.audit(r.Context(), username, "credential.delete", id, "allowed", map[string]any{"reason": request.Reason})
 	w.WriteHeader(http.StatusNoContent)
 }
 

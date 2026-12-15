@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net"
 	"net/netip"
 	"testing"
@@ -37,6 +38,52 @@ func TestValidateScopeRequiresRegisteredNarrowCIDR(t *testing.T) {
 		if _, err := s.ValidateScope(value); err == nil {
 			t.Errorf("ValidateScope(%q) succeeded", value)
 		}
+	}
+}
+
+func TestValidateScopeRejectsWiderPrefixThatStartsInsideAllowlist(t *testing.T) {
+	s, err := New(Config{AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("172.16.50.0/25")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ValidateScope("172.16.50.0/24"); err == nil {
+		t.Fatal("wider /24 scope was accepted by a /25 allowlist")
+	}
+	if _, err := s.ValidateScope("172.16.50.0/26"); err != nil {
+		t.Fatalf("narrower scope rejected: %v", err)
+	}
+}
+
+func TestScannerAdmitsOnlyOneActiveRun(t *testing.T) {
+	s := testScanner(t)
+	if !s.TryAcquire() {
+		t.Fatal("first scan admission failed")
+	}
+	if s.TryAcquire() {
+		t.Fatal("second concurrent scan was admitted")
+	}
+	s.Release()
+	if !s.TryAcquire() {
+		t.Fatal("scan admission was not released")
+	}
+	s.Release()
+}
+
+func TestConnectionLimiterHonorsCancellation(t *testing.T) {
+	s, err := New(Config{
+		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("172.16.50.0/24")},
+		RatePerSec:   1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.waitConnection(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if err := s.waitConnection(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waitConnection() error = %v, want deadline exceeded", err)
 	}
 }
 

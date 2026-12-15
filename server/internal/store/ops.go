@@ -70,6 +70,7 @@ type DeploymentJob struct {
 }
 
 type OpsStore interface {
+	FailInterruptedOps(context.Context, time.Time) error
 	CreateScanRun(context.Context, ScanRun) error
 	UpdateScanRun(context.Context, ScanRun) error
 	GetScanRun(context.Context, string) (ScanRun, error)
@@ -103,6 +104,8 @@ type MemoryOps struct {
 func NewMemoryOps() *MemoryOps {
 	return &MemoryOps{runs: map[string]ScanRun{}, hosts: map[string][]ScanHost{}, credentials: map[string]SavedCredential{}, jobs: map[string]DeploymentJob{}}
 }
+
+func (m *MemoryOps) FailInterruptedOps(_ context.Context, _ time.Time) error { return nil }
 
 func (m *MemoryOps) CreateScanRun(_ context.Context, run ScanRun) error {
 	m.mu.Lock()

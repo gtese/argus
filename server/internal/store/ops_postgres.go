@@ -9,6 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func (s *Postgres) FailInterruptedOps(ctx context.Context, at time.Time) error {
+	if _, err := s.pool.Exec(ctx, `UPDATE scan_runs SET status='failed',error='server restarted while scan was active',finished_at=$1 WHERE status IN ('queued','running')`, at); err != nil {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE deployment_jobs SET status='failed',phase='failed',error='server restarted while deployment was active',finished_at=$1 WHERE status IN ('queued','running')`, at)
+	return err
+}
+
 func (s *Postgres) CreateScanRun(ctx context.Context, run ScanRun) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO scan_runs
 		(id,scope_cidr,status,requested_by,total_hosts,completed,hosts_up,error,created_at,started_at,finished_at)
@@ -35,7 +43,7 @@ func (s *Postgres) UpdateScanRun(ctx context.Context, run ScanRun) error {
 
 func (s *Postgres) GetScanRun(ctx context.Context, id string) (ScanRun, error) {
 	var r ScanRun
-	err := s.pool.QueryRow(ctx, `SELECT id::text,host(scope_cidr),status,requested_by,total_hosts,completed,hosts_up,error,created_at,started_at,finished_at FROM scan_runs WHERE id=$1`, id).
+	err := s.pool.QueryRow(ctx, `SELECT id::text,scope_cidr::text,status,requested_by,total_hosts,completed,hosts_up,error,created_at,started_at,finished_at FROM scan_runs WHERE id=$1`, id).
 		Scan(&r.ID, &r.ScopeCIDR, &r.Status, &r.RequestedBy, &r.TotalHosts, &r.Completed, &r.HostsUp, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScanRun{}, ErrNotFound
@@ -44,7 +52,7 @@ func (s *Postgres) GetScanRun(ctx context.Context, id string) (ScanRun, error) {
 }
 
 func (s *Postgres) ListScanRuns(ctx context.Context, limit int) ([]ScanRun, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id::text,host(scope_cidr),status,requested_by,total_hosts,completed,hosts_up,error,created_at,started_at,finished_at FROM scan_runs ORDER BY created_at DESC LIMIT $1`, limit)
+	rows, err := s.pool.Query(ctx, `SELECT id::text,scope_cidr::text,status,requested_by,total_hosts,completed,hosts_up,error,created_at,started_at,finished_at FROM scan_runs ORDER BY created_at DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
