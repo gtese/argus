@@ -76,10 +76,16 @@ export function inventoryFor(
 ): InventoryView {
   const inline = parseObject(device.inventory ?? device.inventory_json);
   const latest = new Map<string, Record<string, string>>();
+  const latestAt = new Map<string, number>();
   const id = deviceId(device);
   for (const event of events) {
     if (event.device_id !== id || !event.kind) continue;
-    latest.set(event.kind, event.attributes || {});
+    const timestamp = Date.parse(event.collected_at || event.received_at || "");
+    const previous = latestAt.get(event.kind);
+    if (previous === undefined || Number.isNaN(previous) || (!Number.isNaN(timestamp) && timestamp >= previous)) {
+      latest.set(event.kind, event.attributes || {});
+      if (!Number.isNaN(timestamp)) latestAt.set(event.kind, timestamp);
+    }
   }
 
   const heartbeat = parseObject(

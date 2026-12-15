@@ -31,6 +31,11 @@ REVOKE ALL ON DATABASE argus FROM PUBLIC;
 PostgreSQL listens only on loopback in the pilot. `argus-server` applies its
 embedded migration transactionally at startup.
 
+For a fresh install, provide the initial local admin password through the
+`ARGUS_INITIAL_ADMIN_PASSWORD` environment variable or an interactive hidden
+prompt. The installer stores only its Argon2id hash and never writes the
+plaintext password to disk.
+
 ## Nginx
 
 Install `deploy/nginx/argus.conf` as `/etc/nginx/conf.d/argus.conf`, run
@@ -45,7 +50,7 @@ The administrator UI links to:
 - `/downloads/argus-agent.sha256`
 - `/downloads/argus-agent.service`
 - `/downloads/tri.local_ca.crt`
-- `/downloads/tri.local_ca.sha256`
+- `/downloads/tri.local_ca.crt.sha256`
 
 The agent binary is built statically for `linux/amd64` with
 `CGO_ENABLED=0`. The service uses `--server-ca` explicitly and masks the

@@ -25,7 +25,7 @@ required=(
   "$bundle/downloads/argus-agent.sha256"
   "$bundle/downloads/argus-agent.service"
   "$bundle/downloads/tri.local_ca.crt"
-  "$bundle/downloads/tri.local_ca.sha256"
+  "$bundle/downloads/tri.local_ca.crt.sha256"
 )
 for path in "${required[@]}"; do
   [[ -f "$path" ]] || { echo "missing bundle file: $path" >&2; exit 1; }
@@ -42,8 +42,9 @@ install -d -m 0700 -o argus -g argus /var/lib/argus
 install -d -m 0755 /var/www/argus/downloads
 
 install -m 0755 "$bundle/argus-server" /opt/argus/bin/argus-server
-cp -a "$bundle/web/." /var/www/argus/
-cp -a "$bundle/downloads/." /var/www/argus/downloads/
+cp -r "$bundle/web/." /var/www/argus/
+cp -r "$bundle/downloads/." /var/www/argus/downloads/
+chmod -R u=rwX,go=rX /var/www/argus
 
 install -m 0644 -o root -g root "$bundle/pki/root-ca.crt" /etc/argus/pki/root-ca.crt
 install -m 0644 -o root -g root "$bundle/pki/issuing-ca.crt" /etc/argus/pki/issuing-ca.crt
@@ -53,7 +54,16 @@ install -m 0644 -o root -g root "$bundle/pki/client-ca-chain.pem" /etc/argus/pki
 if [[ ! -f /etc/argus/argus.env ]]; then
   db_password=$(openssl rand -hex 24)
   session_secret=$(openssl rand -hex 32)
-  admin_password=$(openssl rand -base64 24 | tr -d '\n')
+  if [[ -n "${ARGUS_INITIAL_ADMIN_PASSWORD:-}" ]]; then
+    admin_password=$ARGUS_INITIAL_ADMIN_PASSWORD
+  elif [[ -t 0 ]]; then
+    read -rsp "Initial password for the local admin: " admin_password
+    echo
+  else
+    echo "set ARGUS_INITIAL_ADMIN_PASSWORD or run interactively to provide the initial local admin password" >&2
+    exit 1
+  fi
+  [[ ${#admin_password} -ge 8 ]] || { echo "initial admin password must be at least 8 characters" >&2; exit 1; }
   admin_hash=$(printf '%s' "$admin_password" | /opt/argus/bin/argus-server hash-password)
 
   if ! runuser -u postgres -- psql -Atqc "SELECT 1 FROM pg_roles WHERE rolname='argus'" | grep -q 1; then
@@ -82,13 +92,15 @@ SQL
     printf 'ARGUS_ALLOWED_ORIGIN=https://sec.tri.local\n'
   } > /etc/argus/argus.env
   chmod 0600 /etc/argus/argus.env
-  printf '%s' "$admin_password" > /root/argus-initial-admin-password
-  chmod 0600 /root/argus-initial-admin-password
   unset db_password session_secret admin_password admin_hash
 fi
 
 install -m 0644 "$bundle/argus-server.service" /etc/systemd/system/argus-server.service
 install -m 0644 "$bundle/nginx-argus.conf" /etc/nginx/conf.d/argus.conf
+
+if command -v restorecon >/dev/null 2>&1; then
+  restorecon -RF /var/www/argus /opt/argus /etc/argus /etc/nginx/conf.d/argus.conf /etc/systemd/system/argus-server.service /usr/local/bin/argus-agent /etc/systemd/system/argus-agent.service || true
+fi
 
 nginx -t
 systemctl daemon-reload
@@ -100,4 +112,4 @@ if firewall-cmd --state >/dev/null 2>&1; then
   firewall-cmd --reload >/dev/null
 fi
 
-echo "Argus pilot installed. Initial admin password file: /root/argus-initial-admin-password"
+echo "Argus pilot installed. Sign in with the local admin credentials supplied during installation."

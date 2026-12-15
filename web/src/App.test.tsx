@@ -195,7 +195,7 @@ describe("Argus administrator console", () => {
     const commandText = within(dialog).getByText(/argus-agent enroll/);
     expect(commandText).toBeInTheDocument();
     expect(within(dialog).getByText(/sha256sum -c argus-agent\.sha256/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/sha256sum -c tri\.local_ca\.crt\.sha256/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/522b76da2b540fecc6452f076ec00d6d674c9c034d522ac3e3c0d6def7794c98/)).toBeInTheDocument();
     expect(within(dialog).getByText(/update-ca-trust extract/)).toBeInTheDocument();
     expect(
       within(dialog).getByText(/--ca-file \/etc\/pki\/ca-trust\/source\/anchors\/argus-tri-ca\.crt/)
