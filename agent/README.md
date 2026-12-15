@@ -205,15 +205,26 @@ The agent stores collected events under `/var/lib/argus-agent/spool`:
 - every queue entry and the pending replay batch are AES-256-GCM encrypted,
   with priority/time-bound additional authenticated data;
 - entries are bounded to 64 events and 1 MiB, and the default total cap is
-  2,048 MiB (`--spool-max-bytes`);
+  2,048 MiB (`--spool-max-bytes`), including entries, the pending replay
+  batch, quarantine files and incomplete atomic-write files;
 - high-priority authentication, sudo, inventory, content findings and client
   health are retained ahead of process/network detail; when the cap is reached
   the oldest low-priority entries are evicted first;
 - eviction records event counts, priority counts and the oldest/newest dropped
-  timestamps, which are reported in heartbeat attributes;
+  timestamps, which are reported in heartbeat attributes. These loss and
+  corruption counters are encrypted on disk, survive agent restarts and
+  remain cumulative until an explicit server acknowledgement protocol is
+  added;
 - unsent batches are signed and persisted before upload. A crash after server
   acceptance replays the exact batch idempotently; corrupt entries are moved
   to `spool/quarantine` and reported instead of blocking the uploader.
+  Quarantine is independently bounded to 10% of the queue cap (at most
+  64 MiB) and files older than seven days are removed.
+
+Pending entries are protected from capacity eviction. Legacy
+`pending-batch.json` adoption uses a deterministic entry ID and is safe to
+retry if the process exits after storing the encrypted entry or after writing
+the encrypted pending batch but before deleting the legacy file.
 
 At the default cap, entries are retained for at least 72 hours when the event
 volume fits. Collection continues while the platform is unreachable, and the
