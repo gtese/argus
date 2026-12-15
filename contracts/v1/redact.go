@@ -24,8 +24,7 @@ func RedactArgs(args []string) []string {
 			continue
 		}
 		if strings.Contains(arg, "-----BEGIN ") && strings.Contains(arg, "PRIVATE KEY-----") {
-			out[i] = arg
-			inPEM = true
+			out[i], inPEM = redactPEMArgument(arg)
 			continue
 		}
 		if redactNext {
@@ -48,8 +47,7 @@ func RedactArgs(args []string) []string {
 		if parsed, err := url.Parse(arg); err == nil && parsed.IsAbs() && parsed.RawQuery != "" {
 			values := parsed.Query()
 			for name := range values {
-				lower := strings.ToLower(name)
-				if strings.Contains(lower, "token") || strings.Contains(lower, "key") || strings.Contains(lower, "secret") {
+				if isSensitiveQueryName(name) {
 					values.Set(name, "[REDACTED]")
 				}
 			}
@@ -60,4 +58,31 @@ func RedactArgs(args []string) []string {
 		out[i] = arg
 	}
 	return out
+}
+
+func redactPEMArgument(arg string) (string, bool) {
+	start := strings.Index(arg, "-----BEGIN ")
+	headerTail := arg[start+len("-----BEGIN "):]
+	headerClose := strings.Index(headerTail, "-----")
+	headerEnd := start + len("-----BEGIN ") + headerClose + len("-----")
+
+	endOffset := strings.Index(arg[headerEnd:], "-----END ")
+	if endOffset < 0 {
+		return arg[:headerEnd], true
+	}
+	endStart := headerEnd + endOffset
+	return arg[:headerEnd] + "\n[REDACTED]\n" + arg[endStart:], false
+}
+
+func isSensitiveQueryName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, marker := range []string{
+		"token", "key", "secret", "password", "passwd", "passphrase",
+		"authorization", "credential",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }

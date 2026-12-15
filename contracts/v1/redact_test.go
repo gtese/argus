@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,41 @@ func TestRedactArgsRedactsPEMBody(t *testing.T) {
 	for _, item := range got {
 		if item == "body" {
 			t.Fatalf("PEM body leaked: %#v", got)
+		}
+	}
+}
+
+func TestRedactArgsRedactsInlinePEMBody(t *testing.T) {
+	const privateKey = "-----BEGIN PRIVATE KEY-----\nBASE64SECRET\n-----END PRIVATE KEY-----"
+	got := RedactArgs([]string{"tool", privateKey})
+
+	if strings.Contains(got[1], "BASE64SECRET") {
+		t.Fatalf("inline PEM body leaked: %#v", got)
+	}
+	if !strings.Contains(got[1], "[REDACTED]") {
+		t.Fatalf("inline PEM body was not marked redacted: %#v", got)
+	}
+}
+
+func TestRedactArgsRedactsPasswordLikeURLQueryNames(t *testing.T) {
+	got := RedactArgs([]string{"curl", "https://x.test/a?Password=hunter2&Passphrase=open-sesame&Authorization=Bearer-token&visible=yes"})
+
+	parsed, err := url.Parse(got[1])
+	if err != nil {
+		t.Fatalf("redacted URL is invalid: %v", err)
+	}
+	values := parsed.Query()
+	for _, name := range []string{"Password", "Passphrase", "Authorization"} {
+		if values.Get(name) != "[REDACTED]" {
+			t.Fatalf("query %s = %q, want [REDACTED]", name, values.Get(name))
+		}
+	}
+	if values.Get("visible") != "yes" {
+		t.Fatalf("non-secret query changed: %q", values.Get("visible"))
+	}
+	for _, leaked := range []string{"hunter2", "open-sesame", "Bearer-token"} {
+		if strings.Contains(got[1], leaked) {
+			t.Fatalf("URL secret %q leaked in %q", leaked, got[1])
 		}
 	}
 }
