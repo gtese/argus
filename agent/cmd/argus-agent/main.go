@@ -251,6 +251,7 @@ func runAgent(args []string) error {
 	behaviorCollector := behavior.NewLinuxCollector(behavior.LinuxOptions{
 		PollInterval: *behaviorInterval,
 		ProxyIP:      *proxyIP,
+		LocalIP:      ip,
 		EmitInitial:  *once,
 	})
 	var contentCollector behavior.Collector

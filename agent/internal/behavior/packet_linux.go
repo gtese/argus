@@ -5,6 +5,7 @@ package behavior
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
 	"time"
 
@@ -22,7 +23,7 @@ func (p *packetRuntime) Close() error {
 	return err
 }
 
-func startPacketSniffer(ctx context.Context, hints *flowHintCache) (*packetRuntime, error) {
+func startPacketSniffer(ctx context.Context, hints *flowHintCache, localIP string) (*packetRuntime, error) {
 	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, int(htons(unix.ETH_P_ALL)))
 	if err != nil {
 		return nil, err
@@ -39,7 +40,7 @@ func startPacketSniffer(ctx context.Context, hints *flowHintCache) (*packetRunti
 		_ = unix.Close(fd)
 		return nil, err
 	}
-	filter := packetFilter()
+	filter := packetFilter(localIP)
 	if err := unix.SetsockoptSockFprog(fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &unix.SockFprog{
 		Len: uint16(len(filter)), Filter: &filter[0],
 	}); err != nil {
@@ -86,7 +87,7 @@ func htons(value uint16) uint16 {
 
 // packetFilter limits userspace copies to IPv4 DNS and cleartext HTTP/TLS/proxy
 // ports. It accepts either source or destination port matches.
-func packetFilter() []unix.SockFilter {
+func packetFilter(localIP string) []unix.SockFilter {
 	const (
 		ldH    = 0x28
 		ldB    = 0x30
@@ -95,28 +96,87 @@ func packetFilter() []unix.SockFilter {
 		jmpEq  = 0x15
 		ret    = 0x06
 	)
-	return []unix.SockFilter{
-		{Code: ldH, K: 12},
-		{Code: jmpEq, Jf: 18, K: 0x0800},
-		{Code: ldXMsh, K: 14},
-		{Code: ldB, K: 23},
-		{Code: jmpEq, Jf: 10, K: 6},
-		{Code: ldHInd, K: 16},
-		{Code: jmpEq, Jt: 14, K: 443},
-		{Code: jmpEq, Jt: 13, K: 80},
-		{Code: jmpEq, Jt: 12, K: 3128},
-		{Code: jmpEq, Jt: 11, K: 3129},
-		{Code: ldHInd, K: 14},
-		{Code: jmpEq, Jt: 9, K: 443},
-		{Code: jmpEq, Jt: 8, K: 80},
-		{Code: jmpEq, Jt: 7, K: 3128},
-		{Code: jmpEq, Jt: 6, K: 3129},
-		{Code: jmpEq, Jf: 4, K: 17},
-		{Code: ldHInd, K: 16},
-		{Code: jmpEq, Jt: 3, K: 53},
-		{Code: ldHInd, K: 14},
-		{Code: jmpEq, Jt: 1, K: 53},
-		{Code: ret, K: 0},
-		{Code: ret, K: 0xffff},
+	program := cBPFProgram{labels: make(map[string]int)}
+	program.loadH(12)
+	program.jump(jmpEq, 0x0800, "ipv4", "drop")
+	program.mark("ipv4")
+	if parsed := net.ParseIP(localIP).To4(); parsed != nil {
+		program.loadXShift(14)
+		for index, value := range parsed {
+			program.loadBIndexed(12 + index)
+			program.jump(jmpEq, uint32(value), "", "drop")
+		}
 	}
+	program.mark("protocols")
+	program.loadXShift(14)
+	program.loadB(23)
+	program.jump(jmpEq, 6, "tcp", "udp")
+	program.mark("tcp")
+	program.loadHIndexed(16)
+	program.jump(jmpEq, 443, "accept", "")
+	program.jump(jmpEq, 80, "accept", "")
+	program.jump(jmpEq, 3128, "accept", "")
+	program.jump(jmpEq, 3129, "accept", "")
+	program.branch("udp")
+	program.mark("udp")
+	program.jump(jmpEq, 17, "udp_ports", "drop")
+	program.mark("udp_ports")
+	program.loadHIndexed(16)
+	program.jump(jmpEq, 53, "accept", "")
+	program.loadHIndexed(14)
+	program.jump(jmpEq, 53, "accept", "drop")
+	program.mark("drop")
+	program.emit(unix.SockFilter{Code: ret, K: 0})
+	program.mark("accept")
+	program.emit(unix.SockFilter{Code: ret, K: 0xffff})
+	return program.resolve()
+}
+
+type cBPFFixup struct {
+	index      int
+	trueLabel  string
+	falseLabel string
+}
+
+type cBPFProgram struct {
+	instructions []unix.SockFilter
+	labels       map[string]int
+	fixups       []cBPFFixup
+}
+
+func (p *cBPFProgram) emit(instruction unix.SockFilter) {
+	p.instructions = append(p.instructions, instruction)
+}
+func (p *cBPFProgram) mark(name string)           { p.labels[name] = len(p.instructions) }
+func (p *cBPFProgram) loadH(offset uint32)        { p.emit(unix.SockFilter{Code: 0x28, K: offset}) }
+func (p *cBPFProgram) loadB(offset uint32)        { p.emit(unix.SockFilter{Code: 0x30, K: offset}) }
+func (p *cBPFProgram) loadXShift(value uint32)    { p.emit(unix.SockFilter{Code: 0xb1, K: value}) }
+func (p *cBPFProgram) loadHIndexed(offset uint32) { p.emit(unix.SockFilter{Code: 0x48, K: offset}) }
+func (p *cBPFProgram) loadBIndexed(offset uint32) { p.emit(unix.SockFilter{Code: 0x50, K: offset}) }
+
+func (p *cBPFProgram) jump(code uint16, value uint32, trueLabel, falseLabel string) {
+	p.fixups = append(p.fixups, cBPFFixup{index: len(p.instructions), trueLabel: trueLabel, falseLabel: falseLabel})
+	p.emit(unix.SockFilter{Code: code, K: value})
+}
+
+func (p *cBPFProgram) branch(label string) {
+	p.fixups = append(p.fixups, cBPFFixup{index: len(p.instructions), trueLabel: "", falseLabel: label})
+	p.emit(unix.SockFilter{Code: 0x05, K: 0})
+}
+
+func (p *cBPFProgram) resolve() []unix.SockFilter {
+	for _, fixup := range p.fixups {
+		next := fixup.index + 1
+		if p.instructions[fixup.index].Code == 0x05 {
+			p.instructions[fixup.index].K = uint32(p.labels[fixup.falseLabel] - next)
+			continue
+		}
+		if fixup.trueLabel != "" {
+			p.instructions[fixup.index].Jt = uint8(p.labels[fixup.trueLabel] - next)
+		}
+		if fixup.falseLabel != "" {
+			p.instructions[fixup.index].Jf = uint8(p.labels[fixup.falseLabel] - next)
+		}
+	}
+	return p.instructions
 }

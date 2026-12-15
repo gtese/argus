@@ -16,6 +16,7 @@ type LinuxOptions struct {
 	PasswdPath       string
 	PollInterval     time.Duration
 	ProxyIP          string
+	LocalIP          string
 	ReadExistingAuth bool
 	EmitInitial      bool
 	MaxProcesses     int
@@ -121,7 +122,7 @@ func (c *LinuxCollector) Start(ctx context.Context) error {
 			closers = append(closers, closer)
 			c.ebpfOn.Store(true)
 		}
-		if closer, err := startPacketSniffer(ctx, c.hints); err != nil {
+		if closer, err := startPacketSniffer(ctx, c.hints, c.opts.LocalIP); err != nil {
 			c.addStartupReason("packet_domain_hint_unavailable")
 		} else {
 			closers = append(closers, closer)
