@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ type Config struct {
 	OIDCClientSecret     string
 	OIDCRedirectURL      string
 	FingerprintPublicKey string
+	FingerprintKeyIDs    map[string]struct{}
 	ArchiveDirectory     string
 	ArchiveEncryptionKey string
 	ArchiveSigningKey    string
@@ -110,6 +112,10 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("ARGUS_ARCHIVE_INTERVAL must be a duration of at least 1m")
 		}
 	}
+	fingerprintKeyIDs, err := parseFingerprintKeyIDs(getenv("ARGUS_FINGERPRINT_ALLOWED_KEY_IDS"))
+	if err != nil {
+		return Config{}, err
+	}
 	archiveDryRun := false
 	if raw := strings.TrimSpace(getenv("ARGUS_ARCHIVE_DRY_RUN")); raw != "" {
 		archiveDryRun, err = strconv.ParseBool(raw)
@@ -129,12 +135,30 @@ func Load(getenv func(string) string) (Config, error) {
 		OIDCEnabled:   oidcEnabled, OIDCIssuer: oidcIssuer, OIDCClientID: oidcClientID,
 		OIDCClientSecret: getenv("ARGUS_OIDC_CLIENT_SECRET"), OIDCRedirectURL: oidcRedirect,
 		FingerprintPublicKey: strings.TrimSpace(getenv("ARGUS_FINGERPRINT_PUBLIC_KEY")),
+		FingerprintKeyIDs:    fingerprintKeyIDs,
 		ArchiveDirectory:     strings.TrimSpace(getenv("ARGUS_ARCHIVE_DIR")),
 		ArchiveEncryptionKey: strings.TrimSpace(getenv("ARGUS_ARCHIVE_ENCRYPTION_KEY")),
 		ArchiveSigningKey:    strings.TrimSpace(getenv("ARGUS_ARCHIVE_SIGNING_KEY")),
 		ArchiveOnlineDays:    archiveOnlineDays, ArchiveRetentionDays: archiveRetentionDays,
 		ArchiveInterval: archiveInterval, ArchiveBatchSize: archiveBatchSize, ArchiveDryRun: archiveDryRun,
 	}, nil
+}
+
+var fingerprintKeyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func parseFingerprintKeyIDs(raw string) (map[string]struct{}, error) {
+	out := make(map[string]struct{})
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if !fingerprintKeyIDPattern.MatchString(item) {
+			return nil, fmt.Errorf("ARGUS_FINGERPRINT_ALLOWED_KEY_IDS contains an invalid key id")
+		}
+		out[item] = struct{}{}
+	}
+	return out, nil
 }
 
 func positiveIntEnv(getenv func(string) string, name string, fallback int) (int, error) {

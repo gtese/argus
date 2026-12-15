@@ -25,7 +25,11 @@ func (m *MemoryStore) ListFingerprintBundles(_ context.Context, limit int) ([]Fi
 	defer m.mu.Unlock()
 	ordered := append([]string(nil), m.fingerprintOrder...)
 	sort.SliceStable(ordered, func(i, j int) bool {
-		return m.fingerprints[ordered[i]].ImportedAt.After(m.fingerprints[ordered[j]].ImportedAt)
+		left, right := m.fingerprints[ordered[i]], m.fingerprints[ordered[j]]
+		if !left.IssuedAt.Equal(right.IssuedAt) {
+			return left.IssuedAt.After(right.IssuedAt)
+		}
+		return left.Version > right.Version
 	})
 	out := make([]FingerprintBundle, 0, min(limit, len(ordered)))
 	for _, id := range ordered {
@@ -37,6 +41,18 @@ func (m *MemoryStore) ListFingerprintBundles(_ context.Context, limit int) ([]Fi
 		out = append(out, bundle)
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) CountArchiveCandidates(_ context.Context, cutoff time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var count int64
+	for _, record := range m.events {
+		if record.Event.CollectedAt.Before(cutoff) {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (m *MemoryStore) CurrentFingerprintBundle(context.Context) (FingerprintBundle, error) {
@@ -157,6 +173,22 @@ func (m *MemoryStore) ListArchiveSegments(_ context.Context, limit int) ([]Archi
 			break
 		}
 		out = append(out, m.archives[id])
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) ListUnverifiedArchiveSegments(_ context.Context, limit int) ([]ArchiveSegment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ArchiveSegment, 0, min(limit, len(m.archiveOrder)))
+	for _, id := range m.archiveOrder {
+		segment := m.archives[id]
+		if segment.VerifiedAt == nil && segment.PurgedAt == nil {
+			out = append(out, segment)
+			if len(out) == limit {
+				break
+			}
+		}
 	}
 	return out, nil
 }

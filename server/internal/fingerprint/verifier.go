@@ -35,6 +35,7 @@ type Bundle struct {
 
 type Verifier struct {
 	publicKey ed25519.PublicKey
+	now       func() time.Time
 }
 
 func NewVerifier(encoded string) (*Verifier, error) {
@@ -42,7 +43,7 @@ func NewVerifier(encoded string) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Verifier{publicKey: publicKey}, nil
+	return &Verifier{publicKey: publicKey, now: time.Now}, nil
 }
 
 func parsePublicKey(encoded string) (ed25519.PublicKey, error) {
@@ -70,6 +71,15 @@ func (v *Verifier) Verify(bundle Bundle) (normalized Bundle, payloadSHA256 strin
 	}
 	if bundle.Algorithm != Algorithm {
 		return Bundle{}, "", fmt.Errorf("unsupported algorithm %q", bundle.Algorithm)
+	}
+	now := time.Now
+	if v.now != nil {
+		now = v.now
+	}
+	current := now().UTC()
+	if bundle.IssuedAt.IsZero() || bundle.IssuedAt.UTC().Before(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) ||
+		bundle.IssuedAt.UTC().After(current.Add(15*time.Minute)) {
+		return Bundle{}, "", errors.New("issued_at is outside the allowed time range")
 	}
 	if len(bundle.Digests) == 0 || len(bundle.Digests) > MaxDigests {
 		return Bundle{}, "", fmt.Errorf("digest count must be between 1 and %d", MaxDigests)

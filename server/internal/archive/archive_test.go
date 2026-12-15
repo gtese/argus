@@ -3,6 +3,7 @@ package archive
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,7 +136,7 @@ func TestArchiveDryRunKeepsEventsAndFiles(t *testing.T) {
 	populateExpiredEvents(t, repository, base.Add(-40*24*time.Hour))
 	manager, err := NewManager(repository, Config{
 		Directory: t.TempDir(), EncryptionKey: strings.Repeat("33", 32), SigningKey: strings.Repeat("44", 32),
-		OnlineRetention: 30 * 24 * time.Hour, BatchSize: 10, DryRun: true, Now: func() time.Time { return base },
+		OnlineRetention: 30 * 24 * time.Hour, BatchSize: 1, DryRun: true, Now: func() time.Time { return base },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +146,96 @@ func TestArchiveDryRunKeepsEventsAndFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics, _ := manager.Status(context.Background())
-	if !run.DryRun || metrics.OnlineEvents != 2 || metrics.Segments != 0 {
+	if !run.DryRun || metrics.OnlineEvents != 2 || metrics.Segments != 0 ||
+		run.EventsArchived != 2 || run.Segments != 2 || run.Details["partial"] != false {
 		t.Fatalf("dry run changed state: run=%+v metrics=%+v", run, metrics)
+	}
+}
+
+func TestArchiveReadbackFailureKeepsOnlineEvents(t *testing.T) {
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	repository := store.NewMemoryStore()
+	populateExpiredEvents(t, repository, base.Add(-40*24*time.Hour))
+	dir := t.TempDir()
+	manager, err := NewManager(repository, Config{
+		Directory: dir, EncryptionKey: strings.Repeat("55", 32), SigningKey: strings.Repeat("66", 32),
+		OnlineRetention: 30 * 24 * time.Hour, BatchSize: 10, Now: func() time.Time { return base },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.readSegment = func(string) ([]byte, error) {
+		return []byte("corrupted-after-rename"), nil
+	}
+	run, err := manager.Run(context.Background(), nil)
+	if err == nil || run.Status != "failed" {
+		t.Fatalf("Run() = %+v, err=%v; want readback failure", run, err)
+	}
+	metrics, metricsErr := manager.Status(context.Background())
+	if metricsErr != nil {
+		t.Fatal(metricsErr)
+	}
+	if metrics.OnlineEvents != 2 || metrics.Segments != 0 {
+		t.Fatalf("online data changed after failed readback: %+v", metrics)
+	}
+	entries, readErr := os.ReadDir(dir)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".argus") {
+			t.Fatalf("unverified promoted segment was left behind: %s", entry.Name())
+		}
+	}
+}
+
+type failFirstArchiveMark struct {
+	store.ArchiveStore
+	marks int
+}
+
+func (f *failFirstArchiveMark) MarkArchiveVerified(ctx context.Context, id string, at time.Time) error {
+	f.marks++
+	if f.marks == 1 {
+		return errors.New("injected mark failure")
+	}
+	return f.ArchiveStore.MarkArchiveVerified(ctx, id, at)
+}
+
+func TestArchiveRecoversCommittedUnverifiedSegment(t *testing.T) {
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	memory := store.NewMemoryStore()
+	populateExpiredEvents(t, memory, base.Add(-40*24*time.Hour))
+	repository := &failFirstArchiveMark{ArchiveStore: memory}
+	manager, err := NewManager(repository, Config{
+		Directory: t.TempDir(), EncryptionKey: strings.Repeat("77", 32), SigningKey: strings.Repeat("88", 32),
+		OnlineRetention: 30 * 24 * time.Hour, BatchSize: 10, Now: func() time.Time { return base },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Run(context.Background(), nil); err == nil {
+		t.Fatal("first Run() succeeded despite injected verification-mark failure")
+	}
+	metrics, err := manager.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metrics.Segments != 1 || metrics.UnverifiedSegments != 1 || metrics.OnlineEvents != 0 {
+		t.Fatalf("state after injected failure = %+v", metrics)
+	}
+	run, err := manager.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("recovery Run() error = %v", err)
+	}
+	if run.Details["recovered_segments"] != 1 {
+		t.Fatalf("recovered details = %#v", run.Details)
+	}
+	metrics, err = manager.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metrics.UnverifiedSegments != 0 || metrics.Segments != 1 {
+		t.Fatalf("state after recovery = %+v", metrics)
 	}
 }

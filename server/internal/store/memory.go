@@ -206,6 +206,15 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 	for _, rule := range m.rules {
 		rules = append(rules, rule)
 	}
+	for _, event := range batch.Events {
+		classification := ""
+		if event.Flow != nil {
+			classification = ClassifyDestination(event.Flow, rules)
+		}
+		if err := ValidateContentClassification(event, classification); err != nil {
+			return AcceptResult{}, err
+		}
+	}
 	m.batches[batch.BatchID] = memoryBatch{deviceID: deviceID, hash: batch.BatchHash}
 	for _, event := range batch.Events {
 		storedEvent := event

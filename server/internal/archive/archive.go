@@ -19,8 +19,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -64,6 +66,8 @@ type Manager struct {
 	dryRun      bool
 	now         func() time.Time
 	runMu       sync.Mutex
+	syncDir     func(string) error
+	readSegment func(string) ([]byte, error)
 }
 
 type fileHeader struct {
@@ -113,13 +117,16 @@ func NewManager(repo store.ArchiveStore, cfg Config) (*Manager, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Manager{
+	m := &Manager{
 		repo: repo, dir: cfg.Directory, aead: aead,
 		signer: ed25519.NewKeyFromSeed(signingSeed),
 		online: cfg.OnlineRetention, retention: cfg.ArchiveRetention,
 		batchSize: cfg.BatchSize, maxSegments: cfg.MaxSegmentsRun,
 		dryRun: cfg.DryRun, now: cfg.Now,
-	}, nil
+		syncDir: syncDirectory,
+	}
+	m.readSegment = m.readSegmentFile
+	return m, nil
 }
 
 func (m *Manager) Status(ctx context.Context) (store.ArchiveMetrics, error) {
@@ -160,6 +167,34 @@ func (m *Manager) Run(ctx context.Context, dryRunOverride *bool) (store.ArchiveR
 		return run, fmt.Errorf("create archive directory: %w", err)
 	}
 	cutoff := m.now().UTC().Add(-m.online)
+	if dryRun {
+		count, err := m.repo.CountArchiveCandidates(ctx, cutoff)
+		if err != nil {
+			run.Status, run.Error = "failed", "count archive candidates"
+			return run, err
+		}
+		estimated := int((count + int64(m.batchSize) - 1) / int64(m.batchSize))
+		run.EventsArchived = count
+		run.Segments = estimated
+		metrics, metricsErr := m.repo.ArchiveMetrics(ctx)
+		if metricsErr != nil {
+			run.Status, run.Error = "failed", "read archive metrics"
+			return run, metricsErr
+		}
+		run.Details["cutoff"] = cutoff
+		run.Details["candidate_events"] = count
+		run.Details["estimated_segments"] = estimated
+		run.Details["partial"] = false
+		run.Details["unverified_segments"] = metrics.UnverifiedSegments
+		run.Status = "succeeded"
+		return run, nil
+	}
+	recovered, err := m.recoverUnverified(ctx)
+	if err != nil {
+		run.Status, run.Error = "failed", "recover unverified archive segment"
+		return run, err
+	}
+	run.Details["recovered_segments"] = recovered
 	segments := 0
 	for segments < m.maxSegments {
 		candidates, err := m.repo.ArchiveCandidates(ctx, cutoff, m.batchSize)
@@ -168,17 +203,6 @@ func (m *Manager) Run(ctx context.Context, dryRunOverride *bool) (store.ArchiveR
 			return run, err
 		}
 		if len(candidates) == 0 {
-			break
-		}
-		if dryRun {
-			run.EventsArchived += int64(len(candidates))
-			run.Segments++
-			run.Details["cutoff"] = cutoff
-			if len(candidates) < m.batchSize {
-				break
-			}
-			// A dry run cannot remove candidates, so one batch is the exact
-			// amount that would be processed without looping forever.
 			break
 		}
 		segment, err := m.createAndVerify(ctx, candidates)
@@ -210,6 +234,36 @@ func (m *Manager) Run(ctx context.Context, dryRunOverride *bool) (store.ArchiveR
 	run.Details["cutoff"] = cutoff
 	run.Details["archive_directory"] = m.dir
 	return run, nil
+}
+
+func (m *Manager) recoverUnverified(ctx context.Context) (int, error) {
+	recovered := 0
+	for recovered < m.maxSegments {
+		segments, err := m.repo.ListUnverifiedArchiveSegments(ctx, 100)
+		if err != nil {
+			return recovered, err
+		}
+		if len(segments) == 0 {
+			return recovered, nil
+		}
+		for _, segment := range segments {
+			raw, err := m.readSegment(segment.FileName)
+			if err != nil {
+				return recovered, fmt.Errorf("read unverified segment %s: %w", segment.ID, err)
+			}
+			if err := m.verifyBytes(raw, segment, int(segment.EventCount)); err != nil {
+				return recovered, fmt.Errorf("verify unverified segment %s: %w", segment.ID, err)
+			}
+			if err := m.repo.MarkArchiveVerified(ctx, segment.ID, m.now().UTC()); err != nil {
+				return recovered, err
+			}
+			recovered++
+			if recovered >= m.maxSegments {
+				return recovered, nil
+			}
+		}
+	}
+	return recovered, nil
 }
 
 func (m *Manager) createAndVerify(ctx context.Context, events []store.ArchivedEvent) (store.ArchiveSegment, error) {
@@ -298,6 +352,19 @@ func (m *Manager) createAndVerify(ctx context.Context, events []store.ArchivedEv
 	}
 	if err := os.Rename(tempName, finalPath); err != nil {
 		return store.ArchiveSegment{}, err
+	}
+	if err := m.syncDir(m.dir); err != nil {
+		_ = os.Remove(finalPath)
+		return store.ArchiveSegment{}, fmt.Errorf("sync archive directory: %w", err)
+	}
+	onDisk, err := m.readSegment(fileName)
+	if err != nil {
+		_ = os.Remove(finalPath)
+		return store.ArchiveSegment{}, fmt.Errorf("read back archive segment: %w", err)
+	}
+	if err := m.verifyBytes(onDisk, segment, int(segment.EventCount)); err != nil {
+		_ = os.Remove(finalPath)
+		return store.ArchiveSegment{}, fmt.Errorf("verify archive segment on disk: %w", err)
 	}
 	return segment, nil
 }
@@ -456,6 +523,26 @@ func (m *Manager) readSegmentFile(name string) ([]byte, error) {
 		return nil, errors.New("archive file is not a bounded regular file")
 	}
 	return os.ReadFile(path)
+}
+
+func syncDirectory(dir string) error {
+	file, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if syncErr != nil {
+		// macOS does not support fsync(2) on directory descriptors. The
+		// production deployment target is Linux, where errors are preserved.
+		if runtime.GOOS != "linux" && (errors.Is(syncErr, syscall.EINVAL) || errors.Is(syncErr, syscall.ENOTSUP)) {
+			syncErr = nil
+		}
+	}
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
 }
 
 func (m *Manager) purgeExpired(ctx context.Context) (int, error) {

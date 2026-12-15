@@ -116,6 +116,7 @@ func runServer() error {
 	}
 	service := httpapi.Service{
 		Store: repository, Sessions: codec, Issuer: issuer, AllowedOrigin: cfg.AllowedOrigin,
+		FingerprintKeyIDs: cfg.FingerprintKeyIDs,
 	}
 	if cfg.FingerprintPublicKey != "" {
 		service.Fingerprints, err = fingerprint.NewVerifier(cfg.FingerprintPublicKey)

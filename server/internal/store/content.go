@@ -88,6 +88,13 @@ func ValidateContentMatch(event v1.Event) error {
 	return nil
 }
 
+func ValidateContentClassification(event v1.Event, classification string) error {
+	if event.Kind == v1.EventKindContentMatch && classification != "external" {
+		return fmt.Errorf("%w: content.match requires a server-classified external destination", ErrInvalidEvidence)
+	}
+	return nil
+}
+
 func contentSeverity(contentType string) string {
 	switch contentType {
 	case "credential", "credentials", "password", "api_key", "token", "private_key":

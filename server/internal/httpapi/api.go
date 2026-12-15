@@ -31,16 +31,17 @@ import (
 )
 
 type Service struct {
-	Store         store.Store
-	Sessions      *auth.SessionCodec
-	Issuer        *pki.Issuer
-	Now           func() time.Time
-	EnrollmentTTL time.Duration
-	OfflineAfter  time.Duration
-	AllowedOrigin string
-	OIDC          *argusoidc.Manager
-	Fingerprints  *fingerprint.Verifier
-	Archive       *archive.Manager
+	Store             store.Store
+	Sessions          *auth.SessionCodec
+	Issuer            *pki.Issuer
+	Now               func() time.Time
+	EnrollmentTTL     time.Duration
+	OfflineAfter      time.Duration
+	AllowedOrigin     string
+	OIDC              *argusoidc.Manager
+	Fingerprints      *fingerprint.Verifier
+	FingerprintKeyIDs map[string]struct{}
+	Archive           *archive.Manager
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -751,7 +752,9 @@ func (s *server) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.Store.AcceptBatch(r.Context(), clientID, batch, s.Now())
 	if err != nil {
-		if errors.Is(err, store.ErrChainMismatch) || errors.Is(err, store.ErrBatchConflict) {
+		if errors.Is(err, store.ErrInvalidEvidence) {
+			writeError(w, http.StatusBadRequest, "invalid_content_evidence", "content evidence requires an external destination")
+		} else if errors.Is(err, store.ErrChainMismatch) || errors.Is(err, store.ErrBatchConflict) {
 			writeError(w, http.StatusConflict, "chain_conflict", "event chain continuity failed")
 		} else {
 			writeError(w, http.StatusInternalServerError, "internal_error", "could not store event batch")

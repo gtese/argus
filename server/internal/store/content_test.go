@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,71 @@ func contentEvent(t *testing.T, sequence uint64, rule string) v1.Event {
 			MaskedHash: "hmac-sha256:" + strings.Repeat("a", 16),
 		},
 		Attributes: map[string]string{"tool": "curl", "capture_adapter": "openssl_ssl_write"},
+	}
+}
+
+func TestContentMatchRequiresServerExternalClassification(t *testing.T) {
+	memory := NewMemoryStore()
+	event := contentEvent(t, 1, "private-key-pem")
+	if _, err := memory.CreateDestinationRule(context.Background(), DestinationRule{
+		ID: "0190f5be-6c00-7000-8000-000000000098", RuleType: "cidr", Value: "172.16.0.0/16",
+		Reason: "company", CreatedBy: "admin", CreatedAt: event.CollectedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	event.Flow.DestinationIP = "172.16.50.140"
+	event.Flow.Domain = ""
+	batch := v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000000021",
+		DeviceID: event.DeviceID, Events: []v1.Event{event},
+	}
+	hash, err := v1.ChainHash("", batch.Events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch.BatchHash = hash
+	if _, err := memory.AcceptBatch(context.Background(), event.DeviceID, batch, event.CollectedAt.Add(time.Minute)); !errors.Is(err, ErrInvalidEvidence) {
+		t.Fatalf("AcceptBatch() error = %v, want ErrInvalidEvidence", err)
+	}
+	alerts, err := memory.ListAlerts(context.Background(), "all", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 0 {
+		t.Fatalf("internal content produced alerts: %+v", alerts)
+	}
+}
+
+func TestContentMatchThroughProxyUsesObservedExternalDomain(t *testing.T) {
+	memory := NewMemoryStore()
+	if _, err := memory.CreateDestinationRule(context.Background(), DestinationRule{
+		ID: "0190f5be-6c00-7000-8000-000000000099", RuleType: "cidr", Value: "172.16.0.0/16",
+		Reason: "company", CreatedBy: "admin", CreatedAt: contentEvent(t, 1, "rule").CollectedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	event := contentEvent(t, 1, "private-key-pem")
+	event.Flow.DestinationIP = "172.16.10.253"
+	event.Flow.Domain = "example.com"
+	event.Flow.ViaProxy = true
+	batch := v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000000022",
+		DeviceID: event.DeviceID, Events: []v1.Event{event},
+	}
+	hash, err := v1.ChainHash("", batch.Events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch.BatchHash = hash
+	if _, err := memory.AcceptBatch(context.Background(), event.DeviceID, batch, event.CollectedAt.Add(time.Minute)); err != nil {
+		t.Fatalf("AcceptBatch() error = %v", err)
+	}
+	alerts, err := memory.ListAlerts(context.Background(), "open", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 || alerts[0].DestinationDomain != "example.com" {
+		t.Fatalf("proxied content alerts = %+v", alerts)
 	}
 }
 

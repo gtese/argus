@@ -35,6 +35,7 @@ func TestVerifyAcceptsSignedDigestOnlyBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifier.now = func() time.Time { return bundle.IssuedAt.Add(time.Hour) }
 	normalized, payloadHash, err := verifier.Verify(bundle)
 	if err != nil {
 		t.Fatalf("Verify() error = %v", err)
@@ -50,6 +51,7 @@ func TestVerifyRejectsTamperAndDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifier.now = func() time.Time { return bundle.IssuedAt.Add(time.Hour) }
 	tampered := bundle
 	tampered.Digests = append([]string(nil), bundle.Digests...)
 	tampered.Digests[0] = strings.Repeat("c", 64)
@@ -69,8 +71,26 @@ func TestVerifierRejectsNonDigestAndBadPublicKey(t *testing.T) {
 	}
 	bundle, publicKey := testBundle(t)
 	verifier, _ := NewVerifier(hex.EncodeToString(publicKey))
+	verifier.now = func() time.Time { return bundle.IssuedAt.Add(time.Hour) }
 	bundle.Digests[0] = "this-is-plaintext-not-a-fingerprint"
 	if _, _, err := verifier.Verify(bundle); err == nil || strings.Contains(err.Error(), "plaintext") {
 		t.Fatalf("Verify() error = %v, raw input must not be echoed", err)
+	}
+}
+
+func TestVerifyRejectsInvalidIssuedAt(t *testing.T) {
+	bundle, publicKey := testBundle(t)
+	verifier, _ := NewVerifier(hex.EncodeToString(publicKey))
+	verifier.now = func() time.Time { return bundle.IssuedAt }
+	zero := bundle
+	zero.IssuedAt = time.Time{}
+	if _, _, err := verifier.Verify(zero); err == nil {
+		t.Fatal("zero issued_at accepted")
+	}
+	future := bundle
+	future.IssuedAt = bundle.IssuedAt.Add(16 * time.Minute)
+	// A future timestamp fails the range check before signature verification.
+	if _, _, err := verifier.Verify(future); err == nil || !strings.Contains(err.Error(), "issued_at") {
+		t.Fatalf("future issued_at error = %v", err)
 	}
 }

@@ -9,6 +9,9 @@ The control plane runs on loopback listeners behind Nginx:
 
 `ARGUS_FINGERPRINT_PUBLIC_KEY` enables signed digest-only fingerprint bundle
 import. It is the 32-byte Ed25519 public key encoded as hex or base64.
+`ARGUS_FINGERPRINT_ALLOWED_KEY_IDS` is an optional comma-separated allowlist
+of HMAC key IDs that administrators may activate. The server never receives
+or distributes HMAC keys.
 
 The archive worker is enabled only when all three values are present:
 
@@ -26,7 +29,10 @@ Optional values:
 
 Archive files use zstd compression, AES-256-GCM encryption, Ed25519
 signatures, a ciphertext SHA-256 and a chain hash that binds each segment to
-its predecessor. A segment is verified before the source events are deleted.
+its predecessor. A segment is synced, renamed, fsynced in its directory,
+read back from the final path, decrypted, decompressed and counted before the
+source events are deleted. Segments committed immediately before a crash are
+revalidated and marked verified at the start of the next worker run.
 Encryption and signing keys must be generated independently and stored
 outside PostgreSQL.
 
@@ -49,6 +55,33 @@ argus-fingerprint-bundle-v1
 The administrator import/list responses never return digest values.
 Verified agents fetch the current bundle from the mTLS-only endpoint
 `/agent/v1/fingerprints/current`.
+
+### HMAC key configuration and rotation
+
+The HMAC key is deliberately separate from the Ed25519 bundle-signing key and
+is never stored in PostgreSQL or sent by the server. The data owner generates
+a 32-byte random key locally, gives it a short `key_id`, computes digests with
+the current bundle algorithm, and ships the key directly to approved agents
+over a controlled offline channel. Each agent records the same `key_id` and
+refuses a downloaded bundle whose key ID has no matching local key.
+
+To rotate a key:
+
+1. create a new offline HMAC key with a new `key_id`;
+2. configure each agent with both the old and new key IDs during the overlap;
+3. add the new key ID to `ARGUS_FINGERPRINT_ALLOWED_KEY_IDS` and restart the
+   control service;
+4. publish a new signed bundle with a later `issued_at`; the current bundle
+   is selected by `issued_at DESC, version DESC`, so importing an older
+   signed bundle later cannot replace it;
+5. wait for agents to confirm the new bundle, then remove the old key from
+   agents and from the server allowlist.
+
+Rollback is an explicit new signed bundle with a later `issued_at` and a new
+version. The server does not silently switch back to an older import merely
+because that older bundle was uploaded more recently. Signed bundles and
+their key IDs remain available for audit until their normal retention policy
+removes them.
 
 ## Content evidence
 

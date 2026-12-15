@@ -34,16 +34,20 @@ func TestClassifyDestinationUsesIPOrDomainMatch(t *testing.T) {
 		name   string
 		ip     string
 		domain string
+		proxy  bool
 		want   string
 	}{
-		{"internal ip", "172.16.1.2", "outside.example", "internal"},
-		{"domain match", "8.8.8.8", "API.OPENAI.COM", "internal"},
-		{"unknown external", "1.1.1.1", "", "external"},
-		{"wrong suffix", "1.1.1.1", "notopenai.com", "external"},
+		{"internal ip", "172.16.1.2", "outside.example", false, "internal"},
+		{"domain match", "8.8.8.8", "API.OPENAI.COM", false, "internal"},
+		{"unknown external", "1.1.1.1", "", false, "external"},
+		{"wrong suffix", "1.1.1.1", "notopenai.com", false, "external"},
+		{"proxy external domain despite internal proxy ip", "172.16.10.253", "chatgpt.com", true, "external"},
+		{"proxy allowed domain", "172.16.10.253", "api.openai.com", true, "internal"},
+		{"proxy unknown domain stays external", "172.16.10.253", "", true, "external"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ClassifyDestination(&v1.Flow{DestinationIP: tc.ip, Domain: tc.domain}, rules)
+			got := ClassifyDestination(&v1.Flow{DestinationIP: tc.ip, Domain: tc.domain, ViaProxy: tc.proxy}, rules)
 			if got != tc.want {
 				t.Fatalf("ClassifyDestination() = %q, want %q", got, tc.want)
 			}

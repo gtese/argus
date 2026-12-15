@@ -60,15 +60,16 @@ func TestValidateServerRejectsIncompleteOIDC(t *testing.T) {
 
 func TestLoadParsesArchiveAndFingerprintConfiguration(t *testing.T) {
 	values := map[string]string{
-		"ARGUS_FINGERPRINT_PUBLIC_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		"ARGUS_ARCHIVE_DIR":            "/var/lib/argus/archive",
-		"ARGUS_ARCHIVE_ENCRYPTION_KEY": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-		"ARGUS_ARCHIVE_SIGNING_KEY":    "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
-		"ARGUS_ARCHIVE_ONLINE_DAYS":    "30",
-		"ARGUS_ARCHIVE_RETENTION_DAYS": "180",
-		"ARGUS_ARCHIVE_INTERVAL":       "30m",
-		"ARGUS_ARCHIVE_BATCH_SIZE":     "2500",
-		"ARGUS_ARCHIVE_DRY_RUN":        "true",
+		"ARGUS_FINGERPRINT_PUBLIC_KEY":      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"ARGUS_FINGERPRINT_ALLOWED_KEY_IDS": "fp-key-01, fp-key-02",
+		"ARGUS_ARCHIVE_DIR":                 "/var/lib/argus/archive",
+		"ARGUS_ARCHIVE_ENCRYPTION_KEY":      "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		"ARGUS_ARCHIVE_SIGNING_KEY":         "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+		"ARGUS_ARCHIVE_ONLINE_DAYS":         "30",
+		"ARGUS_ARCHIVE_RETENTION_DAYS":      "180",
+		"ARGUS_ARCHIVE_INTERVAL":            "30m",
+		"ARGUS_ARCHIVE_BATCH_SIZE":          "2500",
+		"ARGUS_ARCHIVE_DRY_RUN":             "true",
 	}
 	cfg, err := Load(func(key string) string { return values[key] })
 	if err != nil {
@@ -79,6 +80,24 @@ func TestLoadParsesArchiveAndFingerprintConfiguration(t *testing.T) {
 	}
 	if cfg.FingerprintPublicKey == "" {
 		t.Fatal("fingerprint public key missing")
+	}
+	if len(cfg.FingerprintKeyIDs) != 2 {
+		t.Fatalf("fingerprint key IDs = %#v", cfg.FingerprintKeyIDs)
+	}
+	if _, ok := cfg.FingerprintKeyIDs["fp-key-02"]; !ok {
+		t.Fatal("second fingerprint key ID missing")
+	}
+}
+
+func TestLoadRejectsInvalidFingerprintKeyID(t *testing.T) {
+	_, err := Load(func(key string) string {
+		if key == "ARGUS_FINGERPRINT_ALLOWED_KEY_IDS" {
+			return "valid-key,bad key"
+		}
+		return ""
+	})
+	if err == nil {
+		t.Fatal("Load accepted invalid fingerprint key ID")
 	}
 }
 

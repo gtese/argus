@@ -95,6 +95,18 @@ func ClassifyDestination(flow *v1.Flow, rules []DestinationRule) string {
 	if flow == nil {
 		return ""
 	}
+	// A configured HTTP proxy IP is an intermediate hop, not the final
+	// destination. Judge proxied traffic by its observed target domain. An
+	// unknown proxied domain remains external rather than becoming trusted
+	// merely because the proxy itself is in an internal CIDR.
+	if flow.ViaProxy {
+		for _, rule := range rules {
+			if ruleMatchesDestination(rule, netip.Addr{}, flow.Domain) {
+				return "internal"
+			}
+		}
+		return "external"
+	}
 	addr, _ := netip.ParseAddr(flow.DestinationIP)
 	for _, rule := range rules {
 		if ruleMatchesDestination(rule, addr, flow.Domain) {

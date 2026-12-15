@@ -75,6 +75,35 @@ func TestContentMatchEvidenceAndAlertAPI(t *testing.T) {
 	}
 }
 
+func TestContentMatchAtInternalDestinationIsRejectedWithoutAlert(t *testing.T) {
+	env := newTestEnv(t)
+	device := enrollTestDevice(t, env)
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/whitelist", map[string]string{
+		"type": "cidr", "value": "172.16.0.0/16", "reason": "internal network",
+	}, map[string]string{"Cookie": device.cookie})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create whitelist status = %d", resp.StatusCode)
+	}
+	event := contentMatchEvent(device.deviceID, 1, env.now, false)
+	event.Flow.DestinationIP = "172.16.50.140"
+	event.Flow.Domain = ""
+	batch := signedBatch(t, device.key, device.deviceID, "", 1, uniqueTestID(710), event)
+	resp = perform(t, env.agent, http.MethodPost, "/agent/v1/events", batch, device.agentHeaders)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("internal content ingest status = %d, want 400", resp.StatusCode)
+	}
+	resp = perform(t, env.admin, http.MethodGet, "/api/v1/alerts?status=open", nil, map[string]string{"Cookie": device.cookie})
+	var alerts struct {
+		Alerts []store.Alert `json:"alerts"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&alerts); err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts.Alerts) != 0 {
+		t.Fatalf("internal content alert created: %+v", alerts.Alerts)
+	}
+}
+
 func TestFingerprintImportAndAgentDistributionAPI(t *testing.T) {
 	env := newTestEnv(t)
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
@@ -86,6 +115,7 @@ func TestFingerprintImportAndAgentDistributionAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.service.Fingerprints = verifier
+	env.service.FingerprintKeyIDs = map[string]struct{}{"fp-key-01": {}}
 	env.admin = NewAdminHandler(env.service)
 	env.agent = NewAgentHandler(env.service)
 	cookie := env.login(t)
@@ -128,6 +158,19 @@ func TestFingerprintImportAndAgentDistributionAPI(t *testing.T) {
 	resp = perform(t, env.admin, http.MethodPost, "/api/v1/fingerprints/import", body, map[string]string{"Cookie": cookie})
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("duplicate bundle status = %d", resp.StatusCode)
+	}
+	delete(env.service.FingerprintKeyIDs, "fp-key-01")
+	env.service.FingerprintKeyIDs["fp-key-02"] = struct{}{}
+	blockedIssued := issued.Add(time.Minute)
+	blockedCanonical := canonicalFingerprintBundle("2026.12.15.2", "fp-key-01", fingerprint.Algorithm, blockedIssued, digests)
+	blocked := fingerprint.Bundle{
+		Version: "2026.12.15.2", KeyID: "fp-key-01", Algorithm: fingerprint.Algorithm,
+		IssuedAt: blockedIssued, Digests: digests,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, blockedCanonical)),
+	}
+	resp = perform(t, env.admin, http.MethodPost, "/api/v1/fingerprints/import", blocked, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("disallowed key_id status = %d", resp.StatusCode)
 	}
 }
 

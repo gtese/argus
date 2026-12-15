@@ -57,6 +57,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{2, "migrations/0002_destination_rules_alerts_oidc.sql"},
 		{3, "migrations/0003_phase2_integrity_fixes.sql"},
 		{4, "migrations/0004_content_fingerprints_archive.sql"},
+		{5, "migrations/0005_fingerprint_current_order.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -311,6 +312,9 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		if storedEvent.Flow != nil {
 			classification = ClassifyDestination(storedEvent.Flow, rules)
 		}
+		if err := ValidateContentClassification(storedEvent, classification); err != nil {
+			return AcceptResult{}, err
+		}
 		encoded, err := json.Marshal(storedEvent)
 		if err != nil {
 			return AcceptResult{}, err
@@ -336,7 +340,7 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 				return AcceptResult{}, err
 			}
 		}
-		if storedEvent.Kind == v1.EventKindContentMatch {
+		if storedEvent.Kind == v1.EventKindContentMatch && classification == "external" {
 			if err := upsertContentAlertTx(ctx, tx, storedEvent, alertObservedAt(storedEvent, receivedAt)); err != nil {
 				return AcceptResult{}, err
 			}

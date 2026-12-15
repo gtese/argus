@@ -91,9 +91,11 @@ type FingerprintStore interface {
 
 type ArchiveStore interface {
 	ArchiveCandidates(context.Context, time.Time, int) ([]ArchivedEvent, error)
+	CountArchiveCandidates(context.Context, time.Time) (int64, error)
 	LastArchiveChainHash(context.Context) (string, error)
 	CommitArchive(context.Context, ArchiveSegment, []ArchivedEvent) error
 	ListArchiveSegments(context.Context, int) ([]ArchiveSegment, error)
+	ListUnverifiedArchiveSegments(context.Context, int) ([]ArchiveSegment, error)
 	GetArchiveSegment(context.Context, string) (ArchiveSegment, error)
 	MarkArchiveVerified(context.Context, string, time.Time) error
 	ArchiveSegmentsToPurge(context.Context, time.Time, int) ([]ArchiveSegment, error)
@@ -125,7 +127,7 @@ func (s *Postgres) ListFingerprintBundles(ctx context.Context, limit int) ([]Fin
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, version, key_id, algorithm, issued_at, digests, digest_count,
 		       payload_sha256, signature, imported_by, imported_at
-		FROM fingerprint_bundles ORDER BY imported_at DESC, version DESC LIMIT $1`, limit)
+		FROM fingerprint_bundles ORDER BY issued_at DESC, version DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +148,7 @@ func (s *Postgres) CurrentFingerprintBundle(ctx context.Context) (FingerprintBun
 	row := s.pool.QueryRow(ctx, `
 		SELECT id::text, version, key_id, algorithm, issued_at, digests, digest_count,
 		       payload_sha256, signature, imported_by, imported_at
-		FROM fingerprint_bundles ORDER BY imported_at DESC, version DESC LIMIT 1`)
+		FROM fingerprint_bundles ORDER BY issued_at DESC, version DESC LIMIT 1`)
 	bundle, err := scanFingerprintBundle(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FingerprintBundle{}, ErrNotFound
@@ -199,6 +201,12 @@ func (s *Postgres) ArchiveCandidates(ctx context.Context, cutoff time.Time, limi
 		out = append(out, event)
 	}
 	return out, rows.Err()
+}
+
+func (s *Postgres) CountArchiveCandidates(ctx context.Context, cutoff time.Time) (int64, error) {
+	var count int64
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM events WHERE collected_at < $1`, cutoff).Scan(&count)
+	return count, err
 }
 
 func (s *Postgres) LastArchiveChainHash(ctx context.Context) (string, error) {
@@ -282,6 +290,29 @@ func (s *Postgres) ListArchiveSegments(ctx context.Context, limit int) ([]Archiv
 		       plain_sha256, cipher_sha256, prev_chain_hash, chain_hash, signature,
 		       format_version, created_at, verified_at, purged_at
 		FROM archive_segments ORDER BY created_at DESC, id DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ArchiveSegment, 0, limit)
+	for rows.Next() {
+		segment, err := scanArchiveSegment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, segment)
+	}
+	return out, rows.Err()
+}
+
+func (s *Postgres) ListUnverifiedArchiveSegments(ctx context.Context, limit int) ([]ArchiveSegment, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, file_name, first_collected_at, last_collected_at, event_count,
+		       plain_sha256, cipher_sha256, prev_chain_hash, chain_hash, signature,
+		       format_version, created_at, verified_at, purged_at
+		FROM archive_segments
+		WHERE verified_at IS NULL AND purged_at IS NULL
+		ORDER BY created_at, id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}

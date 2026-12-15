@@ -60,6 +60,15 @@ func (s *server) importFingerprintBundle(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "invalid_bundle", err.Error())
 		return
 	}
+	if len(s.FingerprintKeyIDs) > 0 {
+		if _, allowed := s.FingerprintKeyIDs[verified.KeyID]; !allowed {
+			s.audit(r.Context(), username, "fingerprints.import", "", "denied", map[string]any{
+				"reason": "key_id_not_allowed", "key_id": verified.KeyID,
+			})
+			writeError(w, http.StatusBadRequest, "key_id_not_allowed", "fingerprint key id is not in the active offline-key configuration")
+			return
+		}
+	}
 	id, err := store.NewID()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not allocate bundle id")
