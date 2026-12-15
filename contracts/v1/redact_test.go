@@ -81,3 +81,90 @@ func TestRedactArgsRedactsPasswordLikeURLQueryNames(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactArgsRedactsURLUserinfoCredentials(t *testing.T) {
+	got := RedactArgs([]string{
+		"https://alice:hunter2@x.test/path?visible=yes",
+		"postgres://user:password@db/app",
+		"https://TOKEN@github.com/org/repo",
+	})
+
+	for i, item := range got {
+		for _, leaked := range []string{"alice", "hunter2", "user", "password", "TOKEN"} {
+			if strings.Contains(item, leaked) {
+				t.Fatalf("URL[%d] secret %q leaked in %q", i, leaked, item)
+			}
+		}
+		parsed, err := url.Parse(item)
+		if err != nil {
+			t.Fatalf("URL[%d] is invalid after redaction: %v", i, err)
+		}
+		if parsed.User == nil || parsed.User.Username() != "[REDACTED]" {
+			t.Fatalf("URL[%d] userinfo = %#v, want redacted marker", i, parsed.User)
+		}
+		if _, hasPassword := parsed.User.Password(); hasPassword {
+			t.Fatalf("URL[%d] password survived redaction", i)
+		}
+	}
+	if parsed, err := url.Parse(got[0]); err != nil || parsed.Path != "/path" || parsed.Query().Get("visible") != "yes" {
+		t.Fatalf("non-secret URL components changed: %q", got[0])
+	}
+}
+
+func TestRedactArgsRedactsCaseInsensitiveAssignmentsAndCompoundFlags(t *testing.T) {
+	got := RedactArgs([]string{
+		"env",
+		"GitHub_Token=abc123",
+		"DATABASE_PASSWORD=dbsecret",
+		"PATH=/usr/bin",
+		"tool",
+		"--access-token=access123",
+		"--client-secret",
+		"client456",
+		"--passphrase",
+		"phrase789",
+	})
+	want := []string{
+		"env",
+		"GitHub_Token=[REDACTED]",
+		"DATABASE_PASSWORD=[REDACTED]",
+		"PATH=/usr/bin",
+		"tool",
+		"--access-token=[REDACTED]",
+		"--client-secret",
+		"[REDACTED]",
+		"--passphrase",
+		"[REDACTED]",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("RedactArgs() = %#v, want %#v", got, want)
+	}
+	for _, leaked := range []string{"abc123", "dbsecret", "access123", "client456", "phrase789"} {
+		if strings.Contains(strings.Join(got, " "), leaked) {
+			t.Fatalf("secret %q leaked in %#v", leaked, got)
+		}
+	}
+}
+
+func TestRedactArgsRedactsUserFlagPasswordsButKeepsPlainUsernames(t *testing.T) {
+	got := RedactArgs([]string{
+		"curl", "-u", "alice:hunter2",
+		"tool", "--user=alice:open-sesame",
+		"other", "--user", "bob:dbpass",
+		"plain", "-u", "carol",
+	})
+	want := []string{
+		"curl", "-u", "alice:[REDACTED]",
+		"tool", "--user=alice:[REDACTED]",
+		"other", "--user", "bob:[REDACTED]",
+		"plain", "-u", "carol",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("RedactArgs() = %#v, want %#v", got, want)
+	}
+	for _, leaked := range []string{"hunter2", "open-sesame", "dbpass"} {
+		if strings.Contains(strings.Join(got, " "), leaked) {
+			t.Fatalf("password %q leaked in %#v", leaked, got)
+		}
+	}
+}

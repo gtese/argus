@@ -5,15 +5,17 @@ import (
 	"strings"
 )
 
-var secretFlags = map[string]struct{}{
-	"--password": {}, "--passwd": {}, "--token": {}, "--api-key": {},
-	"--secret": {}, "--authorization": {}, "--private-key": {},
-	"-p": {},
-}
+type pendingRedaction uint8
+
+const (
+	pendingNone pendingRedaction = iota
+	pendingSecret
+	pendingUserCredential
+)
 
 func RedactArgs(args []string) []string {
 	out := make([]string, len(args))
-	redactNext := false
+	pending := pendingNone
 	inPEM := false
 	for i, arg := range args {
 		if inPEM {
@@ -23,28 +25,45 @@ func RedactArgs(args []string) []string {
 			out[i] = "[REDACTED]"
 			continue
 		}
+		if pending == pendingSecret {
+			out[i] = "[REDACTED]"
+			pending = pendingNone
+			continue
+		}
+		if pending == pendingUserCredential {
+			out[i] = redactUserCredential(arg)
+			pending = pendingNone
+			continue
+		}
 		if strings.Contains(arg, "-----BEGIN ") && strings.Contains(arg, "PRIVATE KEY-----") {
 			out[i], inPEM = redactPEMArgument(arg)
 			continue
 		}
-		if redactNext {
-			out[i] = "[REDACTED]"
-			redactNext = false
-			continue
-		}
-		key, _, hasValue := strings.Cut(arg, "=")
-		if hasValue {
-			if _, secret := secretFlags[key]; secret {
+
+		if key, value, hasValue := strings.Cut(arg, "="); hasValue && isAssignmentKey(key) {
+			if isUserCredentialName(key) {
+				out[i] = key + "=" + redactUserCredential(value)
+				continue
+			}
+			if isSensitiveName(key) {
 				out[i] = key + "=[REDACTED]"
 				continue
 			}
 		}
-		if _, secret := secretFlags[arg]; secret {
+		if strings.HasPrefix(arg, "-") && isUserCredentialName(arg) {
 			out[i] = arg
-			redactNext = true
+			pending = pendingUserCredential
 			continue
 		}
-		if parsed, err := url.Parse(arg); err == nil && parsed.IsAbs() && parsed.RawQuery != "" {
+		if strings.HasPrefix(arg, "-") && isSensitiveName(arg) {
+			out[i] = arg
+			pending = pendingSecret
+			continue
+		}
+		if parsed, err := url.Parse(arg); err == nil && parsed.IsAbs() && (parsed.User != nil || parsed.RawQuery != "") {
+			if parsed.User != nil {
+				parsed.User = url.User("[REDACTED]")
+			}
 			values := parsed.Query()
 			for name := range values {
 				if isSensitiveQueryName(name) {
@@ -58,6 +77,69 @@ func RedactArgs(args []string) []string {
 		out[i] = arg
 	}
 	return out
+}
+
+func isAssignmentKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	if strings.HasPrefix(key, "-") {
+		if len(key) == 1 {
+			return false
+		}
+		for _, r := range key[1:] {
+			if !isIdentifierRune(r) && r != '-' {
+				return false
+			}
+		}
+		return true
+	}
+	for i, r := range key {
+		if i == 0 {
+			if !isASCIILetter(r) && r != '_' {
+				return false
+			}
+			continue
+		}
+		if !isIdentifierRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isIdentifierRune(r rune) bool {
+	return isASCIILetter(r) || (r >= '0' && r <= '9') || r == '_'
+}
+
+func isASCIILetter(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+}
+
+func isSensitiveName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, marker := range []string{
+		"token", "key", "secret", "password", "passwd", "passphrase",
+		"authorization", "credential",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return lower == "-p"
+}
+
+func isUserCredentialName(name string) bool {
+	lower := strings.ToLower(name)
+	return lower == "-u" || lower == "--user"
+}
+
+func redactUserCredential(value string) string {
+	username, _, hasPassword := strings.Cut(value, ":")
+	if !hasPassword {
+		return value
+	}
+	return username + ":[REDACTED]"
 }
 
 func redactPEMArgument(arg string) (string, bool) {
@@ -106,14 +188,5 @@ func redactPEMArgument(arg string) (string, bool) {
 }
 
 func isSensitiveQueryName(name string) bool {
-	lower := strings.ToLower(name)
-	for _, marker := range []string{
-		"token", "key", "secret", "password", "passwd", "passphrase",
-		"authorization", "credential",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
+	return isSensitiveName(name)
 }
