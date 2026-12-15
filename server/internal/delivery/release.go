@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -66,6 +67,10 @@ func LoadRelease(directory, publicKey string) (*Package, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&release); err != nil {
 		return nil, fmt.Errorf("decode release manifest: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("release manifest must contain exactly one JSON object")
 	}
 	if release.OS != "linux" || release.Arch != "amd64" ||
 		!releaseVersionPattern.MatchString(release.Version) || release.PublishedAt.IsZero() {
