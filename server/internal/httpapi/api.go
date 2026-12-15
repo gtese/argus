@@ -2,22 +2,18 @@ package httpapi
 
 import (
 	"context"
-	"crypto"
-	"crypto/ecdsa"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +31,10 @@ type Service struct {
 	Now           func() time.Time
 	EnrollmentTTL time.Duration
 	OfflineAfter  time.Duration
+	AllowedOrigin string
 }
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type server struct {
 	*Service
@@ -53,7 +52,7 @@ func NewAdminHandler(service Service) http.Handler {
 	mux.HandleFunc("GET /api/v1/devices", s.requireSession(s.listDevices))
 	mux.HandleFunc("GET /api/v1/events", s.requireSession(s.listEvents))
 	mux.HandleFunc("POST /api/v1/enrollment-tokens", s.requireSession(s.createEnrollmentToken))
-	return securityHeaders(mux)
+	return securityHeaders(s.originGuard(mux))
 }
 
 func NewAgentHandler(service Service) http.Handler {
@@ -75,6 +74,9 @@ func newServer(service Service) *server {
 	if service.OfflineAfter <= 0 {
 		service.OfflineAfter = 15 * time.Minute
 	}
+	if strings.TrimSpace(service.AllowedOrigin) == "" {
+		service.AllowedOrigin = "https://sec.tri.local"
+	}
 	return &server{Service: &service, limiter: newLoginLimiter()}
 }
 
@@ -83,6 +85,22 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) originGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("Origin") != s.AllowedOrigin {
+			writeError(w, http.StatusForbidden, "origin_denied", "request origin is not allowed")
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -269,7 +287,12 @@ func (s *server) listEvents(w http.ResponseWriter, r *http.Request, username str
 		}
 		limit = parsed
 	}
-	events, err := s.Store.ListEvents(r.Context(), strings.TrimSpace(r.URL.Query().Get("device_id")), limit)
+	deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
+	if deviceID != "" && !uuidPattern.MatchString(deviceID) {
+		writeError(w, http.StatusBadRequest, "invalid_device_id", "device_id must be a UUID")
+		return
+	}
+	events, err := s.Store.ListEvents(r.Context(), deviceID, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not list events")
 		return
@@ -357,6 +380,12 @@ func (s *server) ingest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_batch", err.Error())
 		return
 	}
+	for _, event := range batch.Events {
+		if event.ReceivedAt != nil {
+			writeError(w, http.StatusBadRequest, "invalid_batch", "received_at is server-owned and must be omitted")
+			return
+		}
+	}
 	if clientID != batch.DeviceID {
 		writeError(w, http.StatusForbidden, "identity_mismatch", "client certificate does not match device")
 		return
@@ -375,7 +404,7 @@ func (s *server) ingest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "batch_hash_mismatch", "batch hash is invalid")
 		return
 	}
-	if err := verifyBatchSignature(device.PublicKeyPEM, batch.BatchHash, batch.Signature); err != nil {
+	if err := v1.VerifyBatchSignature(device.PublicKeyPEM, batch.BatchHash, batch.Signature); err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_signature", "batch signature is invalid")
 		return
 	}
@@ -407,33 +436,6 @@ func batchContainsUnredactedSecrets(batch v1.Batch) bool {
 		}
 	}
 	return false
-}
-
-func verifyBatchSignature(publicKeyPEM, batchHash, signatureB64 string) error {
-	block, _ := pem.Decode([]byte(publicKeyPEM))
-	if block == nil {
-		return errors.New("invalid public key")
-	}
-	key, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return err
-	}
-	sig, err := base64.StdEncoding.DecodeString(signatureB64)
-	if err != nil {
-		return err
-	}
-	digest := sha256.Sum256([]byte(batchHash))
-	switch pub := key.(type) {
-	case *ecdsa.PublicKey:
-		if !ecdsa.VerifyASN1(pub, digest[:], sig) {
-			return errors.New("signature mismatch")
-		}
-		return nil
-	case *rsa.PublicKey:
-		return rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig)
-	default:
-		return errors.New("unsupported public key")
-	}
 }
 
 func normalizeCN(value string) string {

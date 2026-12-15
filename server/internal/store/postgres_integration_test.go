@@ -75,11 +75,41 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if !result.Replayed || result.Inserted != 0 {
 		t.Fatalf("replayed AcceptBatch = %#v", result)
 	}
+	event2 := event
+	event2.Sequence = 2
+	event2.ID = "0190f5be-6c00-7002-8000-" + fmt.Sprintf("%012x", now.UnixNano())[:12]
+	// Reusing event.ID with a different batch must fail and roll back the chain.
+	event2.ID = event.ID
+	conflictHash, err := v1.ChainHash(hash, []v1.Event{event2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = repository.AcceptBatch(ctx, device.ID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "conflict-" + suffix, DeviceID: device.ID,
+		PrevChainHash: hash, BatchHash: conflictHash, Signature: "signature", Events: []v1.Event{event2},
+	}, now.Add(time.Second))
+	if err != ErrBatchConflict {
+		t.Fatalf("conflicting AcceptBatch error = %v, want ErrBatchConflict", err)
+	}
+	event3 := event2
+	event3.ID = "0190f5be-6c00-7002-8000-" + fmt.Sprintf("%012x", now.UnixNano())[:12]
+	event3.CollectedAt = now.Add(time.Second)
+	hash3, err := v1.ChainHash(hash, []v1.Event{event3})
+	if err != nil {
+		t.Fatalf("recovery hash = %q, err = %v", hash3, err)
+	}
+	result, err = repository.AcceptBatch(ctx, device.ID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "recovery-" + suffix, DeviceID: device.ID,
+		PrevChainHash: hash, BatchHash: hash3, Signature: "signature", Events: []v1.Event{event3},
+	}, now.Add(2*time.Second))
+	if err != nil || result.Inserted != 1 {
+		t.Fatalf("recovery AcceptBatch = %#v, err = %v", result, err)
+	}
 	events, err := repository.ListEvents(ctx, device.ID, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Event.ID != event.ID {
+	if len(events) != 2 || events[0].Event.ID != event3.ID {
 		t.Fatalf("ListEvents = %#v", events)
 	}
 }

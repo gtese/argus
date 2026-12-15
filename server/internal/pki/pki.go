@@ -96,12 +96,23 @@ func LoadIssuer(issuingCertPath, issuingKeyPath, rootCertPath string) (*Issuer, 
 	}
 	certBlock, _ := pem.Decode(certPEM)
 	keyBlock, _ := pem.Decode(keyPEM)
-	if certBlock == nil || keyBlock == nil {
+	rootBlock, _ := pem.Decode(rootPEM)
+	if certBlock == nil || keyBlock == nil || rootBlock == nil {
 		return nil, errors.New("invalid CA PEM")
 	}
 	cert, err := x509.ParseCertificate(certBlock.Bytes)
 	if err != nil {
 		return nil, err
+	}
+	rootCert, err := x509.ParseCertificate(rootBlock.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	if !rootCert.IsCA || !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, errors.New("issuer certificates are not certificate authorities")
+	}
+	if err := cert.CheckSignatureFrom(rootCert); err != nil {
+		return nil, fmt.Errorf("issuing CA is not signed by root CA: %w", err)
 	}
 	parsedKey, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
 	if err != nil {

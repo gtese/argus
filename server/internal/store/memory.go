@@ -27,6 +27,7 @@ type MemoryStore struct {
 	batches     map[string]memoryBatch
 	chains      map[string]memoryChain
 	events      []EventRecord
+	eventIDs    map[string]struct{}
 	audits      []AuditRecord
 	unavailable error
 }
@@ -39,6 +40,7 @@ func NewMemoryStore() *MemoryStore {
 		devices:  make(map[string]Device),
 		batches:  make(map[string]memoryBatch),
 		chains:   make(map[string]memoryChain),
+		eventIDs: make(map[string]struct{}),
 	}
 }
 
@@ -171,9 +173,16 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		}
 		last = event.Sequence
 	}
+	for _, event := range batch.Events {
+		if _, exists := m.eventIDs[event.ID]; exists {
+			return AcceptResult{}, ErrBatchConflict
+		}
+	}
 	m.batches[batch.BatchID] = memoryBatch{deviceID: deviceID, hash: batch.BatchHash}
 	for _, event := range batch.Events {
+		event.ReceivedAt = nil
 		m.events = append(m.events, EventRecord{Event: event, ReceivedAt: receivedAt})
+		m.eventIDs[event.ID] = struct{}{}
 	}
 	m.chains[deviceID] = memoryChain{lastHash: batch.BatchHash, lastSequence: last}
 	if device, ok := m.devices[deviceID]; ok {

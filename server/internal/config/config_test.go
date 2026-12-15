@@ -10,6 +10,9 @@ func TestLoadUsesSafeDefaults(t *testing.T) {
 	if cfg.ListenAddr != "127.0.0.1:8080" {
 		t.Fatalf("ListenAddr = %q", cfg.ListenAddr)
 	}
+	if cfg.AllowedOrigin != "https://sec.tri.local" {
+		t.Fatalf("AllowedOrigin = %q", cfg.AllowedOrigin)
+	}
 }
 
 func TestLoadRejectsNonLoopbackWithoutExplicitOverride(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -63,11 +64,18 @@ func runHashPassword(in io.Reader, out io.Writer) error {
 func runInitCA(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("init-ca", flag.ContinueOnError)
 	rootCert := fs.String("root-cert", "/etc/argus/pki/root-ca.crt", "root CA certificate output")
-	rootKey := fs.String("root-key", "/etc/argus/pki/root-ca.key", "root CA private key output")
+	rootKey := fs.String("root-key", "", "required offline path for the root CA private key (must be outside /etc/argus)")
 	issuingCert := fs.String("issuing-cert", "/etc/argus/pki/issuing-ca.crt", "issuing CA certificate output")
 	issuingKey := fs.String("issuing-key", "/etc/argus/pki/issuing-ca.key", "issuing CA private key output")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if strings.TrimSpace(*rootKey) == "" {
+		return fmt.Errorf("--root-key must name an offline backup path; the root CA key is never kept under /etc/argus")
+	}
+	cleanRootKey := filepath.Clean(*rootKey)
+	if cleanRootKey == "/etc/argus" || strings.HasPrefix(cleanRootKey, "/etc/argus/") {
+		return fmt.Errorf("--root-key must be outside /etc/argus")
 	}
 	if err := pki.InitCA(*rootCert, *rootKey, *issuingCert, *issuingKey, time.Now()); err != nil {
 		return err
@@ -103,7 +111,9 @@ func runServer() error {
 	if err != nil {
 		return err
 	}
-	service := httpapi.Service{Store: repository, Sessions: codec, Issuer: issuer}
+	service := httpapi.Service{
+		Store: repository, Sessions: codec, Issuer: issuer, AllowedOrigin: cfg.AllowedOrigin,
+	}
 	admin := &http.Server{
 		Addr: cfg.AdminAddr, Handler: httpapi.NewAdminHandler(service),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,

@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -58,7 +57,10 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := Service{Store: repository, Sessions: codec, Issuer: issuer, Now: func() time.Time { return now }}
+	service := Service{
+		Store: repository, Sessions: codec, Issuer: issuer,
+		Now: func() time.Time { return now }, AllowedOrigin: "https://sec.tri.local",
+	}
 	return &testEnv{
 		admin: NewAdminHandler(service), agent: NewAgentHandler(service),
 		store: repository, now: now,
@@ -77,6 +79,9 @@ func perform(t *testing.T, handler http.Handler, method, target string, body any
 	}
 	req := httptest.NewRequest(method, target, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
+	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions {
+		req.Header.Set("Origin", "https://sec.tri.local")
+	}
 	for key, value := range headers {
 		if key == "Cookie" {
 			req.Header.Add("Cookie", value)
@@ -125,8 +130,11 @@ func signedBatch(t *testing.T, key *ecdsa.PrivateKey, deviceID, prev string, seq
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256([]byte(hash))
-	sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	digest, err := v1.BatchHashBytes(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := ecdsa.SignASN1(rand.Reader, key, digest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +192,14 @@ func TestLoginEnrollIngestAndDashboard(t *testing.T) {
 		"X-Argus-Client-Verify": "SUCCESS",
 		"X-Argus-Client-CN":     "/CN=" + enrolled.DeviceID,
 	}
+	clientReceivedAt := env.now
+	clientTimestamped := event
+	clientTimestamped.ReceivedAt = &clientReceivedAt
+	resp = perform(t, env.agent, http.MethodPost, "/agent/v1/events",
+		signedBatch(t, key, enrolled.DeviceID, "", 1, uniqueTestID(2), clientTimestamped), agentHeaders)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("client received_at status = %d, want 400", resp.StatusCode)
+	}
 	tampered := batch
 	tampered.Signature = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0}, 64))
 	resp = perform(t, env.agent, http.MethodPost, "/agent/v1/events", tampered, agentHeaders)
@@ -205,6 +221,29 @@ func TestLoginEnrollIngestAndDashboard(t *testing.T) {
 	if !replay.Replayed || replay.Inserted != 0 {
 		t.Fatalf("unexpected replay result: %#v", replay)
 	}
+	event2 := event
+	event2.ID = uniqueTestID(3)
+	event2.Sequence = 2
+	batch2 := signedBatch(t, key, enrolled.DeviceID, batch.BatchHash, 2, event2.ID, event2)
+	resp = perform(t, env.agent, http.MethodPost, "/agent/v1/events", batch2, agentHeaders)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second ingest status = %d", resp.StatusCode)
+	}
+	conflictEvent := event2
+	conflictEvent.Sequence = 3
+	conflictBatch := signedBatch(t, key, enrolled.DeviceID, batch2.BatchHash, 3, uniqueTestID(4), conflictEvent)
+	conflictBatch.BatchID = uniqueTestID(5) + "-batch"
+	resp = perform(t, env.agent, http.MethodPost, "/agent/v1/events", conflictBatch, agentHeaders)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("event id conflict status = %d, want 409", resp.StatusCode)
+	}
+	recoveryEvent := conflictEvent
+	recoveryEvent.ID = uniqueTestID(6)
+	recoveryBatch := signedBatch(t, key, enrolled.DeviceID, batch2.BatchHash, 3, recoveryEvent.ID, recoveryEvent)
+	resp = perform(t, env.agent, http.MethodPost, "/agent/v1/events", recoveryBatch, agentHeaders)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post-conflict chain status = %d, want 200", resp.StatusCode)
+	}
 
 	resp = perform(t, env.admin, http.MethodGet, "/api/v1/dashboard", nil, map[string]string{"Cookie": cookie})
 	if resp.StatusCode != http.StatusOK {
@@ -218,8 +257,25 @@ func TestLoginEnrollIngestAndDashboard(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&dashboard); err != nil {
 		t.Fatal(err)
 	}
-	if dashboard.ManagedDevices != 1 || dashboard.OnlineDevices != 1 || len(dashboard.RecentEvents) != 1 {
+	if dashboard.ManagedDevices != 1 || dashboard.OnlineDevices != 1 || len(dashboard.RecentEvents) != 3 {
 		t.Fatalf("unexpected dashboard: %#v", dashboard)
+	}
+}
+
+func TestAdminMutationsRequireExactOrigin(t *testing.T) {
+	env := newTestEnv(t)
+	cookie := env.login(t)
+	for _, origin := range []string{"https://evil.tri.local", ""} {
+		resp := perform(t, env.admin, http.MethodPost, "/api/v1/enrollment-tokens",
+			map[string]string{}, map[string]string{"Cookie": cookie, "Origin": origin})
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("Origin %q status = %d, want 403", origin, resp.StatusCode)
+		}
+	}
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/enrollment-tokens",
+		map[string]string{}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("same-origin status = %d, want 201", resp.StatusCode)
 	}
 }
 

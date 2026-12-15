@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -19,6 +20,7 @@ type Config struct {
 	CACert            string
 	CAKey             string
 	CARootCert        string
+	AllowedOrigin     string
 }
 
 func Load(getenv func(string) string) (Config, error) {
@@ -44,14 +46,19 @@ func Load(getenv func(string) string) (Config, error) {
 		username = "admin"
 	}
 	ttl := 8 * time.Hour
+	allowedOrigin := strings.TrimSpace(getenv("ARGUS_ALLOWED_ORIGIN"))
+	if allowedOrigin == "" {
+		allowedOrigin = "https://sec.tri.local"
+	}
 	return Config{
 		ListenAddr: adminAddr, AdminAddr: adminAddr, AgentAddr: agentAddr,
 		DatabaseURL:   strings.TrimSpace(getenv("ARGUS_DATABASE_URL")),
 		AdminUsername: username, AdminPasswordHash: strings.TrimSpace(getenv("ARGUS_ADMIN_PASSWORD_HASH")),
 		SessionSecret: getenv("ARGUS_SESSION_SECRET"), SessionTTL: ttl,
-		CACert:     strings.TrimSpace(getenv("ARGUS_CA_CERT")),
-		CAKey:      strings.TrimSpace(getenv("ARGUS_CA_KEY")),
-		CARootCert: strings.TrimSpace(getenv("ARGUS_CA_ROOT_CERT")),
+		CACert:        strings.TrimSpace(getenv("ARGUS_CA_CERT")),
+		CAKey:         strings.TrimSpace(getenv("ARGUS_CA_KEY")),
+		CARootCert:    strings.TrimSpace(getenv("ARGUS_CA_ROOT_CERT")),
+		AllowedOrigin: allowedOrigin,
 	}, nil
 }
 
@@ -77,6 +84,12 @@ func (c Config) ValidateServer() error {
 		return fmt.Errorf("ARGUS_SESSION_SECRET must be at least 32 bytes")
 	case c.CACert == "" || c.CAKey == "" || c.CARootCert == "":
 		return fmt.Errorf("ARGUS_CA_CERT, ARGUS_CA_KEY, and ARGUS_CA_ROOT_CERT are required")
+	case c.AllowedOrigin != "https://sec.tri.local":
+		u, err := url.Parse(c.AllowedOrigin)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("ARGUS_ALLOWED_ORIGIN must be a bare HTTPS origin")
+		}
+		return nil
 	default:
 		return nil
 	}

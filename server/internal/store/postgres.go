@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/gtese/argus/contracts/v1"
@@ -239,11 +240,17 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		VALUES ($1, $2::uuid, $3, $4, $5, $6, $7)`,
 		batch.BatchID, deviceID, batch.BatchHash, batch.PrevChainHash, batch.Signature,
 		receivedAt, len(batch.Events)); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "event_batches_pkey" {
+			return AcceptResult{}, ErrBatchConflict
+		}
 		return AcceptResult{}, err
 	}
 	inserted := 0
 	for _, event := range batch.Events {
-		encoded, err := json.Marshal(event)
+		storedEvent := event
+		storedEvent.ReceivedAt = nil
+		encoded, err := json.Marshal(storedEvent)
 		if err != nil {
 			return AcceptResult{}, err
 		}
@@ -251,11 +258,15 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 			INSERT INTO events(event_id, device_id, batch_id, sequence, kind, collected_at,
 			                   received_at, hostname, host_ip, clock_trust, event_json)
 			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb)
-			ON CONFLICT (event_id) DO NOTHING`,
+			`,
 			event.ID, deviceID, batch.BatchID, event.Sequence, string(event.Kind),
 			event.CollectedAt, receivedAt, event.Host.Hostname, event.Host.IP,
 			string(event.ClockTrust), encoded)
 		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "events_pkey" {
+				return AcceptResult{}, ErrBatchConflict
+			}
 			return AcceptResult{}, err
 		}
 		inserted += int(tag.RowsAffected())

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -21,6 +22,9 @@ func TestInitCAAndSignDeviceCSR(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	if err := InitCA(rootCert, rootKey, issuingCert, issuingKey, now); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.Remove(rootKey); err != nil {
+		t.Fatalf("remove offline root key: %v", err)
 	}
 	issuer, err := LoadIssuer(issuingCert, issuingKey, rootCert)
 	if err != nil {
