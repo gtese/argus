@@ -2,6 +2,7 @@ package content
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -20,15 +21,17 @@ import (
 )
 
 const (
-	DefaultMaxQueue   = 256
-	DefaultDedupeTTL  = 5 * time.Minute
-	DefaultMaxSeen    = 8192
-	DefaultMaxCmdline = 64 * 1024
+	DefaultMaxQueue     = 256
+	DefaultCaptureQueue = 4096
+	DefaultDedupeTTL    = 5 * time.Minute
+	DefaultMaxSeen      = 8192
+	DefaultMaxCmdline   = 64 * 1024
 )
 
 var defaultSupportedTools = map[string]struct{}{
 	"curl": {}, "python": {}, "python3": {}, "python3.6": {},
 	"platform-python3.6": {}, "python3.11": {}, "python3.12": {}, "openssl": {},
+	"ssh": {}, "scp": {}, "sftp": {}, "rsync": {},
 }
 
 var sslWriteTools = map[string]struct{}{
@@ -37,7 +40,7 @@ var sslWriteTools = map[string]struct{}{
 }
 
 var evpTransportTools = map[string]struct{}{
-	"ssh": {}, "scp": {}, "sftp": {}, "rsync": {}, "openssl": {},
+	"ssh": {}, "scp": {}, "sftp": {}, "rsync": {}, "git": {}, "openssl": {},
 }
 
 var verifiedSSLWriteTools = map[string]struct{}{
@@ -46,7 +49,7 @@ var verifiedSSLWriteTools = map[string]struct{}{
 }
 
 var verifiedEVPTools = map[string]struct{}{
-	"openssl": {},
+	"openssl": {}, "ssh": {}, "scp": {}, "sftp": {}, "rsync": {},
 }
 
 type CollectorOptions struct {
@@ -81,6 +84,15 @@ type Collector struct {
 	dropLocal       atomic.Uint64
 	dropNoFlow      atomic.Uint64
 	truncated       atomic.Uint64
+	maxCallBytes    atomic.Uint64
+	launchMu        sync.Mutex
+	launchers       map[int]launcherState
+	observe         func(captureEvent)
+}
+
+type launcherState struct {
+	tool  string
+	bytes int
 }
 
 func NewCollector(scanner *Scanner, options CollectorOptions) *Collector {
@@ -100,8 +112,8 @@ func NewCollector(scanner *Scanner, options CollectorOptions) *Collector {
 		options.Supported = defaultSupportedTools
 	}
 	collector := &Collector{
-		options: options, events: make(chan captureEvent, options.MaxQueue),
-		seen: make(map[string]time.Time), now: options.Now,
+		options: options, events: make(chan captureEvent, max(options.MaxQueue, DefaultCaptureQueue)),
+		seen: make(map[string]time.Time), now: options.Now, launchers: make(map[int]launcherState),
 	}
 	collector.scanner.Store(scanner)
 	return collector
@@ -176,7 +188,7 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 	c.mu.Lock()
 	lost := uint64(0)
 	if c.runtime != nil {
-		lost = c.runtime.lost.Load()
+		lost = c.runtime.lost.Load() + c.runtime.queueDropped.Load()
 		modes := make([]string, 0, 2)
 		if c.runtime.ssl {
 			modes = append(modes, "content_uprobe_ssl_write")
@@ -244,6 +256,14 @@ func (c *Collector) consumeEvents(ctx context.Context) {
 			return
 		case event := <-c.events:
 			c.captured.Add(1)
+			if c.observe != nil {
+				c.observe(event)
+			}
+			for current := c.maxCallBytes.Load(); uint64(event.TotalLength) > current; current = c.maxCallBytes.Load() {
+				if c.maxCallBytes.CompareAndSwap(current, uint64(event.TotalLength)) {
+					break
+				}
+			}
 			record, ok := c.processCapture(event)
 			if !ok {
 				continue
@@ -261,6 +281,10 @@ func (c *Collector) consumeEvents(ctx context.Context) {
 }
 
 func (c *Collector) CaptureCount() uint64 { return c.captured.Load() }
+
+// MaxCapturedLength reports the largest plaintext-call length observed by the
+// active probe. It is metadata only and never includes captured bytes.
+func (c *Collector) MaxCapturedLength() uint64 { return c.maxCallBytes.Load() }
 
 // VisibilityFor describes whether plaintext for a process can be observed by
 // the active, verified adapters. It is an annotation for behavior events; it
@@ -296,6 +320,7 @@ func (c *Collector) processCapture(event captureEvent) (behavior.Record, bool) {
 	if event.PID <= 0 || len(event.Data) == 0 {
 		return behavior.Record{}, false
 	}
+	launcher := c.inferLauncher(event.PID, event.Data)
 	snapshot, ok := snapshotProcess(event.PID)
 	if !ok {
 		if event.Comm == "" {
@@ -306,6 +331,12 @@ func (c *Collector) processCapture(event captureEvent) (behavior.Record, bool) {
 			Actor:   v1.Actor{UID: event.UID, EUID: event.UID, Username: lookupUsername(event.UID)},
 			Process: v1.Process{Executable: event.Comm},
 		}
+	}
+	if filepath.Base(snapshot.Process.Executable) == "ssh" && launcher != "" {
+		// OpenSSH performs the cipher work in its ssh process even when the
+		// initiating command was scp, sftp, rsync or git. Preserve that user
+		// action without retaining any captured bytes.
+		snapshot.Process.Executable = "/usr/bin/" + launcher
 	}
 	if _, supported := c.options.Supported[filepath.Base(snapshot.Process.Executable)]; !supported {
 		c.dropUnsupported.Add(1)
@@ -394,6 +425,36 @@ func (c *Collector) processCapture(event captureEvent) (behavior.Record, bool) {
 			"tool":           filepath.Base(snapshot.Process.Executable),
 		},
 	}, true
+}
+
+func (c *Collector) inferLauncher(pid int, data []byte) string {
+	c.launchMu.Lock()
+	defer c.launchMu.Unlock()
+	state, exists := c.launchers[pid]
+	if !exists && len(c.launchers) >= 1024 {
+		for existing := range c.launchers {
+			delete(c.launchers, existing)
+			break
+		}
+	}
+	if state.tool != "" || state.bytes >= 8192 {
+		return state.tool
+	}
+	state.bytes += len(data)
+	lower := bytes.ToLower(data)
+	switch {
+	case bytes.Contains(lower, []byte("scp -t")) || bytes.Contains(lower, []byte("scp -f")):
+		state.tool = "scp"
+	case bytes.Contains(lower, []byte("sftp")) &&
+		(bytes.Contains(lower, []byte("subsystem")) || bytes.Contains(lower, []byte("sftp-server"))):
+		state.tool = "sftp"
+	case bytes.Contains(lower, []byte("rsync --server")):
+		state.tool = "rsync"
+	case bytes.Contains(lower, []byte("git-upload-pack")) || bytes.Contains(lower, []byte("git-receive-pack")):
+		state.tool = "git"
+	}
+	c.launchers[pid] = state
+	return state.tool
 }
 
 func destinationIsLocal(value string) bool {
@@ -510,11 +571,23 @@ func snapshotProcess(pid int) (processSnapshot, bool) {
 		args = []string{exe}
 	}
 	uid, euid, ppid := readProcIdentity(root + "/status")
+	executable := exe
+	// scp, sftp, rsync and Git perform SSH transport in an ssh child
+	// process. Attribute the plaintext event to the initiating tool while
+	// keeping the captured process PID for correlation.
+	if filepath.Base(exe) == "ssh" && ppid > 0 {
+		if parentExe, linkErr := os.Readlink("/proc/" + strconv.Itoa(ppid) + "/exe"); linkErr == nil {
+			switch filepath.Base(parentExe) {
+			case "scp", "sftp", "rsync", "git":
+				executable = parentExe
+			}
+		}
+	}
 	workDir, _ := os.Readlink(root + "/cwd")
 	return processSnapshot{
 		Actor: v1.Actor{UID: uid, EUID: euid, Username: lookupUsername(uid)},
 		Process: v1.Process{
-			PID: pid, PPID: ppid, Executable: exe, Args: args, WorkDir: workDir,
+			PID: pid, PPID: ppid, Executable: executable, Args: args, WorkDir: workDir,
 		},
 	}, true
 }

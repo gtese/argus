@@ -11,6 +11,35 @@ import (
 	"time"
 )
 
+func TestInferLauncherIsBoundedAndRecognizesSSHInitiators(t *testing.T) {
+	scanner, err := NewScanner(ScannerOptions{HMACKey: bytes.Repeat([]byte{0x31}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := NewCollector(scanner, CollectorOptions{})
+	cases := []struct {
+		payload string
+		want    string
+	}{
+		{"\x00\x00\x00\x0cscp -t /tmp/file", "scp"},
+		{"subsystem\x00sftp", "sftp"},
+		{"rsync --server -logDtpre.iLsfxC", "rsync"},
+		{"git-upload-pack '/repo.git'", "git"},
+		{"git-receive-pack '/repo.git'", "git"},
+	}
+	for i, tc := range cases {
+		if got := collector.inferLauncher(100+i, []byte(tc.payload)); got != tc.want {
+			t.Fatalf("inferLauncher(%q) = %q, want %q", tc.payload, got, tc.want)
+		}
+	}
+	for pid := 1000; pid < 2500; pid++ {
+		collector.inferLauncher(pid, []byte("ordinary ssh traffic"))
+	}
+	if len(collector.launchers) > 1024 {
+		t.Fatalf("launcher cache grew to %d entries", len(collector.launchers))
+	}
+}
+
 func TestScannerFindsSecretsAcrossChunkBoundaryWithoutReturningContent(t *testing.T) {
 	key := bytes.Repeat([]byte{0x42}, 32)
 	scanner, err := NewScanner(ScannerOptions{HMACKey: key, Now: func() time.Time { return time.Unix(100, 0) }})

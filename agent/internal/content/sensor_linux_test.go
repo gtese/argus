@@ -228,3 +228,20 @@ func assertServerSafeContentEvent(t *testing.T, record any) {
 		}
 	}
 }
+
+func TestCaptureProgramStaysWithinLegacyBPFInstructionLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		buffer, length int16
+		source         uint32
+	}{
+		{"ssl", 104, 96, adapterSSLWrite},
+		{"evp-update", 88, 72, adapterEVP},
+		{"evp-cipher", 96, 88, adapterEVP},
+	} {
+		spec := captureProgramSpec("argus_budget", 0, 0, tc.buffer, tc.length, tc.source)
+		if len(spec.Instructions) > 4096 {
+			t.Fatalf("%s program has %d instructions; legacy kernel limit is 4096", tc.name, len(spec.Instructions))
+		}
+	}
+}

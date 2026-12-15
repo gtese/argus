@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 )
 
-const sampleMaxCapture = 17280
+const sampleMaxCapture = 34560
 
 type captureEvent struct {
 	PID         int
@@ -25,8 +25,9 @@ type captureEvent struct {
 func (e captureEvent) adapter() string { return "unsupported" }
 
 type probeRuntime struct {
-	ssl, evp bool
-	lost     atomic.Uint64
+	ssl, evp     bool
+	lost         atomic.Uint64
+	queueDropped atomic.Uint64
 }
 
 func (r *probeRuntime) Close() error { return nil }

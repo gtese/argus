@@ -22,9 +22,10 @@ import (
 const (
 	sampleHeaderBytes = 48
 	sampleDataBytes   = 216
-	// Typical TLS and SSH calls write at most one 16 KiB transport record.
-	// Larger calls are explicitly reported as truncated by TotalLength.
-	sampleMaxChunks  = 80
+	// OpenSSH 8.x may pass one ~32 KiB transport record per EVP_Cipher call.
+	// Cover the full record while keeping the unrolled eBPF program below the
+	// legacy 4096-instruction verifier limit.
+	sampleMaxChunks  = 160
 	sampleMaxCapture = sampleDataBytes * sampleMaxChunks
 )
 
@@ -57,13 +58,14 @@ func (e captureEvent) adapter() string {
 }
 
 type probeRuntime struct {
-	reader *perf.Reader
-	progs  []*ebpf.Program
-	maps   []*ebpf.Map
-	links  []link.Link
-	ssl    bool
-	evp    bool
-	lost   atomic.Uint64
+	reader       *perf.Reader
+	progs        []*ebpf.Program
+	maps         []*ebpf.Map
+	links        []link.Link
+	ssl          bool
+	evp          bool
+	lost         atomic.Uint64
+	queueDropped atomic.Uint64
 }
 
 func (r *probeRuntime) Close() error {
@@ -104,7 +106,7 @@ func startSSLWriteProbe(ctx context.Context, library string, sslTools, evpTools 
 		_ = runtime.Close()
 		return nil, err
 	}
-	reader, err := perf.NewReader(events, 16*os.Getpagesize())
+	reader, err := perf.NewReader(events, 32*os.Getpagesize())
 	if err != nil {
 		return fail(fmt.Errorf("create content perf reader: %w", err))
 	}
@@ -133,16 +135,28 @@ func startSSLWriteProbe(ctx context.Context, library string, sslTools, evpTools 
 		}
 		runtime.maps = append(runtime.maps, evpAllowed)
 		evpProgram, progErr := ebpf.NewProgram(captureProgramSpec("argus_evp_write", events.FD(), evpAllowed.FD(), 88, 72, adapterEVP))
-		if progErr != nil {
-			return fail(fmt.Errorf("load EVP_EncryptUpdate uprobe: %w", progErr))
+		if progErr == nil {
+			if attachErr := attachUprobes(runtime, cryptoLibrary, evpProgram, []string{"EVP_EncryptUpdate", "EVP_CipherUpdate"}); attachErr == nil {
+				runtime.progs = append(runtime.progs, evpProgram)
+				runtime.evp = true
+			} else {
+				_ = evpProgram.Close()
+			}
 		}
-		runtime.progs = append(runtime.progs, evpProgram)
-		if attachErr := attachUprobes(runtime, cryptoLibrary, evpProgram, []string{"EVP_EncryptUpdate", "EVP_CipherUpdate"}); attachErr != nil {
-			// OpenSSL transport remains available when a system has no matching libcrypto.
-			runtime.progs = runtime.progs[:len(runtime.progs)-1]
-			_ = evpProgram.Close()
-		} else {
-			runtime.evp = true
+		// OpenSSH 8.x encrypts packet payloads through EVP_Cipher(), whose
+		// input pointer and length are the third and fourth arguments.
+		cipherProgram, cipherErr := ebpf.NewProgram(captureProgramSpec("argus_evp_cipher", events.FD(), evpAllowed.FD(), 96, 88, adapterEVP))
+		if cipherErr == nil {
+			if attachErr := attachUprobes(runtime, cryptoLibrary, cipherProgram, []string{"EVP_Cipher"}); attachErr == nil {
+				runtime.progs = append(runtime.progs, cipherProgram)
+				runtime.evp = true
+			} else {
+				_ = cipherProgram.Close()
+			}
+		}
+		if !runtime.evp && runtime.progs == nil {
+			// Keep the explicit error useful when no TLS or EVP path attached.
+			return fail(errors.New("load EVP plaintext uprobes: no compatible symbols"))
 		}
 	}
 	if len(runtime.links) == 0 {
@@ -242,6 +256,7 @@ func readCapturePerf(runtime *probeRuntime, out chan<- captureEvent) {
 		select {
 		case out <- event:
 		default:
+			runtime.queueDropped.Add(1)
 			zeroBytes(data)
 		}
 	}

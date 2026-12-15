@@ -44,12 +44,16 @@ argus-agent run --server https://sec.tri.local:8443 \
 
 When `--content-enabled` is true (the default), Argus attaches bounded eBPF
 uprobes at OpenSSL's `SSL_write`/`SSL_write_ex` and libcrypto's
-`EVP_EncryptUpdate` plaintext boundaries. A kernel-side 16-byte process-name
+`EVP_EncryptUpdate`/`EVP_CipherUpdate`/`EVP_Cipher` plaintext boundaries. A kernel-side 16-byte process-name
 allowlist is checked before any application buffer is read; processes outside
 the allowlist are never copied into a perf record.
 
-- A transport call is split into bounded 216-byte perf samples up to 17,280
-  bytes per call. Larger calls are explicitly marked as truncated. Userspace
+- A transport call is split into bounded 216-byte perf samples up to 34,560
+  bytes per call, covering the observed OpenSSH 8.x EVP calls (maximum
+  16,400 bytes in the Rocky Linux 8 fixture). Larger calls are explicitly
+  marked as truncated. The capture queue holds 4,096 events and the perf
+  reader uses a larger bounded ring so multi-packet SSH transfers are not
+  dropped. Userspace
   scans chunks in stream order and zeroes every copy after scanning.
 - Rules cover common credential/token/private-key patterns, source-code
   indicators, and chip RTL indicators.
@@ -60,26 +64,40 @@ the allowlist are never copied into a perf record.
   internal `.local` domains are skipped; proxy traffic requires an observed
   non-internal target domain. Short-lived processes use the behavior
   collector's recent-flow cache.
+- OpenSSH performs the cipher work in an `ssh` child process for
+  `scp`, `sftp`, `rsync` and Git-over-SSH. Argus attributes an observed
+  stream to the initiating tool without retaining SSH packets or command
+  arguments.
 - Content-defined fingerprints use full lowercase 64-hex HMAC-SHA-256
   digests. The HMAC key is provisioned separately with a mode-0600
   `--fingerprint-key-file`. The signed digest-only bundle can be loaded with
   `--fingerprint-bundle`, or refreshed automatically from the mTLS endpoint
   `/agent/v1/fingerprints/current` using `--fingerprint-public-key`.
 
-Verified on Rocky Linux 8: dynamically linked `curl`, Python `urllib` over
-OpenSSL, and OpenSSL's EVP encryption path. `wget` and Git HTTPS share the
-OpenSSL boundary but remain marked `unknown` until version-specific tests
-pass. `ssh`/`scp`/`sftp`/`rsync` EVP adapters are attempted but not yet
-verified and therefore remain `unknown`; no claim is made that their content
-is fully inspected. Statically linked TLS, pinned/custom protocols, and IPv6
-flows are unsupported and are never described as scanned.
+Verified on Rocky Linux 8.10 on 2026-12-15:
+
+| Tool | Plaintext boundary | Content status |
+|---|---|---|
+| dynamically linked `curl` | OpenSSL `SSL_write` | scanned |
+| Python `urllib` over OpenSSL | OpenSSL `SSL_write` | scanned |
+| `scp` | OpenSSH via libcrypto `EVP_Cipher` | scanned; attributed as `scp` |
+| `sftp` | OpenSSH via libcrypto `EVP_Cipher` | scanned; attributed as `sftp` |
+| `rsync` over SSH | OpenSSH via libcrypto `EVP_Cipher` | scanned; attributed as `rsync` |
+| `openssl enc` | `EVP_EncryptUpdate` | scanned |
+| Git over SSH | OpenSSH EVP stream is observed, but Git zlib-compresses pack data | `unknown`; no content claim |
+
+`wget` and Git over HTTPS share the OpenSSL user-space boundary but remain
+`unknown` until version-specific acceptance tests pass. Git pack compression
+also prevents reliable plaintext content detection over SSH with the default
+configuration. Statically linked TLS, pinned/custom protocols, IPv6 flows,
+and compressed SSH payloads are never described as scanned.
 
 Run the root-only Linux integration checks in an isolated root shell on a
 kernel that permits uprobes:
 
 ```bash
 ARGUS_CONTENT_INTEGRATION=1 /tmp/argus-content.test \
-  -test.run 'Test(SSLWriteUprobeDetects(Curl|Python)Upload|EVPUprobeDetectsPlaintextBeforeEncryption)'
+  -test.run 'Test(SSLWriteUprobeDetects(Curl|Python)Upload|EVPUprobeDetectsPlaintextBeforeEncryption|SSHTransportContentCoverage)'
 ```
 
 ## Signed autonomous upgrades
