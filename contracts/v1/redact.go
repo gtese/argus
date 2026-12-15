@@ -2,7 +2,12 @@ package v1
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
+)
+
+var embeddedSecretAssignment = regexp.MustCompile(
+	`(?i)(token|secret|password|passwd|pwd|api[_-]?key|access[_-]?token|authorization|credential)(["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&,;]+)`,
 )
 
 type pendingRedaction uint8
@@ -74,9 +79,20 @@ func RedactArgs(args []string) []string {
 			out[i] = parsed.String()
 			continue
 		}
-		out[i] = arg
+		out[i] = redactEmbeddedAssignments(arg)
 	}
 	return out
+}
+
+func redactEmbeddedAssignments(value string) string {
+	return embeddedSecretAssignment.ReplaceAllStringFunc(value, func(match string) string {
+		parts := embeddedSecretAssignment.FindStringSubmatch(match)
+		replacement := "[" + "REDACTED" + "]"
+		if len(parts[3]) >= 2 && (parts[3][0] == '"' || parts[3][0] == '\'') {
+			replacement = string(parts[3][0]) + replacement + string(parts[3][0])
+		}
+		return parts[1] + parts[2] + replacement
+	})
 }
 
 func isAssignmentKey(key string) bool {

@@ -59,6 +59,21 @@ func TestRedactArgsRedactsMultipleInlinePEMBodies(t *testing.T) {
 	}
 }
 
+func TestRedactArgsRedactsSecretAssignmentsEmbeddedInDataArguments(t *testing.T) {
+	got := RedactArgs([]string{
+		"curl", "--data-binary", "prefix password=ArgusSyntheticSecret2026 suffix",
+		`body={"token":"abc123456789"}`,
+	})
+	for _, item := range got {
+		if strings.Contains(item, "ArgusSyntheticSecret2026") || strings.Contains(item, "abc123456789") {
+			t.Fatalf("embedded secret leaked: %#v", got)
+		}
+	}
+	if !strings.Contains(got[2], "password=[REDACTED]") || !strings.Contains(got[3], `"token":"[REDACTED]"`) {
+		t.Fatalf("unexpected embedded redaction: %#v", got)
+	}
+}
+
 func TestRedactArgsRedactsPasswordLikeURLQueryNames(t *testing.T) {
 	got := RedactArgs([]string{"curl", "https://x.test/a?Password=hunter2&Passphrase=open-sesame&Authorization=Bearer-token&visible=yes"})
 
