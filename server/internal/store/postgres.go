@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -407,16 +408,38 @@ func upsertExternalAlertTx(ctx context.Context, tx pgx.Tx, event v1.Event, now t
 }
 
 func (s *Postgres) ListEvents(ctx context.Context, deviceID string, limit int) ([]EventRecord, error) {
-	query := `SELECT event_json, received_at, classification FROM events`
+	out, _, err := s.ListEventsPage(ctx, EventQuery{DeviceID: deviceID, Limit: limit})
+	return out, err
+}
+
+func (s *Postgres) ListEventsPage(ctx context.Context, eventQuery EventQuery) ([]EventRecord, bool, error) {
+	sqlText := `SELECT event_json, received_at, classification FROM events`
 	args := []any{}
-	if deviceID != "" {
-		query += ` WHERE device_id=$1::uuid`
-		args = append(args, deviceID)
+	filters := make([]string, 0, 3)
+	if eventQuery.DeviceID != "" {
+		args = append(args, eventQuery.DeviceID)
+		filters = append(filters, fmt.Sprintf(`device_id=$%d::uuid`, len(args)))
 	}
-	query += fmt.Sprintf(` ORDER BY collected_at DESC LIMIT %d`, limit)
-	rows, err := s.pool.Query(ctx, query, args...)
+	if eventQuery.Kind != "" {
+		args = append(args, eventQuery.Kind)
+		filters = append(filters, fmt.Sprintf(`kind=$%d`, len(args)))
+	}
+	if !eventQuery.BeforeAt.IsZero() && eventQuery.BeforeID != "" {
+		args = append(args, eventQuery.BeforeAt, eventQuery.BeforeID)
+		filters = append(filters, fmt.Sprintf(`(collected_at,event_id)<($%d,$%d::uuid)`, len(args)-1, len(args)))
+	}
+	if len(filters) > 0 {
+		sqlText += ` WHERE ` + strings.Join(filters, ` AND `)
+	}
+	limit := eventQuery.Limit
+	if limit < 1 {
+		limit = 100
+	}
+	args = append(args, limit+1)
+	sqlText += fmt.Sprintf(` ORDER BY collected_at DESC,event_id DESC LIMIT $%d`, len(args))
+	rows, err := s.pool.Query(ctx, sqlText, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	var out []EventRecord
@@ -424,10 +447,10 @@ func (s *Postgres) ListEvents(ctx context.Context, deviceID string, limit int) (
 		var raw []byte
 		var record EventRecord
 		if err := rows.Scan(&raw, &record.ReceivedAt, &record.Classification); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := json.Unmarshal(raw, &record.Event); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if record.Event.Flow != nil && record.Classification != "" {
 			flow := *record.Event.Flow
@@ -436,7 +459,14 @@ func (s *Postgres) ListEvents(ctx context.Context, deviceID string, limit int) (
 		}
 		out = append(out, record)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
 }
 
 func (s *Postgres) WriteAudit(ctx context.Context, audit AuditRecord) error {

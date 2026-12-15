@@ -57,6 +57,14 @@ type EventRecord struct {
 	Classification string    `json:"-"`
 }
 
+type EventQuery struct {
+	DeviceID string
+	Kind     string
+	BeforeAt time.Time
+	BeforeID string
+	Limit    int
+}
+
 type AuditRecord struct {
 	Actor      string
 	Action     string
@@ -125,6 +133,7 @@ type Store interface {
 	ListDevices(context.Context) ([]Device, error)
 	AcceptBatch(context.Context, string, v1.Batch, time.Time) (AcceptResult, error)
 	ListEvents(context.Context, string, int) ([]EventRecord, error)
+	ListEventsPage(context.Context, EventQuery) ([]EventRecord, bool, error)
 	WriteAudit(context.Context, AuditRecord) error
 	ListDestinationRules(context.Context) ([]DestinationRule, error)
 	CreateDestinationRule(context.Context, DestinationRule) (DestinationRule, error)

@@ -298,22 +298,57 @@ func uintString(value uint32) string {
 	return string(buf[i:])
 }
 
-func (m *MemoryStore) ListEvents(_ context.Context, deviceID string, limit int) ([]EventRecord, error) {
+func (m *MemoryStore) ListEvents(ctx context.Context, deviceID string, limit int) ([]EventRecord, error) {
+	out, _, err := m.ListEventsPage(ctx, EventQuery{DeviceID: deviceID, Limit: limit})
+	return out, err
+}
+
+func (m *MemoryStore) ListEventsPage(_ context.Context, query EventQuery) ([]EventRecord, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]EventRecord, 0, limit)
-	for i := len(m.events) - 1; i >= 0 && len(out) < limit; i-- {
-		if deviceID == "" || m.events[i].Event.DeviceID == deviceID {
-			record := m.events[i]
-			if record.Event.Flow != nil && record.Classification != "" {
-				flow := *record.Event.Flow
-				flow.WhitelistDecision = record.Classification
-				record.Event.Flow = &flow
-			}
-			out = append(out, record)
+	candidates := make([]EventRecord, 0)
+	for _, stored := range m.events {
+		if query.DeviceID != "" && stored.Event.DeviceID != query.DeviceID {
+			continue
 		}
+		if query.Kind != "" && string(stored.Event.Kind) != query.Kind {
+			continue
+		}
+		record := stored
+		if record.Event.Flow != nil && record.Classification != "" {
+			flow := *record.Event.Flow
+			flow.WhitelistDecision = record.Classification
+			record.Event.Flow = &flow
+		}
+		candidates = append(candidates, record)
 	}
-	return out, nil
+	sort.Slice(candidates, func(i, j int) bool {
+		left, right := candidates[i].Event, candidates[j].Event
+		if !left.CollectedAt.Equal(right.CollectedAt) {
+			return left.CollectedAt.After(right.CollectedAt)
+		}
+		return left.ID > right.ID
+	})
+	limit := query.Limit
+	if limit < 1 {
+		limit = 100
+	}
+	out := make([]EventRecord, 0, limit)
+	hasMore := false
+	for _, record := range candidates {
+		if !query.BeforeAt.IsZero() {
+			at := record.Event.CollectedAt
+			if at.After(query.BeforeAt) || (at.Equal(query.BeforeAt) && record.Event.ID >= query.BeforeID) {
+				continue
+			}
+		}
+		if len(out) == limit {
+			hasMore = true
+			break
+		}
+		out = append(out, record)
+	}
+	return out, hasMore, nil
 }
 
 func (m *MemoryStore) WriteAudit(_ context.Context, audit AuditRecord) error {

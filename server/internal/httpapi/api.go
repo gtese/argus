@@ -44,6 +44,12 @@ type Service struct {
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var eventKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_.]{1,63}$`)
+
+type eventCursor struct {
+	CollectedAt time.Time `json:"collected_at"`
+	EventID     string    `json:"event_id"`
+}
 
 type server struct {
 	*Service
@@ -587,12 +593,46 @@ func (s *server) listEvents(w http.ResponseWriter, r *http.Request, username str
 		writeError(w, http.StatusBadRequest, "invalid_device_id", "device_id must be a UUID")
 		return
 	}
-	events, err := s.Store.ListEvents(r.Context(), deviceID, limit)
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kind != "" && !eventKindPattern.MatchString(kind) {
+		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be a valid event kind")
+		return
+	}
+	query := store.EventQuery{DeviceID: deviceID, Kind: kind, Limit: limit}
+	if rawCursor := strings.TrimSpace(r.URL.Query().Get("cursor")); rawCursor != "" {
+		decoded, err := base64.RawURLEncoding.DecodeString(rawCursor)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_cursor", "cursor is invalid")
+			return
+		}
+		var cursor eventCursor
+		if err := json.Unmarshal(decoded, &cursor); err != nil ||
+			cursor.CollectedAt.IsZero() ||
+			!uuidPattern.MatchString(cursor.EventID) {
+			writeError(w, http.StatusBadRequest, "invalid_cursor", "cursor is invalid")
+			return
+		}
+		query.BeforeAt = cursor.CollectedAt
+		query.BeforeID = cursor.EventID
+	}
+	events, hasMore, err := s.Store.ListEventsPage(r.Context(), query)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not list events")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+	nextCursor := ""
+	if hasMore && len(events) > 0 {
+		last := events[len(events)-1].Event
+		payload, err := json.Marshal(eventCursor{CollectedAt: last.CollectedAt.UTC(), EventID: last.ID})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not encode event cursor")
+			return
+		}
+		nextCursor = base64.RawURLEncoding.EncodeToString(payload)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": events, "has_more": hasMore, "next_cursor": nextCursor,
+	})
 }
 
 func (s *server) enroll(w http.ResponseWriter, r *http.Request) {

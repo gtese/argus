@@ -336,6 +336,46 @@ func TestPostgresStoreIntegration(t *testing.T) {
 		t.Fatalf("content alert severity=%q message=%q", contentSeverity, contentMessage)
 	}
 
+	contentEvent2 := contentEvent
+	contentEvent2.ID = "0190f5be-6c00-7006-8000-" + fmt.Sprintf("%012x", now.UnixNano())[:12]
+	contentEvent2.Sequence = contentEvent.Sequence + 1
+	contentEvent2.CollectedAt = contentEvent.CollectedAt.Add(30 * time.Second)
+	pageEvents := []v1.Event{contentEvent2}
+	for i := 0; i < 3; i++ {
+		noise := v1.Event{
+			ID:            "0190f5be-6c00-7010-8000-" + fmt.Sprintf("%012x", now.UnixNano()+int64(i))[:12],
+			SchemaVersion: v1.SchemaVersion, DeviceID: device.ID,
+			Sequence: contentEvent2.Sequence + uint64(i+1), CollectedAt: now.Add(3*time.Hour + time.Duration(i)*time.Second),
+			ClockTrust: v1.ClockTrustReliable, Kind: v1.EventKindProcessExec,
+			Host:    v1.Host{Hostname: device.Hostname, IP: device.IP},
+			Process: &v1.Process{PID: 200 + i, PPID: 1, Executable: "/usr/bin/noise"},
+		}
+		pageEvents = append(pageEvents, noise)
+	}
+	pageHash, err := v1.ChainHash(contentHash, pageEvents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.AcceptBatch(ctx, device.ID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "pagination-" + suffix, DeviceID: device.ID,
+		PrevChainHash: contentHash, BatchHash: pageHash, Signature: "test-signature", Events: pageEvents,
+	}, now.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	firstPage, more, err := repository.ListEventsPage(ctx, EventQuery{
+		DeviceID: device.ID, Kind: string(v1.EventKindContentMatch), Limit: 1,
+	})
+	if err != nil || len(firstPage) != 1 || !more || firstPage[0].Event.ID != contentEvent2.ID {
+		t.Fatalf("first filtered page = %#v, more=%v, err=%v", firstPage, more, err)
+	}
+	secondPage, more, err := repository.ListEventsPage(ctx, EventQuery{
+		DeviceID: device.ID, Kind: string(v1.EventKindContentMatch), Limit: 1,
+		BeforeAt: firstPage[0].Event.CollectedAt, BeforeID: firstPage[0].Event.ID,
+	})
+	if err != nil || len(secondPage) != 1 || more || secondPage[0].Event.ID != contentEvent.ID {
+		t.Fatalf("second filtered page = %#v, more=%v, err=%v", secondPage, more, err)
+	}
+
 	fingerprintID := "0190f5be-6c00-7005-8000-" + fmt.Sprintf("%012x", now.UnixNano())[:12]
 	bundle := FingerprintBundle{
 		ID: fingerprintID, Version: "2026.12.integration." + suffix, KeyID: "fp-key-" + suffix,
