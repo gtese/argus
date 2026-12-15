@@ -215,6 +215,11 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 			return AcceptResult{}, err
 		}
 	}
+	releaseDevice, hasReleaseDevice := m.devices[deviceID]
+	var rollbackAudit *AuditRecord
+	if hasReleaseDevice {
+		rollbackAudit = ApplyReleaseTelemetry(&releaseDevice, batch.Events, receivedAt)
+	}
 	m.batches[batch.BatchID] = memoryBatch{deviceID: deviceID, hash: batch.BatchHash}
 	for _, event := range batch.Events {
 		storedEvent := event
@@ -233,10 +238,13 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		}
 	}
 	m.chains[deviceID] = memoryChain{lastHash: batch.BatchHash, lastSequence: last}
-	if device, ok := m.devices[deviceID]; ok {
+	if hasReleaseDevice {
 		t := receivedAt
-		device.LastSeenAt = &t
-		m.devices[deviceID] = device
+		releaseDevice.LastSeenAt = &t
+		m.devices[deviceID] = releaseDevice
+		if rollbackAudit != nil {
+			m.audits = append(m.audits, *rollbackAudit)
+		}
 	}
 	return AcceptResult{Inserted: len(batch.Events)}, nil
 }

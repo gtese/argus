@@ -193,6 +193,19 @@ func runServer() error {
 		if err != nil {
 			return fmt.Errorf("load signed agent release: %w", err)
 		}
+		if err := repository.WriteAudit(ctx, store.AuditRecord{
+			Actor: "system", Action: "release.publish", Target: service.Release.Release.Version,
+			Result: "allowed", OccurredAt: time.Now().UTC(),
+			Details: map[string]any{
+				"os": service.Release.Release.OS, "arch": service.Release.Release.Arch,
+				"published_at":   service.Release.Release.PublishedAt,
+				"agent_sha256":   service.Release.Release.AgentSHA256,
+				"service_sha256": service.Release.Release.ServiceSHA256,
+				"ca_sha256":      service.Release.Release.CASHA256,
+			},
+		}); err != nil {
+			return fmt.Errorf("audit signed agent release load: %w", err)
+		}
 		service.Deployer = &delivery.SSHDeployer{Package: service.Release, Store: repository, EnrollmentURL: "https://sec.tri.local"}
 	}
 	if cfg.FingerprintPublicKey != "" {

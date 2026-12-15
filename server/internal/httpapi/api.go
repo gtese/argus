@@ -103,6 +103,7 @@ func NewAdminHandler(service Service) http.Handler {
 	mux.HandleFunc("POST /api/v1/deployments", s.requireSession(s.createDeployment))
 	mux.HandleFunc("GET /api/v1/deployments", s.requireSession(s.listDeployments))
 	mux.HandleFunc("GET /api/v1/deployments/{id}", s.requireSession(s.getDeployment))
+	mux.HandleFunc("GET /api/v1/releases/status", s.requireSession(s.releaseStatus))
 	return securityHeaders(s.originGuard(mux))
 }
 
@@ -113,6 +114,8 @@ func NewAgentHandler(service Service) http.Handler {
 	mux.HandleFunc("POST /agent/v1/enroll", s.enroll)
 	mux.HandleFunc("POST /agent/v1/events", s.ingest)
 	mux.HandleFunc("GET /agent/v1/fingerprints/current", s.currentFingerprintBundle)
+	mux.HandleFunc("GET /agent/v1/releases/current", s.currentAgentRelease)
+	mux.HandleFunc("GET /agent/v1/releases/{version}/artifacts/{name}", s.agentReleaseArtifact)
 	return securityHeaders(mux)
 }
 
