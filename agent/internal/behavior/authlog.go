@@ -27,6 +27,7 @@ type authTailer struct {
 	offset       int64
 	info         os.FileInfo
 	remainder    []byte
+	truncated    bool
 }
 
 func newAuthTailer(path string, readExisting bool) *authTailer {
@@ -74,6 +75,10 @@ func (t *authTailer) poll(now time.Time) ([]Record, error) {
 	lines := bytes.Split(data, []byte{'\n'})
 	if len(lines) > 0 && len(lines[len(lines)-1]) > 0 {
 		t.remainder = append([]byte(nil), lines[len(lines)-1]...)
+		if len(t.remainder) > 8192 {
+			t.remainder = append([]byte(nil), t.remainder[len(t.remainder)-8192:]...)
+			t.truncated = true
+		}
 		lines = lines[:len(lines)-1]
 	} else {
 		t.remainder = nil

@@ -3,6 +3,7 @@ package behavior
 import (
 	"context"
 	"fmt"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,12 +38,19 @@ type LinuxCollector struct {
 
 	processes       map[procKey]procInfo
 	flows           map[flowKey]flowState
+	hints           *flowHintCache
+	ebpfCh          chan ebpfObservation
 	procInitialized bool
 	netInitialized  bool
+	usersLoaded     time.Time
 
-	startOnce sync.Once
-	started   atomic.Bool
-	dropped   atomic.Uint64
+	startOnce      sync.Once
+	started        atomic.Bool
+	dropped        atomic.Uint64
+	ebpfOn         atomic.Bool
+	hintsOn        atomic.Bool
+	startupMu      sync.Mutex
+	startupReasons []string
 }
 
 func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
@@ -83,12 +91,15 @@ func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
 		opts.Now = time.Now
 	}
 	collector := &LinuxCollector{
-		opts:      opts,
-		users:     loadUsers(opts.PasswdPath),
-		auth:      newAuthTailer(opts.AuthLogPath, opts.ReadExistingAuth),
-		coverage:  DefaultCoverage(),
-		processes: make(map[procKey]procInfo),
-		flows:     make(map[flowKey]flowState),
+		opts:        opts,
+		users:       loadUsers(opts.PasswdPath),
+		usersLoaded: opts.Now().UTC(),
+		auth:        newAuthTailer(opts.AuthLogPath, opts.ReadExistingAuth),
+		coverage:    DefaultCoverage(),
+		processes:   make(map[procKey]procInfo),
+		flows:       make(map[flowKey]flowState),
+		hints:       newFlowHintCache(DefaultMaxFlowHints, 10*time.Minute),
+		ebpfCh:      make(chan ebpfObservation, opts.MaxQueue),
 	}
 	collector.coverage.CollectedAt = opts.Now().UTC()
 	return collector
@@ -98,6 +109,27 @@ func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
 // error into the event pipeline; they are reported through Coverage instead.
 func (c *LinuxCollector) Start(ctx context.Context) error {
 	c.startOnce.Do(func() {
+		var closers []io.Closer
+		if closer, err := startEBPF(ctx, c.ebpfCh); err != nil {
+			c.addStartupReason("ebpf_tracepoint_collector_unavailable")
+		} else {
+			closers = append(closers, closer)
+			c.ebpfOn.Store(true)
+		}
+		if closer, err := startPacketSniffer(ctx, c.hints); err != nil {
+			c.addStartupReason("packet_domain_hint_unavailable")
+		} else {
+			closers = append(closers, closer)
+			c.hintsOn.Store(true)
+		}
+		if len(closers) > 0 {
+			go func() {
+				<-ctx.Done()
+				for _, closer := range closers {
+					_ = closer.Close()
+				}
+			}()
+		}
 		c.started.Store(true)
 		go c.loop(ctx)
 	})
@@ -112,6 +144,8 @@ func (c *LinuxCollector) loop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case observation := <-c.ebpfCh:
+			c.handleEBPF(observation)
 		case <-ticker.C:
 			c.sampleAndQueue(ctx)
 		}
@@ -182,6 +216,14 @@ func (c *LinuxCollector) PollOnce(ctx context.Context) ([]Record, Coverage, erro
 	defer c.pollMu.Unlock()
 	now := c.opts.Now().UTC()
 	coverage := DefaultCoverage()
+	if c.ebpfOn.Load() {
+		coverage = Coverage{Mode: "ebpf_proc_authlog", Degraded: false}
+	}
+	c.startupMu.Lock()
+	for _, reason := range c.startupReasons {
+		addReason(&coverage.Reasons, reason)
+	}
+	c.startupMu.Unlock()
 	coverage.CollectedAt = now
 
 	procRecords, procCount, procReasons := c.pollProcesses(ctx, now)
@@ -189,9 +231,12 @@ func (c *LinuxCollector) PollOnce(ctx context.Context) ([]Record, Coverage, erro
 	for _, reason := range procReasons {
 		addReason(&coverage.Reasons, reason)
 	}
-	netRecords, socketCount, netUnavailable := c.pollNetwork(ctx, now)
+	netRecords, socketCount, netReasons := c.pollNetwork(ctx, now)
 	coverage.Sockets = socketCount
-	if len(netUnavailable) > 0 {
+	for _, reason := range netReasons {
+		addReason(&coverage.Reasons, reason)
+	}
+	if len(netReasons) > 0 {
 		addReason(&coverage.Reasons, "proc_net_partial")
 	}
 
@@ -200,6 +245,10 @@ func (c *LinuxCollector) PollOnce(ctx context.Context) ([]Record, Coverage, erro
 		addReason(&coverage.Reasons, "auth_log_unavailable")
 	} else {
 		authRecords = raw
+		if c.auth.truncated {
+			addReason(&coverage.Reasons, "auth_log_line_truncated")
+			c.auth.truncated = false
+		}
 	}
 	coverage.Dropped = c.dropped.Load()
 	records := make([]Record, 0, len(procRecords)+len(netRecords)+len(authRecords))
@@ -207,14 +256,36 @@ func (c *LinuxCollector) PollOnce(ctx context.Context) ([]Record, Coverage, erro
 	records = append(records, netRecords...)
 	records = append(records, authRecords...)
 	if len(records) > c.opts.MaxRecordsPerRun {
+		discarded := len(records) - c.opts.MaxRecordsPerRun
 		records = records[len(records)-c.opts.MaxRecordsPerRun:]
 		addReason(&coverage.Reasons, "record_limit_truncated")
+		coverage.Dropped += uint64(discarded)
 	}
 
 	c.mu.Lock()
 	c.coverage = cloneCoverage(coverage)
 	c.mu.Unlock()
 	return records, coverage, nil
+}
+
+func (c *LinuxCollector) addStartupReason(reason string) {
+	c.startupMu.Lock()
+	defer c.startupMu.Unlock()
+	addReason(&c.startupReasons, reason)
+}
+
+func (c *LinuxCollector) refreshUsers(now time.Time) {
+	if c.usersLoaded.IsZero() || now.Sub(c.usersLoaded) >= time.Minute {
+		c.users = loadUsers(c.opts.PasswdPath)
+		c.usersLoaded = now
+	}
+}
+
+func usernameFor(users map[uint32]string, uid uint32) string {
+	if name := users[uid]; name != "" {
+		return name
+	}
+	return fmt.Sprintf("uid:%d", uid)
 }
 
 func addReason(reasons *[]string, reason string) {

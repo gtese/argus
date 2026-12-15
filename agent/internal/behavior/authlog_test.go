@@ -81,3 +81,20 @@ func TestAuthTailerReportsFailureDisconnectAndRotation(t *testing.T) {
 		t.Fatalf("unexpected rotated records: %+v", records)
 	}
 }
+
+func TestAuthTailerCapsUnterminatedLine(t *testing.T) {
+	path := t.TempDir() + "/secure"
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 20000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tailer := newAuthTailer(path, true)
+	if _, err := tailer.poll(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(tailer.remainder) > 8192 {
+		t.Fatalf("remainder grew to %d bytes", len(tailer.remainder))
+	}
+	if !tailer.truncated {
+		t.Fatal("tailer did not mark truncated incomplete line")
+	}
+}

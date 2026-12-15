@@ -123,6 +123,111 @@ func TestParseHexEndpointIPv6(t *testing.T) {
 	}
 }
 
+func TestReadProcessPreservesRealAndEffectiveUID(t *testing.T) {
+	procRoot := filepath.Join(t.TempDir(), "proc")
+	createProc(t, procRoot, 200, 1000, 1, []string{"sudo", "id"}, "/tmp", "")
+	statusPath := filepath.Join(procRoot, "200", "status")
+	if err := os.WriteFile(statusPath, []byte("Name:\tsudo\nUid:\t1000\t0\t1000\t1000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := readProcess(procRoot, 200, map[uint32]string{1000: "alice"}, 32, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.actor.UID != 1000 || info.actor.EUID != 0 {
+		t.Fatalf("uid/euid = %d/%d, want 1000/0", info.actor.UID, info.actor.EUID)
+	}
+}
+
+func TestLinuxCollectorReportsFDAndSocketTruncation(t *testing.T) {
+	root := t.TempDir()
+	procRoot := filepath.Join(root, "proc")
+	netRoot := filepath.Join(procRoot, "net")
+	if err := os.MkdirAll(netRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	passwd := filepath.Join(root, "passwd")
+	if err := os.WriteFile(passwd, []byte("alice:x:1000:1000::/home/alice:/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(root, "secure")
+	if err := os.WriteFile(authPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	createProc(t, procRoot, 301, 1000, 1, []string{"curl"}, "/tmp", "7001")
+	if err := os.Symlink("socket:[7002]", filepath.Join(procRoot, "301", "fd", "4")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(netRoot, "tcp"), []byte("  sl local_address rem_address st\n"+
+		"   0: 6E3210AC:C350 FD0A10AC:0C38 01 00000000:00000000 00:00000000 00000000 1000 0 7001\n"+
+		"   1: 6E3210AC:C351 FD0A10AC:0C38 01 00000000:00000000 00:00000000 00000000 1000 0 7002\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	collector := NewLinuxCollector(LinuxOptions{
+		ProcRoot: procRoot, AuthLogPath: authPath, PasswdPath: passwd,
+		MaxFDScans: 10, MaxSockets: 1,
+	})
+	_, coverage, err := collector.PollOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSocketTruncated := false
+	for _, reason := range coverage.Reasons {
+		if reason == "socket_table_truncated" {
+			foundSocketTruncated = true
+		}
+	}
+	if !foundSocketTruncated {
+		t.Fatalf("coverage reasons = %#v", coverage.Reasons)
+	}
+	_, fdTruncated := readSocketOwners(procRoot, collector.processes, 1)
+	if !fdTruncated {
+		t.Fatal("readSocketOwners did not report truncation")
+	}
+}
+
+func TestLinuxCollectorRefreshesAccountNames(t *testing.T) {
+	root := t.TempDir()
+	procRoot := filepath.Join(root, "proc")
+	if err := os.MkdirAll(filepath.Join(procRoot, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	passwd := filepath.Join(root, "passwd")
+	if err := os.WriteFile(passwd, []byte("alice:x:1000:1000::/home/alice:/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(root, "secure")
+	if err := os.WriteFile(authPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	collector := NewLinuxCollector(LinuxOptions{
+		ProcRoot: procRoot, AuthLogPath: authPath, PasswdPath: passwd,
+		Now: func() time.Time { return now },
+	})
+	if _, _, err := collector.PollOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(passwd, []byte("alice:x:1000:1000::/home/alice:/bin/bash\nbob:x:2000:2000::/home/bob:/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Minute)
+	createProc(t, procRoot, 401, 2000, 1, []string{"id"}, "/tmp", "")
+	records, _, err := collector.PollOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records {
+		if record.Kind == v1.EventKindProcessExec && record.Process != nil && record.Process.PID == 401 {
+			if record.Actor == nil || record.Actor.Username != "bob" {
+				t.Fatalf("actor = %+v, want bob", record.Actor)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing process.exec record: %+v", records)
+}
+
 func createProc(t *testing.T, procRoot string, pid, uid, ppid int, args []string, cwd, inode string) {
 	t.Helper()
 	base := filepath.Join(procRoot, strconv.Itoa(pid))

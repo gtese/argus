@@ -41,6 +41,11 @@ type socketInfo struct {
 	state    string
 }
 
+type socketItem struct {
+	socket socketInfo
+	proc   procInfo
+}
+
 type flowKey struct {
 	pid      int
 	start    uint64
@@ -122,9 +127,6 @@ func readProcess(procRoot string, pid int, users map[uint32]string, maxArgs, max
 			}
 		}
 	}
-	if euid == 0 && uid != 0 {
-		euid = uid
-	}
 	executable, _ := os.Readlink(filepath.Join(base, "exe"))
 	executable = cleanValue(executable)
 	if executable == "" {
@@ -138,7 +140,7 @@ func readProcess(procRoot string, pid int, users map[uint32]string, maxArgs, max
 		args = []string{filepath.Base(executable)}
 	}
 	args = v1.RedactArgs(args)
-	username := users[uid]
+	username := usernameFor(users, uid)
 	return procInfo{
 		key: procKey{pid: pid, start: start},
 		actor: v1.Actor{
@@ -206,8 +208,9 @@ func readSmallRegular(path string, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
-func readSocketOwners(procRoot string, processes map[procKey]procInfo, maxScans int) map[string]procInfo {
+func readSocketOwners(procRoot string, processes map[procKey]procInfo, maxScans int) (map[string]procInfo, bool) {
 	owners := make(map[string]procInfo)
+	truncated := false
 	keys := make([]procKey, 0, len(processes))
 	for key := range processes {
 		keys = append(keys, key)
@@ -221,6 +224,7 @@ func readSocketOwners(procRoot string, processes map[procKey]procInfo, maxScans 
 	scanned := 0
 	for _, key := range keys {
 		if scanned >= maxScans {
+			truncated = true
 			break
 		}
 		proc := processes[key]
@@ -234,6 +238,7 @@ func readSocketOwners(procRoot string, processes map[procKey]procInfo, maxScans 
 		}
 		for _, entry := range entries {
 			if scanned >= maxScans {
+				truncated = true
 				break
 			}
 			scanned++
@@ -247,13 +252,10 @@ func readSocketOwners(procRoot string, processes map[procKey]procInfo, maxScans 
 			}
 		}
 	}
-	return owners
+	return owners, truncated
 }
 
-func readSockets(procRoot string, owners map[string]procInfo, maxSockets int) ([]struct {
-	socket socketInfo
-	proc   procInfo
-}, []string, error) {
+func readSockets(procRoot string, owners map[string]procInfo, maxSockets int) ([]socketItem, []string, bool, error) {
 	types := []struct {
 		path  string
 		proto string
@@ -265,11 +267,9 @@ func readSockets(procRoot string, owners map[string]procInfo, maxSockets int) ([
 		{"net/udp", "udp", false, true},
 		{"net/udp6", "udp", true, true},
 	}
-	var out []struct {
-		socket socketInfo
-		proc   procInfo
-	}
+	var out []socketItem
 	var unavailable []string
+	truncated := false
 	for _, typ := range types {
 		path := filepath.Join(procRoot, typ.path)
 		raw, err := readSmallRegular(path, DefaultMaxFileBytes*8)
@@ -299,19 +299,17 @@ func readSockets(procRoot string, owners map[string]procInfo, maxSockets int) ([
 			if !ok {
 				continue
 			}
-			out = append(out, struct {
-				socket socketInfo
-				proc   procInfo
-			}{
+			out = append(out, socketItem{
 				socket: socketInfo{protocol: typ.proto, local: local, lport: lport, remote: remote, rport: rport, inode: inode, state: fields[3]},
 				proc:   proc,
 			})
 			if len(out) >= maxSockets {
-				return out, unavailable, nil
+				truncated = true
+				return out, unavailable, truncated, nil
 			}
 		}
 	}
-	return out, unavailable, nil
+	return out, unavailable, truncated, nil
 }
 
 func parseHexEndpoint(value string, ipv6 bool) (netip.Addr, uint16, bool) {
@@ -400,6 +398,7 @@ func (c *LinuxCollector) pollProcesses(ctx interface{ Done() <-chan struct{} }, 
 	var records []Record
 	var reasons []string
 	selfPID := os.Getpid()
+	c.refreshUsers(now)
 	for _, entry := range entries {
 		if len(current) >= c.opts.MaxProcesses {
 			reasons = append(reasons, "process_table_truncated")
@@ -448,8 +447,14 @@ func (c *LinuxCollector) pollNetwork(ctx interface{ Done() <-chan struct{} }, no
 		return nil, 0, nil
 	default:
 	}
-	owners := readSocketOwners(c.opts.ProcRoot, c.processes, c.opts.MaxFDScans)
-	sockets, unavailable, _ := readSockets(c.opts.ProcRoot, owners, c.opts.MaxSockets)
+	owners, fdTruncated := readSocketOwners(c.opts.ProcRoot, c.processes, c.opts.MaxFDScans)
+	sockets, unavailable, socketTruncated, _ := readSockets(c.opts.ProcRoot, owners, c.opts.MaxSockets)
+	if fdTruncated {
+		unavailable = append(unavailable, "fd_scan_truncated")
+	}
+	if socketTruncated {
+		unavailable = append(unavailable, "socket_table_truncated")
+	}
 	first := !c.netInitialized
 	current := make(map[flowKey]flowState)
 	var records []Record
@@ -465,6 +470,9 @@ func (c *LinuxCollector) pollNetwork(ctx interface{ Done() <-chan struct{} }, no
 			existing = flowState{firstSeen: now, proc: item.proc, socket: item.socket}
 			if !first || c.opts.EmitInitial {
 				domain, domainSource := domainFromArgs(item.proc.process.Args, item.proc.process.Executable)
+				if hinted, ok := c.hints.lookup(item.socket, now); ok {
+					domain, domainSource = hinted.Domain, hinted.Source
+				}
 				visibility := v1.VisibilityUnknown
 				if domain != "" {
 					visibility = v1.VisibilityKnown
