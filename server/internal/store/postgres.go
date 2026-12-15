@@ -58,6 +58,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{3, "migrations/0003_phase2_integrity_fixes.sql"},
 		{4, "migrations/0004_content_fingerprints_archive.sql"},
 		{5, "migrations/0005_fingerprint_current_order.sql"},
+		{6, "migrations/0006_scan_deploy.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool

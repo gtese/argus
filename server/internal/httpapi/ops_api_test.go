@@ -1,0 +1,179 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gtese/argus/server/internal/delivery"
+	"github.com/gtese/argus/server/internal/discovery"
+	"github.com/gtese/argus/server/internal/store"
+	"github.com/gtese/argus/server/internal/vault"
+)
+
+type recordingDeployer struct {
+	mu       sync.Mutex
+	captured []byte
+	err      error
+}
+
+func (d *recordingDeployer) Deploy(_ context.Context, _ store.DeploymentJob, credential delivery.Credential, _ string) (string, error) {
+	d.mu.Lock()
+	d.captured = append([]byte(nil), credential.Secret...)
+	d.mu.Unlock()
+	if d.err != nil {
+		return "", d.err
+	}
+	return "11111111-1111-4111-8111-111111111111", nil
+}
+
+func newOpsTestEnv(t *testing.T) (*testEnv, *store.MemoryOps, *recordingDeployer) {
+	t.Helper()
+	env := newTestEnv(t)
+	ops := store.NewMemoryOps()
+	scanner, err := discovery.New(discovery.Config{
+		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("172.16.50.0/24")},
+		Excluded: map[netip.Addr]struct{}{
+			netip.MustParseAddr("172.16.50.110"): {},
+		},
+		PlatformIP: netip.MustParseAddr("172.16.50.110"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(hex.EncodeToString(bytes.Repeat([]byte{0x51}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployer := &recordingDeployer{}
+	env.service.Ops = ops
+	env.service.Scanner = scanner
+	env.service.Vault = v
+	env.service.Deployer = deployer
+	env.admin = NewAdminHandler(env.service)
+	return env, ops, deployer
+}
+
+func seedScannedHost(t *testing.T, ops *store.MemoryOps) (host, fingerprint string) {
+	t.Helper()
+	host = "172.16.50.135"
+	fingerprint = "SHA256:test-confirmed-host-key"
+	runID, _ := store.NewID()
+	now := time.Now().UTC()
+	if err := ops.CreateScanRun(context.Background(), store.ScanRun{
+		ID: runID, ScopeCIDR: "172.16.50.0/24", Status: "succeeded", RequestedBy: "admin", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.AddScanHost(context.Background(), store.ScanHost{
+		RunID: runID, Address: host, Reachable: true, OpenPorts: []int{22}, SSHOpen: true,
+		SSHHostKeyAlgorithm: "ssh-ed25519", SSHHostKeyFingerprint: fingerprint,
+		SSHHostKeyPublic: "public-key", ObservedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return host, fingerprint
+}
+
+func TestDeploymentSavesEncryptedCredentialAndNeverReturnsSecret(t *testing.T) {
+	env, ops, deployer := newOpsTestEnv(t)
+	cookie := env.login(t)
+	host, fingerprint := seedScannedHost(t, ops)
+	secret := "Temporary-Super-Secret-2026"
+
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/deployments", map[string]any{
+		"host": host, "port": 22, "username": "deploy",
+		"auth_type": "password", "password": secret,
+		"sudo_mode": "same_password", "host_key_fingerprint": fingerprint,
+		"confirm_host_key": true, "save_credential": true, "label": "lab-135",
+	}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("create deployment status = %d", resp.StatusCode)
+	}
+	var job store.DeploymentJob
+	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp = perform(t, env.admin, http.MethodGet, "/api/v1/deployments/"+job.ID, nil, map[string]string{"Cookie": cookie})
+		if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+			t.Fatal(err)
+		}
+		if job.Status == "succeeded" || job.Status == "failed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if job.Status != "succeeded" {
+		t.Fatalf("deployment = %#v", job)
+	}
+	deployer.mu.Lock()
+	captured := string(deployer.captured)
+	deployer.mu.Unlock()
+	if captured != secret {
+		t.Fatal("deployer did not receive the requested credential")
+	}
+
+	resp = perform(t, env.admin, http.MethodGet, "/api/v1/credentials", nil, map[string]string{"Cookie": cookie})
+	var raw bytes.Buffer
+	if _, err := raw.ReadFrom(resp.Body); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw.String(), secret) {
+		t.Fatal("credential list leaked plaintext secret")
+	}
+	var listed struct {
+		Credentials []store.SavedCredential `json:"credentials"`
+	}
+	if err := json.Unmarshal(raw.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Credentials) != 1 || len(listed.Credentials[0].SecretCiphertext) != 0 {
+		t.Fatalf("credentials = %#v", listed.Credentials)
+	}
+	credentialID := listed.Credentials[0].ID
+	saved, err := ops.GetCredential(context.Background(), credentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := env.service.Vault.Decrypt(credentialID, saved.SecretCiphertext, saved.SecretNonce)
+	if err != nil || string(plaintext) != secret {
+		t.Fatalf("stored credential did not decrypt correctly: %v", err)
+	}
+	resp = perform(t, env.admin, http.MethodDelete, "/api/v1/credentials/"+credentialID, nil, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete credential status = %d", resp.StatusCode)
+	}
+}
+
+func TestDeploymentRequiresConfirmedMatchingHostKey(t *testing.T) {
+	env, ops, _ := newOpsTestEnv(t)
+	cookie := env.login(t)
+	host, _ := seedScannedHost(t, ops)
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/deployments", map[string]any{
+		"host": host, "port": 22, "username": "deploy",
+		"auth_type": "password", "password": "secret-value",
+		"sudo_mode": "same_password", "host_key_fingerprint": "SHA256:not-from-scan",
+		"confirm_host_key": true, "save_credential": false,
+	}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("mismatched host key status = %d", resp.StatusCode)
+	}
+}
+
+func TestScanScopeRejectsArbitraryCIDR(t *testing.T) {
+	env, _, _ := newOpsTestEnv(t)
+	cookie := env.login(t)
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/scan/runs", map[string]string{"scope_cidr": "10.0.0.0/24"}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("arbitrary scan CIDR status = %d", resp.StatusCode)
+	}
+}

@@ -103,3 +103,44 @@ rejected before storage.
 
 All mutation requests retain exact `Origin` enforcement and write an audit
 record.
+
+## Phase 4 discovery and deployment configuration
+
+- `ARGUS_SCAN_ALLOWED_CIDRS` defaults to `172.16.50.0/24`. Requested scopes
+  must be `/24` or narrower and fully contained in a registered prefix.
+- `ARGUS_SCAN_EXCLUDED_IPS` defaults to `172.16.50.110`; network, broadcast,
+  and `ARGUS_PLATFORM_IP` are excluded automatically.
+- Scanning only probes TCP 22, 443, and 8443 with bounded concurrency, rate,
+  and timeout. SSH identification performs a key exchange to record the host
+  key and sends no password, private key, or keyboard-interactive response.
+- `ARGUS_CREDENTIAL_MASTER_KEY` is a 32-byte AES-256 key encoded as hex or
+  base64. It must be stored outside PostgreSQL and enables explicit
+  "save credential" requests. Unsaved credentials exist only in the active
+  job's memory and are cleared when the job returns.
+- Saved credentials are bound to credential ID as AES-GCM additional data.
+  API responses expose metadata only. Rotation, use, and deletion are audited.
+- `ARGUS_RELEASE_DIR` must contain `manifest.json`, `manifest.sig`,
+  `argus-agent`, `argus-agent.service`, and `tri.local_ca.crt`.
+  `ARGUS_RELEASE_PUBLIC_KEY` is the 32-byte Ed25519 key used to verify the
+  exact manifest bytes. Every listed SHA-256 digest is verified again on the
+  target host before privileged installation.
+- A deployment requires `confirm_host_key: true` and the exact SHA-256
+  fingerprint from the latest scan. A mismatch aborts before authentication.
+- Credentials are sent to `sudo -S` and enrollment tokens through stdin or
+  temporary mode-0600 files; they are never included in SSH command text or
+  deployment errors.
+
+Administrator endpoints:
+
+- `GET /api/v1/scan/scopes`
+- `POST /api/v1/scan/runs`, `GET /api/v1/scan/runs`, `GET /api/v1/scan/runs/{id}`
+- `GET /api/v1/scan/hosts?run_id=...`
+- `GET /api/v1/credentials`, `DELETE /api/v1/credentials/{id}`,
+  `POST /api/v1/credentials/{id}/rotate`
+- `POST /api/v1/deployments`, `GET /api/v1/deployments`,
+  `GET /api/v1/deployments/{id}`
+
+The deployment worker creates the one-time enrollment token internally,
+uploads the verified agent, CA, and unit to a mode-0700 temporary directory,
+runs mTLS enrollment, enables/starts the systemd service, waits for the first
+heartbeat, and removes staging files on both success and failure.

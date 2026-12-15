@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,11 +19,14 @@ import (
 	"github.com/gtese/argus/server/internal/archive"
 	"github.com/gtese/argus/server/internal/auth"
 	"github.com/gtese/argus/server/internal/config"
+	"github.com/gtese/argus/server/internal/delivery"
+	"github.com/gtese/argus/server/internal/discovery"
 	"github.com/gtese/argus/server/internal/fingerprint"
 	"github.com/gtese/argus/server/internal/httpapi"
 	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
 	"github.com/gtese/argus/server/internal/store"
+	"github.com/gtese/argus/server/internal/vault"
 )
 
 func main() {
@@ -32,12 +36,36 @@ func main() {
 		err = runHashPassword(os.Stdin, os.Stdout)
 	case "init-ca":
 		err = runInitCA(os.Args[2:], os.Stdout)
+	case "sign-release":
+		err = runSignRelease(os.Args[2:], os.Stdout)
 	default:
 		err = runServer()
 	}
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+func runSignRelease(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("sign-release", flag.ContinueOnError)
+	directory := fs.String("dir", "", "release artifact directory")
+	version := fs.String("version", "", "agent release version")
+	privateKeyFile := fs.String("private-key-file", "", "file containing Ed25519 seed/private key as hex or base64")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*directory) == "" || strings.TrimSpace(*version) == "" || strings.TrimSpace(*privateKeyFile) == "" {
+		return fmt.Errorf("--dir, --version, and --private-key-file are required")
+	}
+	keyBytes, err := os.ReadFile(*privateKeyFile)
+	if err != nil {
+		return fmt.Errorf("read release private key: %w", err)
+	}
+	if err := delivery.SignRelease(*directory, *version, string(keyBytes)); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, "Argus signed release manifest")
+	return err
 }
 
 func firstArg(args []string) string {
@@ -117,6 +145,52 @@ func runServer() error {
 	service := httpapi.Service{
 		Store: repository, Sessions: codec, Issuer: issuer, AllowedOrigin: cfg.AllowedOrigin,
 		FingerprintKeyIDs: cfg.FingerprintKeyIDs,
+		Ops:               repository,
+	}
+	var allowedCIDRs []netip.Prefix
+	for _, raw := range cfg.ScanAllowedCIDRs {
+		prefix, parseErr := netip.ParsePrefix(raw)
+		if parseErr != nil || !prefix.Addr().Is4() {
+			return fmt.Errorf("invalid ARGUS_SCAN_ALLOWED_CIDRS entry %q", raw)
+		}
+		allowedCIDRs = append(allowedCIDRs, prefix.Masked())
+	}
+	excluded := make(map[netip.Addr]struct{})
+	for _, raw := range cfg.ScanExcludedIPs {
+		addr, parseErr := netip.ParseAddr(raw)
+		if parseErr != nil || !addr.Is4() {
+			return fmt.Errorf("invalid ARGUS_SCAN_EXCLUDED_IPS entry %q", raw)
+		}
+		excluded[addr] = struct{}{}
+	}
+	platformIP, err := netip.ParseAddr(cfg.PlatformIP)
+	if err != nil || !platformIP.Is4() {
+		return fmt.Errorf("invalid ARGUS_PLATFORM_IP")
+	}
+	excluded[platformIP] = struct{}{}
+	service.Scanner, err = discovery.New(discovery.Config{
+		AllowedCIDRs: allowedCIDRs, Excluded: excluded, PlatformIP: platformIP,
+		Ports: []int{22, 443, 8443}, Concurrency: 16, RatePerSec: 20,
+		Timeout: 500 * time.Millisecond, MaxHosts: 1024,
+	})
+	if err != nil {
+		return fmt.Errorf("configure scanner: %w", err)
+	}
+	if cfg.CredentialMasterKey != "" {
+		service.Vault, err = vault.New(cfg.CredentialMasterKey)
+		if err != nil {
+			return fmt.Errorf("configure credential vault: %w", err)
+		}
+	}
+	if (cfg.ReleaseDirectory == "") != (cfg.ReleasePublicKey == "") {
+		return fmt.Errorf("ARGUS_RELEASE_DIR and ARGUS_RELEASE_PUBLIC_KEY must be configured together")
+	}
+	if cfg.ReleaseDirectory != "" {
+		service.Release, err = delivery.LoadRelease(cfg.ReleaseDirectory, cfg.ReleasePublicKey)
+		if err != nil {
+			return fmt.Errorf("load signed agent release: %w", err)
+		}
+		service.Deployer = &delivery.SSHDeployer{Package: service.Release, Store: repository, EnrollmentURL: "https://sec.tri.local"}
 	}
 	if cfg.FingerprintPublicKey != "" {
 		service.Fingerprints, err = fingerprint.NewVerifier(cfg.FingerprintPublicKey)

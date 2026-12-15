@@ -24,10 +24,13 @@ import (
 	v1 "github.com/gtese/argus/contracts/v1"
 	"github.com/gtese/argus/server/internal/archive"
 	"github.com/gtese/argus/server/internal/auth"
+	"github.com/gtese/argus/server/internal/delivery"
+	"github.com/gtese/argus/server/internal/discovery"
 	"github.com/gtese/argus/server/internal/fingerprint"
 	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
 	"github.com/gtese/argus/server/internal/store"
+	"github.com/gtese/argus/server/internal/vault"
 )
 
 type Service struct {
@@ -42,6 +45,11 @@ type Service struct {
 	Fingerprints      *fingerprint.Verifier
 	FingerprintKeyIDs map[string]struct{}
 	Archive           *archive.Manager
+	Ops               store.OpsStore
+	Vault             *vault.Vault
+	Scanner           *discovery.Scanner
+	Release           *delivery.Package
+	Deployer          delivery.Deployer
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -84,6 +92,17 @@ func NewAdminHandler(service Service) http.Handler {
 	mux.HandleFunc("GET /api/v1/archive/segments", s.requireSession(s.listArchiveSegments))
 	mux.HandleFunc("POST /api/v1/archive/run", s.requireSession(s.runArchive))
 	mux.HandleFunc("POST /api/v1/archive/{id}/verify", s.requireSession(s.verifyArchiveSegment))
+	mux.HandleFunc("GET /api/v1/scan/scopes", s.requireSession(s.scanScopes))
+	mux.HandleFunc("POST /api/v1/scan/runs", s.requireSession(s.createScanRun))
+	mux.HandleFunc("GET /api/v1/scan/runs", s.requireSession(s.listScanRuns))
+	mux.HandleFunc("GET /api/v1/scan/runs/{id}", s.requireSession(s.getScanRun))
+	mux.HandleFunc("GET /api/v1/scan/hosts", s.requireSession(s.listScanHosts))
+	mux.HandleFunc("GET /api/v1/credentials", s.requireSession(s.listCredentials))
+	mux.HandleFunc("DELETE /api/v1/credentials/{id}", s.requireSession(s.deleteCredential))
+	mux.HandleFunc("POST /api/v1/credentials/{id}/rotate", s.requireSession(s.rotateCredential))
+	mux.HandleFunc("POST /api/v1/deployments", s.requireSession(s.createDeployment))
+	mux.HandleFunc("GET /api/v1/deployments", s.requireSession(s.listDeployments))
+	mux.HandleFunc("GET /api/v1/deployments/{id}", s.requireSession(s.getDeployment))
 	return securityHeaders(s.originGuard(mux))
 }
 

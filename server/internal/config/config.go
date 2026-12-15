@@ -38,6 +38,12 @@ type Config struct {
 	ArchiveInterval      time.Duration
 	ArchiveBatchSize     int
 	ArchiveDryRun        bool
+	ScanAllowedCIDRs     []string
+	ScanExcludedIPs      []string
+	PlatformIP           string
+	ReleaseDirectory     string
+	ReleasePublicKey     string
+	CredentialMasterKey  string
 }
 
 func Load(getenv func(string) string) (Config, error) {
@@ -123,6 +129,18 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("ARGUS_ARCHIVE_DRY_RUN: %w", err)
 		}
 	}
+	scanAllowed, err := splitList(getenv("ARGUS_SCAN_ALLOWED_CIDRS"), "172.16.50.0/24")
+	if err != nil {
+		return Config{}, err
+	}
+	scanExcluded, err := splitList(getenv("ARGUS_SCAN_EXCLUDED_IPS"), "172.16.50.110")
+	if err != nil {
+		return Config{}, err
+	}
+	platformIP := strings.TrimSpace(getenv("ARGUS_PLATFORM_IP"))
+	if platformIP == "" {
+		platformIP = "172.16.50.110"
+	}
 	return Config{
 		ListenAddr: adminAddr, AdminAddr: adminAddr, AgentAddr: agentAddr,
 		DatabaseURL:   strings.TrimSpace(getenv("ARGUS_DATABASE_URL")),
@@ -141,7 +159,29 @@ func Load(getenv func(string) string) (Config, error) {
 		ArchiveSigningKey:    strings.TrimSpace(getenv("ARGUS_ARCHIVE_SIGNING_KEY")),
 		ArchiveOnlineDays:    archiveOnlineDays, ArchiveRetentionDays: archiveRetentionDays,
 		ArchiveInterval: archiveInterval, ArchiveBatchSize: archiveBatchSize, ArchiveDryRun: archiveDryRun,
+		ScanAllowedCIDRs: scanAllowed, ScanExcludedIPs: scanExcluded, PlatformIP: platformIP,
+		ReleaseDirectory:    strings.TrimSpace(getenv("ARGUS_RELEASE_DIR")),
+		ReleasePublicKey:    strings.TrimSpace(getenv("ARGUS_RELEASE_PUBLIC_KEY")),
+		CredentialMasterKey: strings.TrimSpace(getenv("ARGUS_CREDENTIAL_MASTER_KEY")),
 	}, nil
+}
+
+func splitList(raw, fallback string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		raw = fallback
+	}
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if len(item) > 128 {
+			return nil, fmt.Errorf("allowlist/exclusion item is too long")
+		}
+		out = append(out, item)
+	}
+	return out, nil
 }
 
 var fingerprintKeyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
