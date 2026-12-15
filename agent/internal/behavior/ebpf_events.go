@@ -140,6 +140,37 @@ func (c *LinuxCollector) RecentFlow(pid int) *v1.Flow {
 	return &flow
 }
 
+// CurrentFlow resolves the live remote socket for a short-lived process at the
+// moment a plaintext transport write is observed. This avoids waiting for the
+// next poll after the connection has already closed.
+func (c *LinuxCollector) CurrentFlow(pid int) *v1.Flow {
+	c.pollMu.Lock()
+	defer c.pollMu.Unlock()
+	now := c.opts.Now().UTC()
+	c.refreshUsers(now)
+	info, err := readProcess(c.opts.ProcRoot, pid, c.users, c.opts.MaxArgs, c.opts.MaxArgBytes)
+	if err != nil {
+		return nil
+	}
+	owners, _ := readSocketOwners(c.opts.ProcRoot, map[procKey]procInfo{info.key: info}, c.opts.MaxFDScans)
+	sockets, _, _, err := readSockets(c.opts.ProcRoot, owners, c.opts.MaxSockets)
+	if err != nil {
+		return nil
+	}
+	for _, item := range sockets {
+		if item.proc.key != info.key {
+			continue
+		}
+		record := c.networkRecord(item, now, "ssl_write_live_socket")
+		if record.Flow == nil {
+			continue
+		}
+		flow := *record.Flow
+		return &flow
+	}
+	return nil
+}
+
 func (c *LinuxCollector) networkRecord(item socketItem, now time.Time, source string) Record {
 	domain, domainSource := domainFromArgs(item.proc.process.Args, item.proc.process.Executable)
 	if hinted, ok := c.hints.lookup(item.socket, now); ok {

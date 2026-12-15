@@ -28,12 +28,12 @@ const (
 
 var defaultSupportedTools = map[string]struct{}{
 	"curl": {}, "python": {}, "python3": {}, "python3.6": {},
-	"python3.11": {}, "python3.12": {}, "openssl": {},
+	"platform-python3.6": {}, "python3.11": {}, "python3.12": {}, "openssl": {},
 }
 
 var sslWriteTools = map[string]struct{}{
 	"curl": {}, "wget": {}, "git": {}, "python": {}, "python3": {},
-	"python3.6": {}, "python3.11": {}, "python3.12": {},
+	"python3.6": {}, "platform-python3.6": {}, "python3.11": {}, "python3.12": {},
 }
 
 var evpTransportTools = map[string]struct{}{
@@ -41,7 +41,8 @@ var evpTransportTools = map[string]struct{}{
 }
 
 var verifiedSSLWriteTools = map[string]struct{}{
-	"curl": {}, "python": {}, "python3": {}, "python3.6": {}, "python3.11": {}, "python3.12": {},
+	"curl": {}, "python": {}, "python3": {}, "python3.6": {}, "platform-python3.6": {},
+	"python3.11": {}, "python3.12": {},
 }
 
 var verifiedEVPTools = map[string]struct{}{
@@ -65,6 +66,9 @@ type Collector struct {
 	options         CollectorOptions
 	events          chan captureEvent
 	mu              sync.Mutex
+	readyMu         sync.Mutex
+	ready           []behavior.Record
+	readyDropped    atomic.Uint64
 	runtime         *probeRuntime
 	started         bool
 	startErr        error
@@ -140,6 +144,7 @@ func (c *Collector) Start(ctx context.Context) error {
 		return err
 	}
 	c.runtime = runtime
+	go c.consumeEvents(ctx)
 	return nil
 }
 
@@ -193,20 +198,66 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 		coverage.Reasons = append(coverage.Reasons, "content_write_truncated")
 		coverage.Degraded = true
 	}
-	records := make([]behavior.Record, 0, 8)
-	for len(records) < 32 {
+	captured, snapshotDropped, unsupportedDropped, noMatchDropped, localDropped, noFlowDropped := c.DebugCounts()
+	for _, item := range []struct {
+		count  uint64
+		reason string
+	}{
+		{snapshotDropped, "content_process_snapshot_dropped"},
+		{unsupportedDropped, "content_unsupported_process_dropped"},
+		{localDropped, "content_internal_destination_dropped"},
+		{noFlowDropped, "content_flow_unresolved_dropped"},
+		{noMatchDropped, "content_scanned_no_match"},
+	} {
+		if item.count > 0 {
+			coverage.Reasons = append(coverage.Reasons, fmt.Sprintf("%s:%d", item.reason, item.count))
+		}
+	}
+	if captured > 0 {
+		coverage.Reasons = append(coverage.Reasons, fmt.Sprintf("content_captured:%d", captured))
+	}
+	if dropped := c.readyDropped.Load(); dropped > 0 {
+		coverage.Dropped += dropped
+		coverage.Reasons = append(coverage.Reasons, "content_result_queue_dropped")
+	}
+	c.readyMu.Lock()
+	defer c.readyMu.Unlock()
+	n := len(c.ready)
+	if n > 32 {
+		n = 32
+	}
+	records := append([]behavior.Record(nil), c.ready[:n]...)
+	if n == len(c.ready) {
+		c.ready = nil
+	} else {
+		c.ready = append([]behavior.Record(nil), c.ready[n:]...)
+	}
+	return records, coverage, nil
+}
+
+// consumeEvents enriches plaintext captures while their processes still exist.
+// Waiting until the next upload would lose short-lived tools such as curl.
+func (c *Collector) consumeEvents(ctx context.Context) {
+	for {
 		select {
+		case <-ctx.Done():
+			return
 		case event := <-c.events:
 			c.captured.Add(1)
 			record, ok := c.processCapture(event)
-			if ok {
-				records = append(records, record)
+			if !ok {
+				continue
 			}
-		default:
-			return records, coverage, nil
+			c.readyMu.Lock()
+			if len(c.ready) >= c.options.MaxQueue {
+				copy(c.ready, c.ready[1:])
+				c.ready = c.ready[:len(c.ready)-1]
+				c.readyDropped.Add(1)
+			}
+			c.ready = append(c.ready, record)
+			c.readyMu.Unlock()
 		}
 	}
-	return records, coverage, nil
 }
 
 func (c *Collector) CaptureCount() uint64 { return c.captured.Load() }

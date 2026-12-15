@@ -266,7 +266,6 @@ func captureProgramSpec(name string, eventsFD, allowedFD int, bufferOffset, leng
 		asm.StoreMem(asm.RFP, -224, asm.R0, asm.DWord),
 		asm.LoadMem(asm.R8, asm.R6, lengthOffset, asm.Word),
 		asm.JSLE.Imm(asm.R8, 0, "out"),
-		asm.JLT.Imm(asm.R8, 64, "out"),
 		asm.StoreMem(asm.RFP, -260, asm.R8, asm.Word), // total length
 		asm.LoadMem(asm.R9, asm.R6, bufferOffset, asm.DWord),
 		asm.Mov.Imm(asm.R1, int32(source)),

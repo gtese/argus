@@ -94,7 +94,7 @@ func TestSSLWriteUprobeDetectsPythonUploadWithoutPersistingPlaintext(t *testing.
 	}
 	collector := NewCollector(scanner, CollectorOptions{
 		LibraryPath: library,
-		Supported:   map[string]struct{}{"python3": {}},
+		Supported:   map[string]struct{}{"python3": {}, "python3.6": {}, "platform-python3.6": {}},
 		CaptureAll:  true,
 	})
 	ctx, cancel := context.WithCancel(context.Background())

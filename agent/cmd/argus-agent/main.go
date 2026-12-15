@@ -188,7 +188,7 @@ func runAgent(args []string) error {
 		contentInstance = content.NewCollector(scanner, content.CollectorOptions{
 			LibraryPath:  *libsslPath,
 			ProxyIP:      *proxyIP,
-			FlowResolver: behaviorCollector.RecentFlow,
+			FlowResolver: behaviorCollector.CurrentFlow,
 		})
 		contentCollector = contentInstance
 		if len(pubKey) == ed25519.PublicKeySize && len(hmacKey) >= 16 {
