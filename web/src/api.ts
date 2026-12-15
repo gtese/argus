@@ -1,12 +1,16 @@
 import type {
   AlertRecord,
   AlertStatus,
+  ArchiveVerification,
   Device,
   DestinationRule,
   DestinationRuleType,
   EnrollmentToken,
   EventRecord,
+  FingerprintBundle,
+  FingerprintImport,
   OidcStatus,
+  RetentionStatus,
   SessionUser
 } from "./types";
 
@@ -56,6 +60,24 @@ async function request<T>(
     return undefined as T;
   }
   return (await response.json()) as T;
+}
+
+async function requestWithFallback<T>(
+  paths: string[],
+  init: RequestInit = {}
+): Promise<T> {
+  let lastError: unknown;
+  for (const path of paths) {
+    try {
+      return await request<T>(path, init);
+    } catch (reason) {
+      lastError = reason;
+      if (!(reason instanceof ApiError) || ![404, 405].includes(reason.status)) {
+        throw reason;
+      }
+    }
+  }
+  throw lastError;
 }
 
 export const api = {
@@ -151,6 +173,44 @@ export const api = {
   closeAlert: (id: string) =>
     request<AlertRecord | void>(
       `/api/v1/alerts/${encodeURIComponent(id)}/close`,
+      { method: "POST" }
+    ),
+
+  fingerprints: () =>
+    requestWithFallback<FingerprintBundle[] | { bundles?: FingerprintBundle[]; items?: FingerprintBundle[] }>([
+      "/api/v1/fingerprints",
+      "/api/v1/fingerprints/bundles",
+      "/api/v1/fingerprint-bundles"
+    ]),
+
+  importFingerprintBundle: (input: FingerprintImport) =>
+    requestWithFallback<FingerprintBundle | { bundle?: FingerprintBundle }>(
+      [
+        "/api/v1/fingerprints/import",
+        "/api/v1/fingerprints/bundles/import",
+        "/api/v1/fingerprint-bundles/import"
+      ],
+      {
+        method: "POST",
+        body: JSON.stringify(input)
+      }
+    ),
+
+  archiveStatus: () =>
+    requestWithFallback<RetentionStatus | { status?: RetentionStatus; retention?: RetentionStatus }>([
+      "/api/v1/archives/status",
+      "/api/v1/archive/status",
+      "/api/v1/retention/status",
+      "/api/v1/retention/archive"
+    ]),
+
+  verifyArchive: () =>
+    requestWithFallback<ArchiveVerification>(
+      [
+        "/api/v1/archives/verify",
+        "/api/v1/archive/verify",
+        "/api/v1/retention/verify"
+      ],
       { method: "POST" }
     )
 };

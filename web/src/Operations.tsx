@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
+import { sanitizeEvidence } from "./Evidence";
 import { BellIcon, CloseIcon, RefreshIcon, ShieldIcon } from "./icons";
 import type {
   AlertRecord,
@@ -266,17 +267,9 @@ function normalizeAlertStatus(value: unknown): AlertStatus {
 
 function normalizeAlert(raw: AlertRecord): AlertRecord {
   const destination = raw.destination || [raw.destination_ip, raw.destination_domain].filter(Boolean).join(" / ");
-  return {
-    ...raw,
-    id: raw.id,
-    status: normalizeAlertStatus(raw.status),
-    title: raw.title || "外部目的地访问",
-    summary: raw.summary || raw.message || destination || "检测到白名单之外的外联行为",
-    account: raw.account || raw.actor,
-    destination,
-    count: raw.count ?? raw.occurrence_count ?? 1,
-    created_at: raw.created_at || raw.first_seen_at,
-    evidence: raw.evidence || {
+  const contentAlert = /content/i.test(String(raw.kind || ""));
+  const safeEvidence = sanitizeEvidence(
+    raw.evidence || {
       event_id: raw.last_event_id,
       kind: raw.kind,
       severity: raw.severity,
@@ -285,6 +278,20 @@ function normalizeAlert(raw: AlertRecord): AlertRecord {
       actor: raw.actor,
       process: raw.process
     }
+  );
+  return {
+    ...raw,
+    id: raw.id,
+    status: normalizeAlertStatus(raw.status),
+    title: contentAlert ? "敏感内容外发" : raw.title || "外部目的地访问",
+    summary: contentAlert
+      ? `内容规则命中 ${raw.count ?? raw.occurrence_count ?? 1} 次，正文和秘密片段未保存。`
+      : raw.summary || raw.message || destination || "检测到白名单之外的外联行为",
+    account: raw.account || raw.actor,
+    destination,
+    count: raw.count ?? raw.occurrence_count ?? 1,
+    created_at: raw.created_at || raw.first_seen_at,
+    evidence: safeEvidence
   };
 }
 
@@ -496,7 +503,7 @@ export function AlertsPage({
               <div><dt>发生时次数</dt><dd>{selected.count || 1}</dd></div>
             </dl>
             <h3>脱敏证据</h3>
-            <pre>{JSON.stringify(selected.evidence || {}, null, 2)}</pre>
+            <pre>{JSON.stringify(sanitizeEvidence(selected.evidence), null, 2)}</pre>
           </aside>
         </div>
       ) : null}

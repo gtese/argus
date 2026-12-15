@@ -44,6 +44,24 @@ export type EventRecord = {
     destination_port?: number;
     via_proxy?: boolean;
   };
+  content?: {
+    visibility?: string;
+    rule_ids?: string[];
+    content_type?: string;
+    content_class?: string;
+    match_count?: number;
+    masked_hash?: string;
+    fingerprint_key_id?: string;
+  };
+  content_evidence?: {
+    visibility?: string;
+    rule_ids?: string[];
+    content_type?: string;
+    content_class?: string;
+    match_count?: number;
+    masked_hash?: string;
+    fingerprint_key_id?: string;
+  };
   attributes?: Record<string, string>;
   attributes_json?: string | Record<string, unknown>;
 };
@@ -107,4 +125,78 @@ export type AlertRecord = {
 export type OidcStatus = {
   enabled: boolean;
   login_url: string;
+};
+
+export type ContentFinding = {
+  id: string;
+  deviceId: string;
+  hostname: string;
+  collectedAt?: string;
+  account?: string;
+  process?: string;
+  destination?: string;
+  contentClass: string;
+  ruleIds: string[];
+  matchCount: number;
+  maskedHash: string;
+  visibility: string;
+  fingerprintKeyId?: string;
+  attributes: Record<string, string>;
+};
+
+export type FingerprintBundle = {
+  id: string;
+  version: string;
+  key_id: string;
+  sha256: string;
+  payload_sha256?: string;
+  algorithm?: string;
+  signature?: string;
+  digest_count?: number;
+  status?: string;
+  imported_by?: string;
+  created_at?: string;
+  created_by?: string;
+  issued_at?: string;
+  imported_at?: string;
+};
+
+export type FingerprintImport = {
+  filename: string;
+  sha256: string;
+  version: string;
+  key_id: string;
+  signature?: string;
+  payload_sha256?: string;
+  algorithm?: string;
+  issued_at?: string;
+  digests: string[];
+  reason: string;
+};
+
+export type RetentionStatus = {
+  online_start?: string;
+  online_end?: string;
+  archive_start?: string;
+  archive_end?: string;
+  segments_verified?: number;
+  segments_failed?: number;
+  last_rollover_at?: string;
+  last_verified_at?: string;
+  next_run_at?: string;
+  dry_run?: boolean;
+  failures?: string[];
+  online_events?: number;
+  archived_events?: number;
+  purged_segments?: number;
+  unverified_segments?: number;
+  last_run?: Record<string, unknown>;
+};
+
+export type ArchiveVerification = {
+  verified: boolean;
+  checked?: number;
+  failed?: number;
+  message?: string;
+  checked_at?: string;
 };
