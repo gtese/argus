@@ -1,0 +1,94 @@
+package pki
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestInitCAAndSignDeviceCSR(t *testing.T) {
+	dir := t.TempDir()
+	rootCert := filepath.Join(dir, "root.crt")
+	rootKey := filepath.Join(dir, "root.key")
+	issuingCert := filepath.Join(dir, "issuing.crt")
+	issuingKey := filepath.Join(dir, "issuing.key")
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	if err := InitCA(rootCert, rootKey, issuingCert, issuingKey, now); err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := LoadIssuer(issuingCert, issuingKey, rootCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "ignored-client-name"},
+	}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
+	deviceID := "0190f5be-6c00-7000-8000-000000000010"
+	certPEM, fingerprint, err := issuer.SignDeviceCSR(csrPEM, deviceID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fingerprint) != 64 {
+		t.Fatalf("fingerprint length = %d", len(fingerprint))
+	}
+	block, _ := pem.Decode(certPEM)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.Subject.CommonName != deviceID {
+		t.Fatalf("CN = %q", cert.Subject.CommonName)
+	}
+	if len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
+		t.Fatalf("unexpected extended key usage: %#v", cert.ExtKeyUsage)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(issuer.CAPEM()) {
+		t.Fatal("failed to load CA chain")
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{
+		Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		CurrentTime: now,
+	}); err != nil {
+		t.Fatalf("certificate verification failed: %v", err)
+	}
+}
+
+func TestSignDeviceCSRRejectsInvalidSignature(t *testing.T) {
+	dir := t.TempDir()
+	rootCert := filepath.Join(dir, "root.crt")
+	rootKey := filepath.Join(dir, "root.key")
+	issuingCert := filepath.Join(dir, "issuing.crt")
+	issuingKey := filepath.Join(dir, "issuing.key")
+	now := time.Now()
+	if err := InitCA(rootCert, rootKey, issuingCert, issuingKey, now); err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := LoadIssuer(issuingCert, issuingKey, rootCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	csrDER, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	csrDER[len(csrDER)-1] ^= 0xff
+	if _, _, err := issuer.SignDeviceCSR(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}),
+		"0190f5be-6c00-7000-8000-000000000010", now,
+	); err == nil {
+		t.Fatal("invalid CSR signature accepted")
+	}
+}
