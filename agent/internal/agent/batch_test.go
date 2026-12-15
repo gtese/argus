@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/behavior"
 	"github.com/gtese/argus/agent/internal/inventory"
+	v1 "github.com/gtese/argus/contracts/v1"
 )
 
 func testSnapshot() inventory.Snapshot {
@@ -148,5 +150,68 @@ func TestBuildBatchMarksMissingNTPSyncUnreliable(t *testing.T) {
 		if event.ClockTrust != "unreliable" {
 			t.Fatalf("clock trust = %q, want unreliable", event.ClockTrust)
 		}
+	}
+}
+
+func TestBuildBatchWithBehaviorRedactsAndMarksDegradedCoverage(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := []behavior.Record{
+		{
+			ObservedAt: time.Date(2026, 12, 15, 11, 59, 59, 0, time.UTC),
+			Kind:       v1.EventKindProcessExec,
+			Actor:      &v1.Actor{UID: 1000, Username: "alice"},
+			Process: &v1.Process{
+				PID: 42, PPID: 1, Executable: "/usr/bin/curl",
+				Args: []string{"curl", "--token=never-store-this", "https://example.test"},
+			},
+		},
+		{
+			Kind: v1.EventKindNetworkConnect,
+			Flow: &v1.Flow{
+				DestinationIP: "203.0.113.5", DestinationPort: 443, Protocol: "tcp",
+				Domain: "example.test", DomainSource: "argv_url", DomainVisibility: v1.VisibilityKnown,
+			},
+		},
+	}
+	coverage := behavior.Coverage{Mode: "proc_authlog_fallback", Degraded: true, Reasons: []string{"ebpf_unavailable"}}
+	batch, err := BuildBatchWithBehavior(testSnapshot(), records, coverage, 1, "", RunOptions{
+		DeviceID: "device-1", AgentVersion: "v", Interval: time.Minute, Key: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Events) != 7 {
+		t.Fatalf("event count = %d, want 7", len(batch.Events))
+	}
+	foundDegraded, foundExec, foundNetwork := false, false, false
+	for _, event := range batch.Events {
+		switch event.Kind {
+		case v1.EventKindClientDegraded:
+			foundDegraded = true
+		case v1.EventKindProcessExec:
+			foundExec = true
+			if event.Process == nil {
+				t.Fatal("process missing")
+			}
+			for _, arg := range event.Process.Args {
+				if strings.Contains(arg, "never-store-this") {
+					t.Fatalf("secret leaked in event args: %#v", event.Process.Args)
+				}
+			}
+		case v1.EventKindNetworkConnect:
+			foundNetwork = true
+		}
+	}
+	if !foundDegraded || !foundExec || !foundNetwork {
+		t.Fatalf("missing event kinds: degraded=%v exec=%v network=%v", foundDegraded, foundExec, foundNetwork)
+	}
+	if err := batch.Validate(); err != nil {
+		t.Fatalf("batch invalid: %v", err)
+	}
+	if !VerifyBatchSignature(&key.PublicKey, batch) {
+		t.Fatal("batch signature did not verify")
 	}
 }

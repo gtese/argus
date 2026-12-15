@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gtese/argus/agent/internal/agent"
+	"github.com/gtese/argus/agent/internal/behavior"
 	"github.com/gtese/argus/agent/internal/enroll"
 	"github.com/gtese/argus/agent/internal/inventory"
 	"github.com/gtese/argus/agent/internal/state"
@@ -116,6 +117,8 @@ func runAgent(args []string) error {
 	serverCA := flags.String("server-ca", "", "optional CA certificate used to verify the Argus server certificate")
 	stateDir := flags.String("state-dir", "/var/lib/argus-agent", "local state directory")
 	interval := flags.Duration("interval", time.Minute, "inventory interval")
+	behaviorInterval := flags.Duration("behavior-interval", behavior.DefaultPollInterval, "session/process/network polling interval")
+	proxyIP := flags.String("proxy-ip", "172.16.10.253", "AI proxy IP used to mark via_proxy connections")
 	hostnameOverride := flags.String("hostname", "", "override hostname")
 	ipOverride := flags.String("ip", "", "override primary IP")
 	once := flags.Bool("once", false, "send one batch and exit")
@@ -124,6 +127,9 @@ func runAgent(args []string) error {
 	}
 	if *interval < time.Second {
 		return errors.New("--interval must be at least 1s")
+	}
+	if *behaviorInterval < time.Second {
+		return errors.New("--behavior-interval must be at least 1s")
 	}
 	store := state.New(*stateDir)
 	enrollment, err := store.LoadEnrollment()
@@ -155,9 +161,15 @@ func runAgent(args []string) error {
 	collector := inventory.NewCollector()
 	collector.Hostname = hostname
 	collector.IP = ip
+	behaviorCollector := behavior.NewLinuxCollector(behavior.LinuxOptions{
+		PollInterval: *behaviorInterval,
+		ProxyIP:      *proxyIP,
+		EmitInitial:  *once,
+	})
 	runner := &agent.Runner{
 		Store:     store,
 		Collector: collector,
+		Behavior:  behaviorCollector,
 		Sender:    agent.Uploader{ServerURL: *serverURL, Client: httpClient},
 		Options: agent.RunOptions{
 			DeviceID:     enrollment.DeviceID,
