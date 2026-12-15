@@ -605,6 +605,8 @@ func collectUpdates(ctx context.Context, cfg Collector) (int, string) {
 		ctx, "dnf", "-q",
 		"--setopt=cachedir=/var/lib/argus-agent/dnf-cache",
 		"--setopt=logfile=/dev/null",
+		"--disablerepo=*",
+		"--enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local",
 		"check-update", "--refresh",
 	)
 	trimmed := strings.TrimSpace(string(out))
