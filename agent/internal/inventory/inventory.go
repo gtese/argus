@@ -601,7 +601,12 @@ func collectPackageCount(ctx context.Context, cfg Collector) int {
 }
 
 func collectUpdates(ctx context.Context, cfg Collector) (int, string) {
-	out, err := cfg.Runner.Run(ctx, "dnf", "-q", "check-update", "--cacheonly")
+	out, err := cfg.Runner.Run(
+		ctx, "dnf", "-q",
+		"--setopt=cachedir=/var/lib/argus-agent/dnf-cache",
+		"--setopt=logfile=/dev/null",
+		"check-update", "--refresh",
+	)
 	trimmed := strings.TrimSpace(string(out))
 	if err != nil {
 		var exitErr *exec.ExitError

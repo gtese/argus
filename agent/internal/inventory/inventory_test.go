@@ -56,9 +56,9 @@ func TestCollectReadOnlyInventoryFromSyntheticFixtures(t *testing.T) {
 		"ss -H -lntu":                                 "tcp LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*\ntcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\ntcp LISTEN 0 128 [::]:8443 [::]:*\n",
 		"findmnt -rn -o TARGET,FSTYPE":                "/ xfs\n/boot ext4\n",
 		"timedatectl show -p NTPSynchronized --value": "yes\n",
-		"rpm -qa":                         "bash-1\nkernel-4\nopenssl-3\n",
-		"dnf -q check-update --cacheonly": "openssl.x86_64 1:3.0-1.el8 updates\nkernel.x86_64 4.18-2.el8 updates\n",
-		"dnf needs-restarting -r":         "No core libraries or services have been updated.\n",
+		"rpm -qa": "bash-1\nkernel-4\nopenssl-3\n",
+		"dnf -q --setopt=cachedir=/var/lib/argus-agent/dnf-cache --setopt=logfile=/dev/null check-update --refresh": "openssl.x86_64 1:3.0-1.el8 updates\nkernel.x86_64 4.18-2.el8 updates\n",
+		"dnf needs-restarting -r": "No core libraries or services have been updated.\n",
 	}}
 	collector := &Collector{
 		Hostname:      "trivm135",
