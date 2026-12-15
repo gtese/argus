@@ -1,5 +1,6 @@
 import type {
   AlertRecord,
+  AlertStatus,
   Device,
   DestinationRule,
   DestinationRuleType,
@@ -134,10 +135,12 @@ export const api = {
       body: JSON.stringify({ reason })
     }),
 
-  alerts: () =>
-    request<AlertRecord[] | { alerts?: AlertRecord[]; items?: AlertRecord[] }>(
-      "/api/v1/alerts"
-    ),
+  alerts: (status: "all" | AlertStatus = "all", limit = 200) => {
+    const query = new URLSearchParams({ status, limit: String(limit) });
+    return request<AlertRecord[] | { alerts?: AlertRecord[]; items?: AlertRecord[] }>(
+      `/api/v1/alerts?${query.toString()}`
+    );
+  },
 
   acknowledgeAlert: (id: string) =>
     request<AlertRecord | void>(

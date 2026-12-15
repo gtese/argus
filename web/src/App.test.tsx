@@ -368,7 +368,7 @@ describe("Argus administrator console", () => {
       const url = String(input);
       if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
       if (url === "/api/v1/devices" || url.startsWith("/api/v1/events")) return jsonResponse([]);
-      if (url === "/api/v1/alerts" && (!init?.method || init.method === "GET")) {
+      if (url.startsWith("/api/v1/alerts?") && (!init?.method || init.method === "GET")) {
         return jsonResponse({ alerts: alerts.map((alert) => ({ ...alert })) });
       }
       if (url === "/api/v1/alerts/alert-001/ack" && init?.method === "POST") {
@@ -389,6 +389,20 @@ describe("Argus administrator console", () => {
 
     expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
     expect(screen.getByText("次数：3")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts?status=all&limit=200",
+        expect.objectContaining({ credentials: "include" })
+      )
+    );
+    await user.click(screen.getByRole("button", { name: "未处理" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts?status=open&limit=200",
+        expect.objectContaining({ credentials: "include" })
+      )
+    );
+    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "查看证据" }));
     const drawer = screen.getByRole("dialog", { name: "告警证据" });
     expect(within(drawer).getByText(/"destination_ip": "203\.0\.113\.9"/)).toBeInTheDocument();
@@ -401,9 +415,20 @@ describe("Argus administrator console", () => {
         expect.objectContaining({ method: "POST", credentials: "include" })
       )
     );
+    await waitFor(() =>
+      expect(screen.queryByText("检测到外部目的地连接")).not.toBeInTheDocument()
+    );
+    await user.click(screen.getByRole("button", { name: "已确认" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts?status=acknowledged&limit=200",
+        expect.objectContaining({ credentials: "include" })
+      )
+    );
+    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
     const article = screen.getByText("检测到外部目的地连接").closest("article");
     expect(article).not.toBeNull();
-    expect(await within(article as HTMLElement).findByText("已确认")).toBeInTheDocument();
+    expect(within(article as HTMLElement).getByText("已确认")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "关闭告警" }));
     await waitFor(() =>
@@ -412,6 +437,13 @@ describe("Argus administrator console", () => {
         expect.objectContaining({ method: "POST", credentials: "include" })
       )
     );
-    expect(await within(article as HTMLElement).findByText("已关闭")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByText("检测到外部目的地连接")).not.toBeInTheDocument()
+    );
+    await user.click(screen.getByRole("button", { name: "已关闭" }));
+    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
+    const closedArticle = screen.getByText("检测到外部目的地连接").closest("article");
+    expect(closedArticle).not.toBeNull();
+    expect(within(closedArticle as HTMLElement).getByText("已关闭")).toBeInTheDocument();
   });
 });

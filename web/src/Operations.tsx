@@ -306,7 +306,7 @@ export function AlertsPage({
     setLoading(true);
     setError("");
     try {
-      const payload = await api.alerts();
+      const payload = await api.alerts(statusFilter, 200);
       setAlerts(
         arrayFrom(payload, "alerts").map((raw) => {
           const alert = normalizeAlert(raw);
@@ -323,7 +323,7 @@ export function AlertsPage({
     } finally {
       setLoading(false);
     }
-  }, [devices, onSignedOut]);
+  }, [devices, onSignedOut, statusFilter]);
 
   useEffect(() => {
     void load();
