@@ -5,7 +5,7 @@ check:
 
 test:
 	@set -eu; \
-	for module in contracts server agent; do \
+	for module in contracts server agent deploy/tools; do \
 		if find "$$module" -type f -name '*.go' -not -path '*/vendor/*' | grep -q .; then \
 			(cd "$$module" && go test ./...); \
 		else \

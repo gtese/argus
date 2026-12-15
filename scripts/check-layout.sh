@@ -4,6 +4,7 @@ set -euo pipefail
 required=(
   "agent/go.mod"
   "contracts/go.mod"
+  "deploy/tools/go.mod"
   "server/go.mod"
   "go.work"
 )

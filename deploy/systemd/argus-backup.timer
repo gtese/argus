@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Argus encrypted backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=argus-backup.service
+
+[Install]
+WantedBy=timers.target
