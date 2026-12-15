@@ -57,7 +57,7 @@ func TestCollectReadOnlyInventoryFromSyntheticFixtures(t *testing.T) {
 		"findmnt -rn -o TARGET,FSTYPE":                "/ xfs\n/boot ext4\n",
 		"timedatectl show -p NTPSynchronized --value": "yes\n",
 		"rpm -qa": "bash-1\nkernel-4\nopenssl-3\n",
-		"dnf -q --setopt=cachedir=/var/lib/argus-agent/dnf-cache --setopt=logfile=/dev/null --disablerepo=* --enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local check-update": "openssl.x86_64 1:3.0-1.el8 updates\nkernel.x86_64 4.18-2.el8 updates\n",
+		"dnf -q --setopt=cachedir=/var/lib/argus-agent/dnf-cache --setopt=logdir=/var/lib/argus-agent --setopt=logfile=/var/lib/argus-agent/dnf.log --disablerepo=* --enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local check-update": "openssl.x86_64 1:3.0-1.el8 updates\nkernel.x86_64 4.18-2.el8 updates\n",
 		"dnf needs-restarting -r": "No core libraries or services have been updated.\n",
 	}}
 	collector := &Collector{

@@ -604,7 +604,8 @@ func collectUpdates(ctx context.Context, cfg Collector) (int, string) {
 	out, err := cfg.Runner.Run(
 		ctx, "dnf", "-q",
 		"--setopt=cachedir=/var/lib/argus-agent/dnf-cache",
-		"--setopt=logfile=/dev/null",
+		"--setopt=logdir=/var/lib/argus-agent",
+		"--setopt=logfile=/var/lib/argus-agent/dnf.log",
 		"--disablerepo=*",
 		"--enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local",
 		"check-update",
