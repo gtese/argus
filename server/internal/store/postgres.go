@@ -54,6 +54,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 	}{
 		{1, "migrations/0001_init.sql"},
 		{2, "migrations/0002_destination_rules_alerts_oidc.sql"},
+		{3, "migrations/0003_phase2_integrity_fixes.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -120,17 +121,17 @@ func (s *Postgres) CreateSession(ctx context.Context, session Session) error {
 		session.AuthMethod = "local"
 	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO sessions(token_hash, username, auth_method, expires_at) VALUES ($1, $2, $3, $4)`,
-		session.TokenHash, session.Username, session.AuthMethod, session.ExpiresAt)
+		INSERT INTO sessions(token_hash, username, auth_method, subject, expires_at) VALUES ($1, $2, $3, $4, $5)`,
+		session.TokenHash, session.Username, session.AuthMethod, session.Subject, session.ExpiresAt)
 	return err
 }
 
 func (s *Postgres) GetSession(ctx context.Context, tokenHash string) (Session, error) {
 	var session Session
 	err := s.pool.QueryRow(ctx, `
-		SELECT token_hash, username, auth_method, expires_at FROM sessions
+		SELECT token_hash, username, auth_method, subject, expires_at FROM sessions
 		WHERE token_hash=$1 AND expires_at > now()`, tokenHash).
-		Scan(&session.TokenHash, &session.Username, &session.AuthMethod, &session.ExpiresAt)
+		Scan(&session.TokenHash, &session.Username, &session.AuthMethod, &session.Subject, &session.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
@@ -324,7 +325,7 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		}
 		inserted += int(tag.RowsAffected())
 		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
-			if err := upsertExternalAlertTx(ctx, tx, storedEvent, receivedAt); err != nil {
+			if err := upsertExternalAlertTx(ctx, tx, storedEvent, alertObservedAt(storedEvent, receivedAt)); err != nil {
 				return AcceptResult{}, err
 			}
 		}
@@ -494,7 +495,7 @@ func (s *Postgres) ListAlerts(ctx context.Context, status string, limit int) ([]
 		SELECT id::text, dedupe_key, kind, severity, status, title, message,
 		       device_id::text, actor, process, host(destination_ip),
 		       destination_domain, first_seen_at, last_seen_at, occurrence_count,
-		       last_event_id::text, created_at, updated_at
+		       COALESCE(last_event_id::text, ''), created_at, updated_at
 		FROM alerts`
 	args := []any{}
 	if status != "" && status != "all" {
@@ -536,7 +537,7 @@ func (s *Postgres) transitionAlert(ctx context.Context, id, target, actor, reaso
 		SELECT id::text, dedupe_key, kind, severity, status, title, message,
 		       device_id::text, actor, process, host(destination_ip),
 		       destination_domain, first_seen_at, last_seen_at, occurrence_count,
-		       last_event_id::text, created_at, updated_at
+		       COALESCE(last_event_id::text, ''), created_at, updated_at
 		FROM alerts WHERE id=$1::uuid FOR UPDATE`, id)
 	alert, err := scanAlert(row)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -18,6 +18,13 @@ var (
 	ErrInvalidState = errors.New("invalid or expired OIDC state")
 	ErrForbidden    = errors.New("OIDC user lacks sec:admin")
 	ErrInvalidToken = errors.New("invalid OIDC identity token")
+	ErrTooManyFlows = errors.New("too many pending OIDC logins from this source")
+)
+
+const (
+	maxPendingFlows     = 1024
+	maxPendingPerSource = 32
+	pendingFlowTTL      = 10 * time.Minute
 )
 
 type Config struct {
@@ -42,6 +49,8 @@ type Start struct {
 type flow struct {
 	nonce     string
 	verifier  string
+	source    string
+	createdAt time.Time
 	expiresAt time.Time
 }
 
@@ -92,6 +101,10 @@ func (m *Manager) identityProvider(ctx context.Context) (*gooidc.Provider, *oaut
 }
 
 func (m *Manager) Begin(ctx context.Context) (Start, error) {
+	return m.BeginFor(ctx, "local")
+}
+
+func (m *Manager) BeginFor(ctx context.Context, source string) (Start, error) {
 	if !m.Enabled() {
 		return Start{}, errors.New("OIDC is not enabled")
 	}
@@ -108,18 +121,39 @@ func (m *Manager) Begin(ctx context.Context) (Start, error) {
 		return Start{}, err
 	}
 	verifier := oauth2.GenerateVerifier()
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "unknown"
+	}
 	now := time.Now()
 	m.mu.Lock()
+	sourceCount := 0
+	var oldestState string
+	var oldestCreated time.Time
 	for key, item := range m.flows {
 		if !item.expiresAt.After(now) {
 			delete(m.flows, key)
+			continue
+		}
+		if item.source == source {
+			sourceCount++
+		}
+		if oldestState == "" || item.createdAt.Before(oldestCreated) ||
+			(item.createdAt.Equal(oldestCreated) && key < oldestState) {
+			oldestState, oldestCreated = key, item.createdAt
 		}
 	}
-	if len(m.flows) >= 1024 {
+	if sourceCount >= maxPendingPerSource {
 		m.mu.Unlock()
-		return Start{}, errors.New("too many pending OIDC logins")
+		return Start{}, ErrTooManyFlows
 	}
-	m.flows[state] = flow{nonce: nonce, verifier: verifier, expiresAt: now.Add(10 * time.Minute)}
+	if len(m.flows) >= maxPendingFlows && oldestState != "" {
+		delete(m.flows, oldestState)
+	}
+	m.flows[state] = flow{
+		nonce: nonce, verifier: verifier, source: source,
+		createdAt: now, expiresAt: now.Add(pendingFlowTTL),
+	}
 	m.mu.Unlock()
 	return Start{AuthorizationURL: oauthConfig.AuthCodeURL(
 		state,

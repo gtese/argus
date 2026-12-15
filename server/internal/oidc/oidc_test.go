@@ -212,3 +212,49 @@ func TestSafeUsernameRejectsControlCharacters(t *testing.T) {
 		t.Fatalf("safeUsername trim = %q", got)
 	}
 }
+
+func TestPendingFlowsArePerSourceBoundedAndGloballyEvicted(t *testing.T) {
+	idp := newMockIDP(t)
+	manager := NewManager(Config{
+		Issuer: idp.server.URL, ClientID: idp.clientID, ClientSecret: idp.clientSecret,
+		RedirectURL: "https://sec.tri.local/api/v1/auth/oidc/callback",
+	})
+	for i := 0; i < maxPendingPerSource; i++ {
+		if _, err := manager.BeginFor(t.Context(), "172.16.50.10"); err != nil {
+			t.Fatalf("BeginFor(%d) error = %v", i, err)
+		}
+	}
+	if _, err := manager.BeginFor(t.Context(), "172.16.50.10"); err != ErrTooManyFlows {
+		t.Fatalf("per-source overflow error = %v, want ErrTooManyFlows", err)
+	}
+
+	manager = NewManager(Config{
+		Issuer: idp.server.URL, ClientID: idp.clientID, ClientSecret: idp.clientSecret,
+		RedirectURL: "https://sec.tri.local/api/v1/auth/oidc/callback",
+	})
+	for i := 0; i < maxPendingFlows; i++ {
+		if _, err := manager.BeginFor(t.Context(), fmt.Sprintf("source-%d", i)); err != nil {
+			t.Fatalf("BeginFor global %d error = %v", i, err)
+		}
+	}
+	manager.mu.Lock()
+	oldestState := ""
+	var oldest time.Time
+	for state, pending := range manager.flows {
+		if oldestState == "" || pending.createdAt.Before(oldest) {
+			oldestState, oldest = state, pending.createdAt
+		}
+	}
+	manager.mu.Unlock()
+	if _, err := manager.BeginFor(t.Context(), "new-source"); err != nil {
+		t.Fatalf("BeginFor at global capacity error = %v", err)
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if len(manager.flows) != maxPendingFlows {
+		t.Fatalf("flow count = %d, want %d", len(manager.flows), maxPendingFlows)
+	}
+	if _, stillPresent := manager.flows[oldestState]; stillPresent {
+		t.Fatal("oldest pending flow was not evicted at global capacity")
+	}
+}

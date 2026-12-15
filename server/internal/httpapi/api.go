@@ -43,7 +43,8 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 
 type server struct {
 	*Service
-	limiter *loginLimiter
+	limiter     *loginLimiter
+	oidcLimiter *windowLimiter
 }
 
 func NewAdminHandler(service Service) http.Handler {
@@ -91,7 +92,7 @@ func newServer(service Service) *server {
 	if strings.TrimSpace(service.AllowedOrigin) == "" {
 		service.AllowedOrigin = "https://sec.tri.local"
 	}
-	return &server{Service: &service, limiter: newLoginLimiter()}
+	return &server{Service: &service, limiter: newLoginLimiter(), oidcLimiter: newWindowLimiter(30, time.Minute)}
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -146,14 +147,14 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.succeed(key)
-	if !s.issueSession(w, r, admin.Username, "local") {
+	if !s.issueSession(w, r, admin.Username, "local", "") {
 		return
 	}
-	s.audit(r.Context(), admin.Username, "auth.login", "", "allowed", nil)
+	s.audit(r.Context(), admin.Username, "auth.login", "", "allowed", map[string]any{"method": "local"})
 	writeJSON(w, http.StatusOK, map[string]any{"username": admin.Username})
 }
 
-func (s *server) issueSession(w http.ResponseWriter, r *http.Request, username, method string) bool {
+func (s *server) issueSession(w http.ResponseWriter, r *http.Request, username, method, subject string) bool {
 	now := s.Now()
 	issued, err := s.Sessions.Issue(now)
 	if err != nil {
@@ -161,7 +162,8 @@ func (s *server) issueSession(w http.ResponseWriter, r *http.Request, username, 
 		return false
 	}
 	if err := s.Store.CreateSession(r.Context(), store.Session{
-		TokenHash: issued.TokenHash, Username: username, AuthMethod: method, ExpiresAt: issued.ExpiresAt,
+		TokenHash: issued.TokenHash, Username: username, AuthMethod: method,
+		Subject: subject, ExpiresAt: issued.ExpiresAt,
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not save session")
 		return false
@@ -190,8 +192,17 @@ func (s *server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "oidc_disabled", "OIDC login is not enabled")
 		return
 	}
-	start, err := s.OIDC.Begin(r.Context())
+	key := clientKey(r)
+	if !s.oidcLimiter.allow(key, s.Now()) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many OIDC login requests")
+		return
+	}
+	start, err := s.OIDC.BeginFor(r.Context(), key)
 	if err != nil {
+		if errors.Is(err, argusoidc.ErrTooManyFlows) {
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many pending OIDC login requests")
+			return
+		}
 		writeError(w, http.StatusBadGateway, "oidc_unavailable", "identity provider is unavailable")
 		return
 	}
@@ -242,7 +253,7 @@ func (s *server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, code, message)
 		return
 	}
-	if !s.issueSession(w, r, identity.Username, "oidc") {
+	if !s.issueSession(w, r, identity.Username, "oidc", identity.Subject) {
 		return
 	}
 	s.audit(r.Context(), identity.Username, "auth.login", "", "allowed", map[string]any{"method": "oidc", "subject": identity.Subject})
@@ -264,7 +275,11 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 
 type contextKey string
 
-const usernameKey contextKey = "username"
+const (
+	usernameKey   contextKey = "username"
+	authMethodKey contextKey = "auth_method"
+	subjectKey    contextKey = "auth_subject"
+)
 
 func (s *server) requireSession(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -283,7 +298,10 @@ func (s *server) requireSession(next func(http.ResponseWriter, *http.Request, st
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), usernameKey, session.Username)), session.Username)
+		ctx := context.WithValue(r.Context(), usernameKey, session.Username)
+		ctx = context.WithValue(ctx, authMethodKey, session.AuthMethod)
+		ctx = context.WithValue(ctx, subjectKey, session.Subject)
+		next(w, r.WithContext(ctx), session.Username)
 	}
 }
 
@@ -746,9 +764,19 @@ func randomUUID() (string, error) {
 }
 
 func (s *server) audit(ctx context.Context, actor, action, target, result string, details map[string]any) {
+	merged := make(map[string]any, len(details)+2)
+	for key, value := range details {
+		merged[key] = value
+	}
+	if method, ok := ctx.Value(authMethodKey).(string); ok && method != "" {
+		merged["auth_method"] = method
+	}
+	if subject, ok := ctx.Value(subjectKey).(string); ok && subject != "" {
+		merged["auth_subject"] = subject
+	}
 	_ = s.Store.WriteAudit(ctx, store.AuditRecord{
 		Actor: actor, Action: action, Target: target, Result: result,
-		OccurredAt: s.Now(), Details: details,
+		OccurredAt: s.Now(), Details: merged,
 	})
 }
 
@@ -836,4 +864,35 @@ func (l *loginLimiter) succeed(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.entries, key)
+}
+
+type windowLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	entries map[string]windowEntry
+}
+
+type windowEntry struct {
+	start time.Time
+	count int
+}
+
+func newWindowLimiter(limit int, window time.Duration) *windowLimiter {
+	return &windowLimiter{limit: limit, window: window, entries: make(map[string]windowEntry)}
+}
+
+func (l *windowLimiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry := l.entries[key]
+	if entry.start.IsZero() || now.Sub(entry.start) >= l.window {
+		entry = windowEntry{start: now}
+	}
+	if entry.count >= l.limit {
+		return false
+	}
+	entry.count++
+	l.entries[key] = entry
+	return true
 }

@@ -4,9 +4,17 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"time"
 
 	v1 "github.com/gtese/argus/contracts/v1"
 )
+
+func alertObservedAt(event v1.Event, receivedAt time.Time) time.Time {
+	if event.ClockTrust == v1.ClockTrustReliable && !event.CollectedAt.IsZero() {
+		return event.CollectedAt.UTC()
+	}
+	return receivedAt.UTC()
+}
 
 // NormalizeRule validates and canonicalizes an administrator destination rule.
 func NormalizeRule(ruleType, value string) (string, error) {

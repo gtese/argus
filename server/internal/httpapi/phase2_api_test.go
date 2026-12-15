@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	v1 "github.com/gtese/argus/contracts/v1"
 	argusoidc "github.com/gtese/argus/server/internal/oidc"
@@ -193,5 +194,49 @@ func TestOIDCStatusAndCallbackStateBinding(t *testing.T) {
 	resp = perform(t, env.admin, http.MethodGet, "/api/v1/auth/oidc/callback?state=missing&code=code", nil, nil)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("state-mismatched callback status = %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestSessionAuditRecordsAuthenticationMethodAndSubject(t *testing.T) {
+	env := newTestEnv(t)
+	issued, err := env.service.Sessions.Issue(env.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.CreateSession(t.Context(), store.Session{
+		TokenHash: issued.TokenHash, Username: "oidc-admin", AuthMethod: "oidc",
+		Subject: "subject-123", ExpiresAt: issued.ExpiresAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cookie := "argus_session=" + issued.CookieToken
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/whitelist", map[string]string{
+		"type": "cidr", "value": "172.16.0.0/16", "reason": "internal",
+	}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create whitelist status = %d", resp.StatusCode)
+	}
+	for _, audit := range env.store.Audits() {
+		if audit.Action == "whitelist.create" {
+			if audit.Details["auth_method"] != "oidc" || audit.Details["auth_subject"] != "subject-123" {
+				t.Fatalf("audit details = %#v", audit.Details)
+			}
+			return
+		}
+	}
+	t.Fatal("whitelist.create audit was not recorded")
+}
+
+func TestOIDCLoginWindowLimiter(t *testing.T) {
+	limiter := newWindowLimiter(2, time.Minute)
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	if !limiter.allow("172.16.50.10", now) || !limiter.allow("172.16.50.10", now) {
+		t.Fatal("initial requests should be allowed")
+	}
+	if limiter.allow("172.16.50.10", now.Add(time.Second)) {
+		t.Fatal("request above the window limit was allowed")
+	}
+	if !limiter.allow("172.16.50.10", now.Add(time.Minute)) {
+		t.Fatal("request after window reset should be allowed")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"sort"
 	"sync"
 	"time"
 
@@ -204,7 +205,7 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		m.events = append(m.events, EventRecord{Event: storedEvent, ReceivedAt: receivedAt, Classification: classification})
 		m.eventIDs[event.ID] = struct{}{}
 		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
-			m.observeExternal(storedEvent, receivedAt)
+			m.observeExternal(storedEvent, alertObservedAt(storedEvent, receivedAt))
 		}
 	}
 	m.chains[deviceID] = memoryChain{lastHash: batch.BatchHash, lastSequence: last}
@@ -266,6 +267,15 @@ func (m *MemoryStore) WriteAudit(_ context.Context, audit AuditRecord) error {
 	return nil
 }
 
+// Audits returns a snapshot for tests and local diagnostics.
+func (m *MemoryStore) Audits() []AuditRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]AuditRecord, len(m.audits))
+	copy(out, m.audits)
+	return out
+}
+
 func (m *MemoryStore) ListDestinationRules(context.Context) ([]DestinationRule, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -310,8 +320,19 @@ func (m *MemoryStore) ListAlerts(_ context.Context, status string, limit int) ([
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]Alert, 0, limit)
-	for i := len(m.alertOrder) - 1; i >= 0 && len(out) < limit; i-- {
-		alert := m.alerts[m.alertOrder[i]]
+	sorted := append([]string(nil), m.alertOrder...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		left, right := m.alerts[sorted[i]], m.alerts[sorted[j]]
+		if left.LastSeenAt.Equal(right.LastSeenAt) {
+			return left.ID > right.ID
+		}
+		return left.LastSeenAt.After(right.LastSeenAt)
+	})
+	for _, id := range sorted {
+		if len(out) >= limit {
+			break
+		}
+		alert := m.alerts[id]
 		if status == "" || status == "all" || alert.Status == status {
 			out = append(out, alert)
 		}

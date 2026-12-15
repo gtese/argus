@@ -94,3 +94,55 @@ func TestMemoryDestinationRulesAndAlertDedupe(t *testing.T) {
 		t.Fatalf("closed acknowledge error = %v", err)
 	}
 }
+
+func TestMemoryAlertsUseCollectedTimeForDelayedUploads(t *testing.T) {
+	ctx := context.Background()
+	received := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	m := NewMemoryStore()
+	deviceID := "0190f5be-6c00-7000-8000-000000000020"
+	_ = m.CreateEnrollmentToken(ctx, EnrollmentToken{TokenHash: "token-delayed", ExpiresAt: received.Add(time.Hour)})
+	if _, err := m.EnrollDevice(ctx, "token-delayed", Device{ID: deviceID, Hostname: "host", IP: "172.16.50.135", EnrolledAt: received}, received); err != nil {
+		t.Fatal(err)
+	}
+	first := networkEvent(deviceID, 1, "0190f5be-6c00-7000-8000-000000000201", "8.8.8.8", "", received.Add(-30*time.Minute))
+	second := networkEvent(deviceID, 2, "0190f5be-6c00-7000-8000-000000000202", "8.8.8.8", "", received.Add(-20*time.Minute))
+	batch := batchFor(t, deviceID, "", "delayed-batch", first, second)
+	if _, err := m.AcceptBatch(ctx, deviceID, batch, received); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := m.ListAlerts(ctx, "open", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 2 {
+		t.Fatalf("alerts = %d, want 2 separated by collected_at", len(alerts))
+	}
+	if alerts[0].OccurrenceCount != 1 || alerts[1].OccurrenceCount != 1 {
+		t.Fatalf("delayed occurrences = %d, %d", alerts[0].OccurrenceCount, alerts[1].OccurrenceCount)
+	}
+}
+
+func TestMemoryListAlertsOrdersByMostRecentOccurrence(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	m := NewMemoryStore()
+	deviceID := "0190f5be-6c00-7000-8000-000000000030"
+	_ = m.CreateEnrollmentToken(ctx, EnrollmentToken{TokenHash: "token-order", ExpiresAt: now.Add(time.Hour)})
+	if _, err := m.EnrollDevice(ctx, "token-order", Device{ID: deviceID, Hostname: "host", IP: "172.16.50.135", EnrolledAt: now}, now); err != nil {
+		t.Fatal(err)
+	}
+	a1 := networkEvent(deviceID, 1, "0190f5be-6c00-7000-8000-000000000301", "8.8.8.8", "", now)
+	b1 := networkEvent(deviceID, 2, "0190f5be-6c00-7000-8000-000000000302", "1.1.1.1", "", now.Add(2*time.Minute))
+	a2 := networkEvent(deviceID, 3, "0190f5be-6c00-7000-8000-000000000303", "8.8.8.8", "", now.Add(3*time.Minute))
+	batch := batchFor(t, deviceID, "", "order-batch", a1, b1, a2)
+	if _, err := m.AcceptBatch(ctx, deviceID, batch, now.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := m.ListAlerts(ctx, "open", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 2 || alerts[0].DestinationIP != "8.8.8.8" || alerts[0].OccurrenceCount != 2 {
+		t.Fatalf("ordered alerts = %#v", alerts)
+	}
+}

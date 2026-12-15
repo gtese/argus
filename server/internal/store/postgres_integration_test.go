@@ -36,18 +36,18 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	oidcSession := Session{
 		TokenHash: "oidc-session-" + suffix, Username: "oidc-admin-" + suffix,
-		AuthMethod: "oidc", ExpiresAt: now.Add(time.Hour),
+		AuthMethod: "oidc", Subject: "subject-" + suffix, ExpiresAt: now.Add(time.Hour),
 	}
 	if err := repository.CreateSession(ctx, oidcSession); err != nil {
 		t.Fatalf("create OIDC session without local admin FK: %v", err)
 	}
 	loadedSession, err := repository.GetSession(ctx, oidcSession.TokenHash)
-	if err != nil || loadedSession.AuthMethod != "oidc" || loadedSession.Username != oidcSession.Username {
+	if err != nil || loadedSession.AuthMethod != "oidc" || loadedSession.Subject != oidcSession.Subject || loadedSession.Username != oidcSession.Username {
 		t.Fatalf("GetSession = %#v, %v", loadedSession, err)
 	}
 	tokenHash := "token-" + suffix
 	if err := repository.CreateEnrollmentToken(ctx, EnrollmentToken{
-		TokenHash: tokenHash, Label: "integration", CreatedBy: adminName, ExpiresAt: now.Add(time.Hour),
+		TokenHash: tokenHash, Label: "integration", CreatedBy: oidcSession.Username, ExpiresAt: now.Add(time.Hour),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -250,5 +250,52 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	}
 	if decisions[internalByIP.ID] != "internal" || decisions[internalByDomain.ID] != "internal" || decisions[external1.ID] != "external" {
 		t.Fatalf("stored whitelist decisions = %#v", decisions)
+	}
+
+	delayedBase := fmt.Sprintf("%012x", now.UnixNano())[:8]
+	delayed1 := makeNetwork(8, delayedBase+"7006", "9.9.9.9", "", now.Add(20*time.Minute))
+	delayed2 := makeNetwork(9, delayedBase+"7007", "9.9.9.9", "", now.Add(30*time.Minute))
+	delayedHash, err := v1.ChainHash(outsideHash, []v1.Event{delayed1, delayed2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.AcceptBatch(ctx, device.ID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "delayed-" + suffix, DeviceID: device.ID,
+		PrevChainHash: outsideHash, BatchHash: delayedHash, Signature: "test-signature",
+		Events: []v1.Event{delayed1, delayed2},
+	}, now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var delayedAlertCount int
+	var delayedFirstSeen time.Time
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT count(*), min(first_seen_at)
+		FROM alerts
+		WHERE device_id=$1::uuid AND host(destination_ip)='9.9.9.9'`,
+		device.ID).Scan(&delayedAlertCount, &delayedFirstSeen); err != nil {
+		t.Fatal(err)
+	}
+	if delayedAlertCount != 2 || !delayedFirstSeen.Equal(now.Add(20*time.Minute)) {
+		t.Fatalf("delayed alerts count=%d first_seen=%s, want 2 at %s",
+			delayedAlertCount, delayedFirstSeen, now.Add(20*time.Minute))
+	}
+
+	var referencedEventID string
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT last_event_id::text FROM alerts WHERE id=$1::uuid`, firstAlertID).
+		Scan(&referencedEventID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.pool.Exec(ctx, `DELETE FROM events WHERE event_id=$1::uuid`, referencedEventID); err != nil {
+		t.Fatalf("delete referenced event: %v", err)
+	}
+	var retainedLastEvent *string
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT last_event_id::text FROM alerts WHERE id=$1::uuid`, firstAlertID).
+		Scan(&retainedLastEvent); err != nil {
+		t.Fatal(err)
+	}
+	if retainedLastEvent != nil {
+		t.Fatalf("alert last_event_id after event deletion = %q, want NULL", *retainedLastEvent)
 	}
 }

@@ -26,6 +26,7 @@ type Session struct {
 	TokenHash  string
 	Username   string
 	AuthMethod string
+	Subject    string
 	ExpiresAt  time.Time
 }
 
