@@ -26,6 +26,7 @@ type Runner struct {
 	Sender    BatchSender
 	Options   RunOptions
 	Behavior  behavior.Collector
+	Content   behavior.Collector
 	RetryMin  time.Duration
 	RetryMax  time.Duration
 }
@@ -107,6 +108,11 @@ func (r *Runner) Run(ctx context.Context) error {
 			log.Printf("argus-agent: behavior collector start failed, continuing degraded: %v", err)
 		}
 	}
+	if r.Content != nil {
+		if err := r.Content.Start(ctx); err != nil {
+			log.Printf("argus-agent: content collector start failed, continuing degraded: %v", err)
+		}
+	}
 	interval := r.Options.Interval
 	if interval <= 0 {
 		interval = time.Minute
@@ -174,6 +180,25 @@ func (r *Runner) collectBehavior(ctx context.Context) ([]behavior.Record, behavi
 	}
 	if coverage.Mode == "" {
 		coverage.Mode = "unknown"
+	}
+	if r.Content != nil {
+		contentRecords, contentCoverage, err := r.Content.Collect(ctx)
+		if err != nil {
+			coverage.Degraded = true
+			coverage.Reasons = append(coverage.Reasons, "content_collector_error")
+		} else {
+			records = append(records, contentRecords...)
+			if contentCoverage.Mode != "" {
+				coverage.Mode += "+" + contentCoverage.Mode
+			}
+			for _, reason := range contentCoverage.Reasons {
+				coverage.Reasons = append(coverage.Reasons, "content_"+reason)
+			}
+			if contentCoverage.Degraded {
+				coverage.Degraded = true
+			}
+			coverage.Dropped += contentCoverage.Dropped
+		}
 	}
 	return records, coverage
 }

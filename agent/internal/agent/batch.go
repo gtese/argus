@@ -184,6 +184,7 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 		event.Actor = cloneActor(record.Actor)
 		event.Process = cloneProcess(record.Process)
 		event.Flow = cloneFlow(record.Flow)
+		event.Content = cloneContent(record.Content)
 		if event.Process != nil {
 			event.Process.Args = v1.RedactArgs(event.Process.Args)
 			if len(event.Process.Args) > DefaultMaxArgs {
@@ -217,6 +218,15 @@ func cloneProcess(process *v1.Process) *v1.Process {
 	}
 	value := *process
 	value.Args = append([]string(nil), process.Args...)
+	return &value
+}
+
+func cloneContent(content *v1.ContentEvidence) *v1.ContentEvidence {
+	if content == nil {
+		return nil
+	}
+	value := *content
+	value.RuleIDs = append([]string(nil), content.RuleIDs...)
 	return &value
 }
 

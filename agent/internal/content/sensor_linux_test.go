@@ -1,0 +1,137 @@
+//go:build linux
+
+package content
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSSLWriteUprobeDetectsCurlUploadWithoutPersistingPlaintext(t *testing.T) {
+	if os.Getenv("ARGUS_CONTENT_INTEGRATION") != "1" {
+		t.Skip("requires Linux root/eBPF integration environment")
+	}
+	library := findOpenSSLLibrary()
+	if library == "" {
+		t.Fatal("OpenSSL library not found")
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Fatalf("curl is required for integration test: %v", err)
+	}
+	scanner, err := NewScanner(ScannerOptions{HMACKey: bytes.Repeat([]byte{0x5a}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := NewCollector(scanner, CollectorOptions{
+		LibraryPath: library,
+		Supported:   map[string]struct{}{"curl": {}},
+		CaptureAll:  true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := collector.Start(ctx); err != nil {
+		t.Fatalf("start uprobe: %v", err)
+	}
+	defer collector.Close()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	const secret = "password=VerySecretValue123"
+	command := exec.CommandContext(ctx, "curl", "--silent", "--show-error", "--insecure", "--fail",
+		"--request", "POST", "--data-binary", secret, server.URL)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("curl upload failed: %v: %s", err, output)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		records, _, err := collector.Collect(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
+			if record.Kind == "content.match" && record.Content != nil && len(record.Content.RuleIDs) > 0 {
+				encoded, _ := json.Marshal(record)
+				if strings.Contains(string(encoded), "VerySecretValue123") {
+					t.Fatalf("plaintext leaked in event: %s", encoded)
+				}
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops := collector.DebugCounts()
+	t.Fatalf("no content.match observed; captured=%d snapshotDrops=%d unsupported=%d noMatch=%d local=%d",
+		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops)
+}
+
+func TestSSLWriteUprobeDetectsPythonUploadWithoutPersistingPlaintext(t *testing.T) {
+	if os.Getenv("ARGUS_CONTENT_INTEGRATION") != "1" {
+		t.Skip("requires Linux root/eBPF integration environment")
+	}
+	library := findOpenSSLLibrary()
+	if library == "" {
+		t.Fatal("OpenSSL library not found")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatalf("python3 is required for integration test: %v", err)
+	}
+	scanner, err := NewScanner(ScannerOptions{HMACKey: bytes.Repeat([]byte{0x6b}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := NewCollector(scanner, CollectorOptions{
+		LibraryPath: library,
+		Supported:   map[string]struct{}{"python3": {}},
+		CaptureAll:  true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := collector.Start(ctx); err != nil {
+		t.Fatalf("start uprobe: %v", err)
+	}
+	defer collector.Close()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	script := `import ssl,sys,urllib.request
+ctx=ssl._create_unverified_context()
+req=urllib.request.Request(sys.argv[1],data=b"password=PythonSecretValue123",method="POST")
+urllib.request.urlopen(req,context=ctx,timeout=3).read()`
+	command := exec.CommandContext(ctx, "python3", "-c", script, server.URL)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("python upload failed: %v: %s", err, output)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		records, _, err := collector.Collect(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
+			if record.Kind == "content.match" && record.Content != nil && len(record.Content.RuleIDs) > 0 {
+				encoded, _ := json.Marshal(record)
+				if strings.Contains(string(encoded), "PythonSecretValue123") {
+					t.Fatalf("plaintext leaked in event: %s", encoded)
+				}
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops := collector.DebugCounts()
+	t.Fatalf("no Python content.match observed; captured=%d snapshotDrops=%d unsupported=%d noMatch=%d local=%d",
+		captured, snapshotDrops, unsupportedDrops, noMatchDrops, localDrops)
+}

@@ -39,3 +39,37 @@ argus-agent run --server https://sec.tri.local:8443 \
   --state-dir /var/lib/argus-agent \
   --behavior-interval 10s --proxy-ip 172.16.10.253
 ```
+
+## Content DLP
+
+When `--content-enabled` is true (the default), Argus attaches a bounded eBPF
+uprobe only to OpenSSL's `SSL_write`/`SSL_write_ex` plaintext boundary. It
+supports dynamically linked `curl`, `wget`, Git HTTPS, and Python HTTPS tools
+that use the configured OpenSSL library. It does not decrypt TLS, install a
+trust root, or save matched content.
+
+- Each perf sample contains only process identity and at most 216 bytes of
+  write-buffer data; userspace scans it immediately and zeroes the buffer.
+- Rules cover common credential/token/private-key patterns, source-code
+  indicators, and chip RTL indicators.
+- Events contain rule IDs, content class, match count, and a keyed 64-bit
+  masked digest. They never contain matched text or HTTP headers/bodies.
+- Local/private destinations are skipped unless the flow is through the
+  configured proxy; short-lived process metadata falls back to the eBPF
+  comm/UID captured in the sample.
+- Content-defined fingerprints use keyed HMAC-SHA-256 digests. An offline
+  signed bundle can be loaded with `--fingerprint-bundle` and an Ed25519
+  public-key file with `--fingerprint-public-key`.
+
+Current coverage limitation: statically linked TLS runtimes, SSH transports
+such as `scp`/`rsync`/Git SSH, pinned/custom protocols, and IPv6 flows do not
+pass through this OpenSSL `SSL_write` boundary. They retain behavior and
+destination events and are marked unsupported rather than decrypted.
+
+Run the root-only Linux integration checks in an isolated root shell on a
+kernel that permits uprobes:
+
+```bash
+ARGUS_CONTENT_INTEGRATION=1 /tmp/argus-content.test \
+  -test.run 'TestSSLWriteUprobeDetects(Curl|Python)Upload'
+```

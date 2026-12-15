@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +22,7 @@ import (
 
 	"github.com/gtese/argus/agent/internal/agent"
 	"github.com/gtese/argus/agent/internal/behavior"
+	"github.com/gtese/argus/agent/internal/content"
 	"github.com/gtese/argus/agent/internal/enroll"
 	"github.com/gtese/argus/agent/internal/inventory"
 	"github.com/gtese/argus/agent/internal/state"
@@ -119,6 +123,10 @@ func runAgent(args []string) error {
 	interval := flags.Duration("interval", time.Minute, "inventory interval")
 	behaviorInterval := flags.Duration("behavior-interval", behavior.DefaultPollInterval, "session/process/network polling interval")
 	proxyIP := flags.String("proxy-ip", "172.16.10.253", "AI proxy IP used to mark via_proxy connections")
+	contentEnabled := flags.Bool("content-enabled", true, "enabled bounded plaintext DLP capture for supported tools")
+	libsslPath := flags.String("libssl-path", "", "optional path to OpenSSL libssl used by the content sensor")
+	fingerprintBundle := flags.String("fingerprint-bundle", "", "optional signed digest-only fingerprint bundle")
+	fingerprintPublicKey := flags.String("fingerprint-public-key", "", "Ed25519 public key for the fingerprint bundle")
 	hostnameOverride := flags.String("hostname", "", "override hostname")
 	ipOverride := flags.String("ip", "", "override primary IP")
 	once := flags.Bool("once", false, "send one batch and exit")
@@ -166,10 +174,22 @@ func runAgent(args []string) error {
 		ProxyIP:      *proxyIP,
 		EmitInitial:  *once,
 	})
+	var contentCollector behavior.Collector
+	if *contentEnabled {
+		scanner, err := buildContentScanner(*fingerprintBundle, *fingerprintPublicKey)
+		if err != nil {
+			return err
+		}
+		contentCollector = content.NewCollector(scanner, content.CollectorOptions{
+			LibraryPath: *libsslPath,
+			ProxyIP:     *proxyIP,
+		})
+	}
 	runner := &agent.Runner{
 		Store:     store,
 		Collector: collector,
 		Behavior:  behaviorCollector,
+		Content:   contentCollector,
 		Sender:    agent.Uploader{ServerURL: *serverURL, Client: httpClient},
 		Options: agent.RunOptions{
 			DeviceID:     enrollment.DeviceID,
@@ -186,6 +206,33 @@ func runAgent(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return runner.Run(ctx)
+}
+
+func buildContentScanner(bundlePath, publicKeyPath string) (*content.Scanner, error) {
+	key := make([]byte, 32)
+	var fingerprints []content.Fingerprint
+	if bundlePath != "" {
+		if publicKeyPath == "" {
+			return nil, errors.New("--fingerprint-public-key is required with --fingerprint-bundle")
+		}
+		rawKey, err := os.ReadFile(publicKeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("read fingerprint public key: %w", err)
+		}
+		decodedKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(rawKey)))
+		if err != nil || len(decodedKey) != ed25519.PublicKeySize {
+			return nil, errors.New("fingerprint public key must be base64-encoded Ed25519 key")
+		}
+		bundle, err := content.LoadSignedBundle(bundlePath, ed25519.PublicKey(decodedKey))
+		if err != nil {
+			return nil, err
+		}
+		key = bundle.HMACKey
+		fingerprints = bundle.Entries
+	} else if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("generate content evidence key: %w", err)
+	}
+	return content.NewScanner(content.ScannerOptions{HMACKey: key, Fingerprints: fingerprints})
 }
 
 func readEnrollmentToken(token, tokenFile string) (string, error) {
