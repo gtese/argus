@@ -1,9 +1,11 @@
 package spool
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,6 +29,9 @@ const (
 	maxEventsEntry  = 64
 	magicEntry      = "ARGSP001"
 	magicPending    = "ARGSP002"
+	magicStats      = "ARGSP003"
+	quarantineAge   = 7 * 24 * time.Hour
+	maxQuarantine   = int64(64 << 20)
 )
 
 type Priority string
@@ -78,6 +83,8 @@ type Store struct {
 
 	mu    sync.Mutex
 	stats Stats
+
+	pendingEntryID string
 }
 
 func Open(stateDir string, options Options) (*Store, error) {
@@ -113,6 +120,16 @@ func Open(stateDir string, options Options) (*Store, error) {
 	if err := store.recoverStats(); err != nil {
 		return nil, err
 	}
+	if err := store.cleanupIncompleteLocked(); err != nil {
+		return nil, err
+	}
+	if err := store.pruneQuarantineLocked(); err != nil {
+		return nil, err
+	}
+	_, _ = store.loadPendingLocked()
+	if err := store.enforceCapacityLocked(); err != nil {
+		return nil, err
+	}
 	return store, nil
 }
 
@@ -141,30 +158,44 @@ func (s *Store) enqueueOne(priority Priority, events []v1.Event) (string, error)
 	if err != nil {
 		return "", err
 	}
-	now := s.now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.enqueueWithIDLocked(priority, id, events, s.now().UTC()); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Store) enqueueWithIDLocked(priority Priority, id string, events []v1.Event, now time.Time) error {
+	if !isHexID(id) {
+		return errors.New("invalid spool entry id")
+	}
+	if existing, err := s.findEntryNameByIDLocked(id); err != nil {
+		return err
+	} else if existing != "" {
+		return nil
+	}
 	entry := Entry{ID: id, Priority: priority, CreatedAt: now, Events: events}
 	raw, err := json.Marshal(entry)
 	if err != nil {
-		return "", fmt.Errorf("encode spool entry: %w", err)
+		return fmt.Errorf("encode spool entry: %w", err)
 	}
 	if int64(len(raw)) > MaxEntryBytes {
-		return "", fmt.Errorf("spool entry exceeds %d bytes", MaxEntryBytes)
+		return fmt.Errorf("spool entry exceeds %d bytes", MaxEntryBytes)
 	}
-	sealed, err := seal(s.key, []byte(magicEntry), entryAAD(priority, id, now), raw)
+	sealed, err := seal(s.key, []byte(magicEntry), entryAAD(priority, id, now), raw, s.random)
 	if err != nil {
-		return "", err
+		return err
 	}
 	name := fmt.Sprintf("%s-%d-%s.sp1", priority, now.UnixNano(), id)
 	path := filepath.Join(s.entriesDir, name)
 	if err := atomicWrite(path, sealed, 0o600); err != nil {
-		return "", fmt.Errorf("persist spool entry: %w", err)
+		return fmt.Errorf("persist spool entry: %w", err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.enforceCapacityLocked(); err != nil {
-		return "", err
+		return err
 	}
-	return id, nil
+	return nil
 }
 
 // AdoptLegacyPending moves an old plaintext pending-batch.json into the
@@ -173,15 +204,29 @@ func (s *Store) AdoptLegacyPending(batch v1.Batch) error {
 	if err := batch.Validate(); err != nil {
 		return fmt.Errorf("validate legacy pending batch: %w", err)
 	}
-	id, err := s.enqueueOne(PriorityHigh, batch.Events)
+	id := legacyEntryID(batch)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending, err := s.loadPendingLocked()
 	if err != nil {
 		return err
 	}
-	if err := s.SavePending(Pending{EntryID: id, Batch: batch}); err != nil {
-		_ = s.Ack(id)
+	if pending != nil {
+		if sameBatch(pending.Batch, batch) {
+			return nil
+		}
+		return errors.New("different encrypted pending batch already exists")
+	}
+	now := s.now().UTC()
+	if len(batch.Events) > 0 && !batch.Events[0].CollectedAt.IsZero() {
+		now = batch.Events[0].CollectedAt.UTC()
+	}
+	s.pendingEntryID = id
+	if err := s.enqueueWithIDLocked(PriorityHigh, id, batch.Events, now); err != nil {
+		s.pendingEntryID = ""
 		return err
 	}
-	return nil
+	return s.savePendingLocked(Pending{EntryID: id, Batch: batch})
 }
 
 func (s *Store) HasEntries() bool {
@@ -237,18 +282,34 @@ func (s *Store) SavePending(pending Pending) error {
 	if err := pending.Batch.Validate(); err != nil {
 		return fmt.Errorf("validate pending batch: %w", err)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.savePendingLocked(pending)
+}
+
+func (s *Store) savePendingLocked(pending Pending) error {
 	raw, err := json.Marshal(pending)
 	if err != nil {
 		return fmt.Errorf("encode pending batch: %w", err)
 	}
-	sealed, err := seal(s.key, []byte(magicPending), []byte("pending"), raw)
+	sealed, err := seal(s.key, []byte(magicPending), []byte("pending"), raw, s.random)
 	if err != nil {
 		return err
 	}
-	return atomicWrite(filepath.Join(s.pendingDir, "pending.sp1"), sealed, 0o600)
+	if err := atomicWrite(filepath.Join(s.pendingDir, "pending.sp1"), sealed, 0o600); err != nil {
+		return err
+	}
+	s.pendingEntryID = pending.EntryID
+	return s.enforceCapacityLocked()
 }
 
 func (s *Store) LoadPending() (*Pending, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadPendingLocked()
+}
+
+func (s *Store) loadPendingLocked() (*Pending, error) {
 	path := filepath.Join(s.pendingDir, "pending.sp1")
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -258,35 +319,40 @@ func (s *Store) LoadPending() (*Pending, error) {
 		return nil, fmt.Errorf("stat pending batch: %w", err)
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > MaxEntryBytes+64 {
-		return nil, s.quarantinePending(path, errors.New("pending batch file is unsafe or too large"))
+		return nil, s.quarantinePendingLocked(path, errors.New("pending batch file is unsafe or too large"))
 	}
 	sealed, err := os.ReadFile(path)
 	if err != nil {
-		return nil, s.quarantinePending(path, fmt.Errorf("read pending batch: %w", err))
+		return nil, s.quarantinePendingLocked(path, fmt.Errorf("read pending batch: %w", err))
 	}
 	raw, err := open(s.key, []byte(magicPending), []byte("pending"), sealed)
 	if err != nil {
-		return nil, s.quarantinePending(path, fmt.Errorf("decrypt pending batch: %w", err))
+		return nil, s.quarantinePendingLocked(path, fmt.Errorf("decrypt pending batch: %w", err))
 	}
 	defer zero(raw)
 	var pending Pending
 	if err := json.Unmarshal(raw, &pending); err != nil {
-		return nil, s.quarantinePending(path, fmt.Errorf("decode pending batch: %w", err))
+		return nil, s.quarantinePendingLocked(path, fmt.Errorf("decode pending batch: %w", err))
 	}
 	if err := pending.Batch.Validate(); err != nil {
-		return nil, s.quarantinePending(path, fmt.Errorf("validate pending batch: %w", err))
+		return nil, s.quarantinePendingLocked(path, fmt.Errorf("validate pending batch: %w", err))
 	}
+	s.pendingEntryID = pending.EntryID
 	return &pending, nil
 }
 
 func (s *Store) ClearPending() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	err := os.Remove(filepath.Join(s.pendingDir, "pending.sp1"))
 	if errors.Is(err, os.ErrNotExist) {
+		s.pendingEntryID = ""
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("remove pending batch: %w", err)
 	}
+	s.pendingEntryID = ""
 	return syncDir(s.pendingDir)
 }
 
@@ -304,29 +370,55 @@ func (s *Store) Stats() Stats {
 func (s *Store) Capacity() int64 { return s.maxBytes }
 
 func (s *Store) enforceCapacityLocked() error {
+	if err := s.pruneQuarantineLocked(); err != nil {
+		return err
+	}
 	entries, total, err := s.measureLocked()
 	if err != nil {
 		return err
 	}
 	s.stats.Entries, s.stats.Bytes = entries, total
 	for total > s.maxBytes {
+		if removed, size, err := s.trimOldestQuarantineLocked(); err != nil {
+			return err
+		} else if removed {
+			total -= size
+			continue
+		}
 		names, err := s.entryNamesLocked()
-		if err != nil || len(names) == 0 {
+		if err != nil {
 			return err
 		}
 		victim := ""
 		for _, name := range names {
+			if strings.HasSuffix(name, "-"+s.pendingEntryID+".sp1") && s.pendingEntryID != "" {
+				continue
+			}
 			if strings.HasPrefix(name, string(PriorityLow)+"-") {
 				victim = name
 				break
 			}
 		}
 		if victim == "" {
-			victim = names[0]
+			for _, name := range names {
+				if strings.HasSuffix(name, "-"+s.pendingEntryID+".sp1") && s.pendingEntryID != "" {
+					continue
+				}
+				victim = name
+				break
+			}
+		}
+		if victim == "" {
+			return errors.New("spool capacity is occupied by a protected pending batch")
 		}
 		entry, loadErr := s.loadEntryLocked(victim)
 		if loadErr != nil {
 			s.quarantineLocked(victim, loadErr)
+			entries, total, err = s.measureLocked()
+			if err != nil {
+				return err
+			}
+			s.stats.Entries, s.stats.Bytes = entries, total
 			continue
 		}
 		info, err := os.Lstat(filepath.Join(s.entriesDir, victim))
@@ -338,13 +430,15 @@ func (s *Store) enforceCapacityLocked() error {
 		}
 		total -= info.Size()
 		s.stats.Entries--
-		s.recordDroppedLocked(entry)
+		if err := s.recordDroppedLocked(entry); err != nil {
+			return err
+		}
 	}
 	s.stats.Bytes = total
 	return syncDir(s.entriesDir)
 }
 
-func (s *Store) recordDroppedLocked(entry *Entry) {
+func (s *Store) recordDroppedLocked(entry *Entry) error {
 	count := uint64(len(entry.Events))
 	s.stats.DroppedEvents += count
 	if entry.Priority == PriorityHigh {
@@ -364,13 +458,31 @@ func (s *Store) recordDroppedLocked(entry *Entry) {
 			s.stats.NewestDroppedAt = at
 		}
 	}
+	return s.persistStatsLocked()
 }
 
 func (s *Store) recoverStats() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _, err := s.measureLocked()
-	return err
+	if err := s.loadStatsLocked(); err != nil {
+		source := filepath.Join(s.dir, "stats.sp1")
+		target := filepath.Join(s.quarantineDir, fmt.Sprintf("stats-%d.corrupt", s.now().UTC().UnixNano()))
+		if renameErr := os.Rename(source, target); renameErr != nil && !errors.Is(renameErr, os.ErrNotExist) {
+			return fmt.Errorf("quarantine corrupt spool stats: %w", renameErr)
+		}
+		_ = syncDir(s.quarantineDir)
+		_ = syncDir(s.dir)
+		s.stats = Stats{CorruptEntries: 1, LastError: err.Error()}
+		if persistErr := s.persistStatsLocked(); persistErr != nil {
+			return persistErr
+		}
+	}
+	entries, total, err := s.measureLocked()
+	if err != nil {
+		return err
+	}
+	s.stats.Entries, s.stats.Bytes = entries, total
+	return nil
 }
 
 func (s *Store) measureLocked() (int, int64, error) {
@@ -391,6 +503,24 @@ func (s *Store) measureLocked() (int, int64, error) {
 		}
 		total += info.Size()
 		valid++
+	}
+	for _, item := range mustDirEntries(s.quarantineDir) {
+		if info, statErr := os.Lstat(filepath.Join(s.quarantineDir, item.Name())); statErr == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+	}
+	for _, item := range mustDirEntries(s.pendingDir) {
+		if info, statErr := os.Lstat(filepath.Join(s.pendingDir, item.Name())); statErr == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+	}
+	for _, item := range mustDirEntries(s.entriesDir) {
+		if !strings.HasPrefix(item.Name(), ".argus-spool-") {
+			continue
+		}
+		if info, statErr := os.Lstat(filepath.Join(s.entriesDir, item.Name())); statErr == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
 	}
 	return valid, total, nil
 }
@@ -472,12 +602,12 @@ func (s *Store) quarantineLocked(name string, cause error) {
 		_ = syncDir(s.entriesDir)
 		s.stats.CorruptEntries++
 		s.stats.LastError = cause.Error()
+		_ = s.persistStatsLocked()
+		_ = s.pruneQuarantineLocked()
 	}
 }
 
-func (s *Store) quarantinePending(path string, cause error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) quarantinePendingLocked(path string, cause error) error {
 	target := filepath.Join(s.quarantineDir, fmt.Sprintf("pending-%d.corrupt", s.now().UTC().UnixNano()))
 	if err := os.Rename(path, target); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("quarantine corrupt pending batch: %w", err)
@@ -486,7 +616,183 @@ func (s *Store) quarantinePending(path string, cause error) error {
 	_ = syncDir(s.pendingDir)
 	s.stats.CorruptEntries++
 	s.stats.LastError = cause.Error()
+	s.pendingEntryID = ""
+	_ = s.persistStatsLocked()
+	_ = s.pruneQuarantineLocked()
 	return fmt.Errorf("corrupt pending batch quarantined: %w", cause)
+}
+
+type persistedStats struct {
+	DroppedEvents   uint64    `json:"dropped_events"`
+	DroppedHigh     uint64    `json:"dropped_high"`
+	DroppedLow      uint64    `json:"dropped_low"`
+	CorruptEntries  uint64    `json:"corrupt_entries"`
+	OldestDroppedAt time.Time `json:"oldest_dropped_at,omitempty"`
+	NewestDroppedAt time.Time `json:"newest_dropped_at,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+}
+
+func (s *Store) loadStatsLocked() error {
+	path := filepath.Join(s.dir, "stats.sp1")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat spool stats: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() <= 0 || info.Size() > 64<<10 {
+		return errors.New("spool stats file is unsafe or too large")
+	}
+	sealed, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read spool stats: %w", err)
+	}
+	raw, err := open(s.key, []byte(magicStats), []byte("stats"), sealed)
+	if err != nil {
+		return fmt.Errorf("decrypt spool stats: %w", err)
+	}
+	defer zero(raw)
+	var persisted persistedStats
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		return fmt.Errorf("decode spool stats: %w", err)
+	}
+	s.stats.DroppedEvents = persisted.DroppedEvents
+	s.stats.DroppedHigh = persisted.DroppedHigh
+	s.stats.DroppedLow = persisted.DroppedLow
+	s.stats.CorruptEntries = persisted.CorruptEntries
+	s.stats.OldestDroppedAt = persisted.OldestDroppedAt
+	s.stats.NewestDroppedAt = persisted.NewestDroppedAt
+	s.stats.LastError = persisted.LastError
+	return nil
+}
+
+func (s *Store) persistStatsLocked() error {
+	persisted := persistedStats{
+		DroppedEvents: s.stats.DroppedEvents, DroppedHigh: s.stats.DroppedHigh,
+		DroppedLow: s.stats.DroppedLow, CorruptEntries: s.stats.CorruptEntries,
+		OldestDroppedAt: s.stats.OldestDroppedAt, NewestDroppedAt: s.stats.NewestDroppedAt,
+		LastError: s.stats.LastError,
+	}
+	raw, err := json.Marshal(persisted)
+	if err != nil {
+		return fmt.Errorf("encode spool stats: %w", err)
+	}
+	sealed, err := seal(s.key, []byte(magicStats), []byte("stats"), raw, s.random)
+	if err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(s.dir, "stats.sp1"), sealed, 0o600)
+}
+
+func (s *Store) cleanupIncompleteLocked() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, dir := range []string{s.dir, s.entriesDir, s.quarantineDir, s.pendingDir} {
+		items, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if strings.HasPrefix(item.Name(), ".argus-spool-") {
+				if err := os.Remove(filepath.Join(dir, item.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func maxQuarantineBytes(maxBytes int64) int64 {
+	limit := maxBytes / 10
+	if limit > maxQuarantine {
+		limit = maxQuarantine
+	}
+	if limit < 1024 {
+		limit = 1024
+	}
+	return limit
+}
+
+func (s *Store) pruneQuarantineLocked() error {
+	items, err := os.ReadDir(s.quarantineDir)
+	if err != nil {
+		return err
+	}
+	type fileItem struct {
+		path  string
+		at    time.Time
+		bytes int64
+	}
+	files := make([]fileItem, 0, len(items))
+	var total int64
+	now := s.now().UTC()
+	limit := maxQuarantineBytes(s.maxBytes)
+	for _, item := range items {
+		path := filepath.Join(s.quarantineDir, item.Name())
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if now.Sub(info.ModTime()) > quarantineAge {
+			_ = os.Remove(path)
+			continue
+		}
+		files = append(files, fileItem{path: path, at: info.ModTime(), bytes: info.Size()})
+		total += info.Size()
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].at.Before(files[j].at) })
+	removed := false
+	for total > limit && len(files) > 0 {
+		_ = os.Remove(files[0].path)
+		total -= files[0].bytes
+		files = files[1:]
+		removed = true
+	}
+	if removed {
+		return syncDir(s.quarantineDir)
+	}
+	return nil
+}
+
+func (s *Store) trimOldestQuarantineLocked() (bool, int64, error) {
+	items, err := os.ReadDir(s.quarantineDir)
+	if err != nil {
+		return false, 0, err
+	}
+	type fileItem struct {
+		path  string
+		at    time.Time
+		bytes int64
+	}
+	var oldest *fileItem
+	for _, item := range items {
+		path := filepath.Join(s.quarantineDir, item.Name())
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		candidate := fileItem{path: path, at: info.ModTime(), bytes: info.Size()}
+		if oldest == nil || candidate.at.Before(oldest.at) {
+			oldest = &candidate
+		}
+	}
+	if oldest == nil {
+		return false, 0, nil
+	}
+	if err := os.Remove(oldest.path); err != nil {
+		return false, 0, err
+	}
+	if err := syncDir(s.quarantineDir); err != nil {
+		return false, 0, err
+	}
+	return true, oldest.bytes, nil
+}
+
+func mustDirEntries(path string) []os.DirEntry {
+	items, _ := os.ReadDir(path)
+	return items
 }
 
 func parseEntryName(name string) (Priority, int64, string, bool) {
@@ -506,11 +812,44 @@ func parseEntryName(name string) (Priority, int64, string, bool) {
 	return priority, at, parts[2], true
 }
 
+func legacyEntryID(batch v1.Batch) string {
+	sum := sha256.Sum256([]byte(
+		"argus-legacy-pending-v1\x00" + batch.DeviceID + "\x00" +
+			batch.BatchID + "\x00" + batch.BatchHash + "\x00" + batch.Signature,
+	))
+	return hex.EncodeToString(sum[:12])
+}
+
+func sameBatch(left, right v1.Batch) bool {
+	a, err := v1.CanonicalJSON(left)
+	if err != nil {
+		return false
+	}
+	b, err := v1.CanonicalJSON(right)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(a, b)
+}
+
+func (s *Store) findEntryNameByIDLocked(id string) (string, error) {
+	names, err := s.entryNamesLocked()
+	if err != nil {
+		return "", err
+	}
+	for _, name := range names {
+		if strings.HasSuffix(name, "-"+id+".sp1") {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
 func entryAAD(priority Priority, id string, at time.Time) []byte {
 	return []byte(magicEntry + "|" + string(priority) + "|" + id + "|" + strconv.FormatInt(at.UnixNano(), 10))
 }
 
-func seal(key, magic, aad, plaintext []byte) ([]byte, error) {
+func seal(key, magic, aad, plaintext []byte, random io.Reader) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -520,7 +859,7 @@ func seal(key, magic, aad, plaintext []byte) ([]byte, error) {
 		return nil, err
 	}
 	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+	if _, err := io.ReadFull(random, nonce); err != nil {
 		return nil, err
 	}
 	out := make([]byte, 0, len(magic)+len(nonce)+len(plaintext)+gcm.Overhead())

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
@@ -85,6 +86,11 @@ func (r *Runner) migrateLegacyPending() error {
 		return err
 	}
 	if pending != nil {
+		left, leftErr := v1.CanonicalJSON(*legacy)
+		right, rightErr := v1.CanonicalJSON(pending.Batch)
+		if leftErr == nil && rightErr == nil && bytes.Equal(left, right) {
+			return r.Store.ClearPendingBatch()
+		}
 		return fmt.Errorf("both encrypted and legacy pending batches exist")
 	}
 	first := legacy.Events[0].Sequence

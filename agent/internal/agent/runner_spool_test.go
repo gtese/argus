@@ -134,3 +134,37 @@ func TestRunnerSpoolMigratesLegacyPlaintextPending(t *testing.T) {
 		t.Fatal("migrated entry remains after acknowledgement")
 	}
 }
+
+func TestRunnerSpoolRecoversCrashAfterEncryptedPendingBeforeLegacyCleanup(t *testing.T) {
+	sender := &recordingSender{}
+	runner, encrypted, store := spoolTestRunner(t, sender)
+	legacy, err := BuildBatch(testSnapshot(), 1, "", runner.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePendingBatch(legacy); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash after the encrypted pending batch was persisted but
+	// before the plaintext legacy file was removed.
+	if err := encrypted.AdoptLegacyPending(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.migrateLegacyPending(); err != nil {
+		t.Fatalf("migrateLegacyPending() after crash = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store.Dir, "pending-batch.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy pending file remains after recovery: %v", err)
+	}
+	replayed, err := runner.SendOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.batches) != 1 || !reflect.DeepEqual(sender.batches[0], legacy) ||
+		!reflect.DeepEqual(replayed, legacy) {
+		t.Fatal("recovered legacy pending batch was not replayed exactly")
+	}
+	if encrypted.Stats().Entries != 0 {
+		t.Fatalf("entry remains after acknowledgement: %+v", encrypted.Stats())
+	}
+}
