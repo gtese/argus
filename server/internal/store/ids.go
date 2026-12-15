@@ -15,3 +15,5 @@ func newUUID() (string, error) {
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
 		buf[0:4], buf[4:6], buf[6:8], buf[8:10], buf[10:16]), nil
 }
+
+func NewID() (string, error) { return newUUID() }

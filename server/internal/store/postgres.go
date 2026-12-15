@@ -55,6 +55,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{1, "migrations/0001_init.sql"},
 		{2, "migrations/0002_destination_rules_alerts_oidc.sql"},
 		{3, "migrations/0003_phase2_integrity_fixes.sql"},
+		{4, "migrations/0004_content_fingerprints_archive.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -226,6 +227,11 @@ func (s *Postgres) ListDevices(ctx context.Context) ([]Device, error) {
 }
 
 func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Batch, receivedAt time.Time) (AcceptResult, error) {
+	for _, event := range batch.Events {
+		if err := ValidateContentMatch(event); err != nil {
+			return AcceptResult{}, err
+		}
+	}
 	chainHash, err := v1.ChainHash(batch.PrevChainHash, batch.Events)
 	if err != nil || chainHash != batch.BatchHash {
 		return AcceptResult{}, ErrChainMismatch
@@ -326,6 +332,11 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		inserted += int(tag.RowsAffected())
 		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
 			if err := upsertExternalAlertTx(ctx, tx, storedEvent, alertObservedAt(storedEvent, receivedAt)); err != nil {
+				return AcceptResult{}, err
+			}
+		}
+		if storedEvent.Kind == v1.EventKindContentMatch {
+			if err := upsertContentAlertTx(ctx, tx, storedEvent, alertObservedAt(storedEvent, receivedAt)); err != nil {
 				return AcceptResult{}, err
 			}
 		}

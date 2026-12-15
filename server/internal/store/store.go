@@ -15,6 +15,7 @@ var (
 	ErrChainMismatch     = errors.New("device chain mismatch")
 	ErrConflict          = errors.New("conflict")
 	ErrInvalidTransition = errors.New("invalid alert transition")
+	ErrInvalidEvidence   = errors.New("invalid content evidence")
 )
 
 type LocalAdmin struct {

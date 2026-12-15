@@ -15,8 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gtese/argus/server/internal/archive"
 	"github.com/gtese/argus/server/internal/auth"
 	"github.com/gtese/argus/server/internal/config"
+	"github.com/gtese/argus/server/internal/fingerprint"
 	"github.com/gtese/argus/server/internal/httpapi"
 	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
@@ -115,6 +117,27 @@ func runServer() error {
 	service := httpapi.Service{
 		Store: repository, Sessions: codec, Issuer: issuer, AllowedOrigin: cfg.AllowedOrigin,
 	}
+	if cfg.FingerprintPublicKey != "" {
+		service.Fingerprints, err = fingerprint.NewVerifier(cfg.FingerprintPublicKey)
+		if err != nil {
+			return fmt.Errorf("load fingerprint verifier: %w", err)
+		}
+	}
+	var archiveManager *archive.Manager
+	if cfg.ArchiveConfigured() {
+		archiveManager, err = archive.NewManager(repository, archive.Config{
+			Directory:        cfg.ArchiveDirectory,
+			EncryptionKey:    cfg.ArchiveEncryptionKey,
+			SigningKey:       cfg.ArchiveSigningKey,
+			OnlineRetention:  time.Duration(cfg.ArchiveOnlineDays) * 24 * time.Hour,
+			ArchiveRetention: time.Duration(cfg.ArchiveRetentionDays) * 24 * time.Hour,
+			BatchSize:        cfg.ArchiveBatchSize, DryRun: cfg.ArchiveDryRun,
+		})
+		if err != nil {
+			return fmt.Errorf("initialize archive worker: %w", err)
+		}
+		service.Archive = archiveManager
+	}
 	if cfg.OIDCEnabled {
 		service.OIDC = argusoidc.NewManager(argusoidc.Config{
 			Issuer: cfg.OIDCIssuer, ClientID: cfg.OIDCClientID,
@@ -142,6 +165,28 @@ func runServer() error {
 	}()
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, syscall.SIGINT, syscall.SIGTERM)
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	defer stopWorkers()
+	if archiveManager != nil {
+		go func() {
+			ticker := time.NewTicker(cfg.ArchiveInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-workerCtx.Done():
+					return
+				case <-ticker.C:
+					run, runErr := archiveManager.Run(workerCtx, nil)
+					if runErr != nil {
+						log.Printf("argus archive run failed: %v", runErr)
+					} else {
+						log.Printf("argus archive run %s: segments=%d events=%d purged=%d dry_run=%t",
+							run.Status, run.Segments, run.EventsArchived, run.SegmentsPurged, run.DryRun)
+					}
+				}
+			}
+		}()
+	}
 	select {
 	case err := <-errs:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {

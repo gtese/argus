@@ -10,23 +10,32 @@ import (
 )
 
 type Config struct {
-	ListenAddr        string
-	AdminAddr         string
-	AgentAddr         string
-	DatabaseURL       string
-	AdminUsername     string
-	AdminPasswordHash string
-	SessionSecret     string
-	SessionTTL        time.Duration
-	CACert            string
-	CAKey             string
-	CARootCert        string
-	AllowedOrigin     string
-	OIDCEnabled       bool
-	OIDCIssuer        string
-	OIDCClientID      string
-	OIDCClientSecret  string
-	OIDCRedirectURL   string
+	ListenAddr           string
+	AdminAddr            string
+	AgentAddr            string
+	DatabaseURL          string
+	AdminUsername        string
+	AdminPasswordHash    string
+	SessionSecret        string
+	SessionTTL           time.Duration
+	CACert               string
+	CAKey                string
+	CARootCert           string
+	AllowedOrigin        string
+	OIDCEnabled          bool
+	OIDCIssuer           string
+	OIDCClientID         string
+	OIDCClientSecret     string
+	OIDCRedirectURL      string
+	FingerprintPublicKey string
+	ArchiveDirectory     string
+	ArchiveEncryptionKey string
+	ArchiveSigningKey    string
+	ArchiveOnlineDays    int
+	ArchiveRetentionDays int
+	ArchiveInterval      time.Duration
+	ArchiveBatchSize     int
+	ArchiveDryRun        bool
 }
 
 func Load(getenv func(string) string) (Config, error) {
@@ -76,6 +85,38 @@ func Load(getenv func(string) string) (Config, error) {
 	if oidcRedirect == "" {
 		oidcRedirect = "https://sec.tri.local/api/v1/auth/oidc/callback"
 	}
+	archiveOnlineDays, err := positiveIntEnv(getenv, "ARGUS_ARCHIVE_ONLINE_DAYS", 30)
+	if err != nil {
+		return Config{}, err
+	}
+	archiveRetentionDays, err := positiveIntEnv(getenv, "ARGUS_ARCHIVE_RETENTION_DAYS", 180)
+	if err != nil {
+		return Config{}, err
+	}
+	if archiveRetentionDays <= archiveOnlineDays {
+		return Config{}, fmt.Errorf("ARGUS_ARCHIVE_RETENTION_DAYS must exceed ARGUS_ARCHIVE_ONLINE_DAYS")
+	}
+	archiveBatchSize, err := positiveIntEnv(getenv, "ARGUS_ARCHIVE_BATCH_SIZE", 5000)
+	if err != nil {
+		return Config{}, err
+	}
+	if archiveBatchSize > 50000 {
+		return Config{}, fmt.Errorf("ARGUS_ARCHIVE_BATCH_SIZE must not exceed 50000")
+	}
+	archiveInterval := time.Hour
+	if raw := strings.TrimSpace(getenv("ARGUS_ARCHIVE_INTERVAL")); raw != "" {
+		archiveInterval, err = time.ParseDuration(raw)
+		if err != nil || archiveInterval < time.Minute {
+			return Config{}, fmt.Errorf("ARGUS_ARCHIVE_INTERVAL must be a duration of at least 1m")
+		}
+	}
+	archiveDryRun := false
+	if raw := strings.TrimSpace(getenv("ARGUS_ARCHIVE_DRY_RUN")); raw != "" {
+		archiveDryRun, err = strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("ARGUS_ARCHIVE_DRY_RUN: %w", err)
+		}
+	}
 	return Config{
 		ListenAddr: adminAddr, AdminAddr: adminAddr, AgentAddr: agentAddr,
 		DatabaseURL:   strings.TrimSpace(getenv("ARGUS_DATABASE_URL")),
@@ -87,7 +128,29 @@ func Load(getenv func(string) string) (Config, error) {
 		AllowedOrigin: allowedOrigin,
 		OIDCEnabled:   oidcEnabled, OIDCIssuer: oidcIssuer, OIDCClientID: oidcClientID,
 		OIDCClientSecret: getenv("ARGUS_OIDC_CLIENT_SECRET"), OIDCRedirectURL: oidcRedirect,
+		FingerprintPublicKey: strings.TrimSpace(getenv("ARGUS_FINGERPRINT_PUBLIC_KEY")),
+		ArchiveDirectory:     strings.TrimSpace(getenv("ARGUS_ARCHIVE_DIR")),
+		ArchiveEncryptionKey: strings.TrimSpace(getenv("ARGUS_ARCHIVE_ENCRYPTION_KEY")),
+		ArchiveSigningKey:    strings.TrimSpace(getenv("ARGUS_ARCHIVE_SIGNING_KEY")),
+		ArchiveOnlineDays:    archiveOnlineDays, ArchiveRetentionDays: archiveRetentionDays,
+		ArchiveInterval: archiveInterval, ArchiveBatchSize: archiveBatchSize, ArchiveDryRun: archiveDryRun,
 	}, nil
+}
+
+func positiveIntEnv(getenv func(string) string, name string, fallback int) (int, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return value, nil
+}
+
+func (c Config) ArchiveConfigured() bool {
+	return c.ArchiveDirectory != "" && c.ArchiveEncryptionKey != "" && c.ArchiveSigningKey != ""
 }
 
 func validateLoopback(name, addr string, getenv func(string) string) error {
@@ -131,6 +194,15 @@ func (c Config) ValidateServer() error {
 		if err := validateHTTPSURL("ARGUS_OIDC_REDIRECT_URL", c.OIDCRedirectURL); err != nil {
 			return err
 		}
+	}
+	archiveParts := 0
+	for _, value := range []string{c.ArchiveDirectory, c.ArchiveEncryptionKey, c.ArchiveSigningKey} {
+		if value != "" {
+			archiveParts++
+		}
+	}
+	if archiveParts != 0 && archiveParts != 3 {
+		return fmt.Errorf("ARGUS_ARCHIVE_DIR, ARGUS_ARCHIVE_ENCRYPTION_KEY, and ARGUS_ARCHIVE_SIGNING_KEY must be configured together")
 	}
 	return nil
 }

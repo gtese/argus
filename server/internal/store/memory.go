@@ -22,34 +22,41 @@ type memoryChain struct {
 }
 
 type MemoryStore struct {
-	mu          sync.Mutex
-	admins      map[string]LocalAdmin
-	sessions    map[string]Session
-	tokens      map[string]EnrollmentToken
-	devices     map[string]Device
-	batches     map[string]memoryBatch
-	chains      map[string]memoryChain
-	events      []EventRecord
-	eventIDs    map[string]struct{}
-	audits      []AuditRecord
-	rules       map[string]DestinationRule
-	alerts      map[string]Alert
-	alertOrder  []string
-	transitions []AlertTransition
-	unavailable error
+	mu               sync.Mutex
+	admins           map[string]LocalAdmin
+	sessions         map[string]Session
+	tokens           map[string]EnrollmentToken
+	devices          map[string]Device
+	batches          map[string]memoryBatch
+	chains           map[string]memoryChain
+	events           []EventRecord
+	eventIDs         map[string]struct{}
+	audits           []AuditRecord
+	rules            map[string]DestinationRule
+	alerts           map[string]Alert
+	alertOrder       []string
+	transitions      []AlertTransition
+	fingerprints     map[string]FingerprintBundle
+	fingerprintOrder []string
+	archives         map[string]ArchiveSegment
+	archiveOrder     []string
+	archiveRuns      []ArchiveRun
+	unavailable      error
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		admins:   make(map[string]LocalAdmin),
-		sessions: make(map[string]Session),
-		tokens:   make(map[string]EnrollmentToken),
-		devices:  make(map[string]Device),
-		batches:  make(map[string]memoryBatch),
-		chains:   make(map[string]memoryChain),
-		eventIDs: make(map[string]struct{}),
-		rules:    make(map[string]DestinationRule),
-		alerts:   make(map[string]Alert),
+		admins:       make(map[string]LocalAdmin),
+		sessions:     make(map[string]Session),
+		tokens:       make(map[string]EnrollmentToken),
+		devices:      make(map[string]Device),
+		batches:      make(map[string]memoryBatch),
+		chains:       make(map[string]memoryChain),
+		eventIDs:     make(map[string]struct{}),
+		rules:        make(map[string]DestinationRule),
+		alerts:       make(map[string]Alert),
+		fingerprints: make(map[string]FingerprintBundle),
+		archives:     make(map[string]ArchiveSegment),
 	}
 }
 
@@ -162,6 +169,11 @@ func (m *MemoryStore) ListDevices(context.Context) ([]Device, error) {
 }
 
 func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.Batch, receivedAt time.Time) (AcceptResult, error) {
+	for _, event := range batch.Events {
+		if err := ValidateContentMatch(event); err != nil {
+			return AcceptResult{}, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	chainHash, err := v1.ChainHash(batch.PrevChainHash, batch.Events)
@@ -207,6 +219,9 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
 			m.observeExternal(storedEvent, alertObservedAt(storedEvent, receivedAt))
 		}
+		if storedEvent.Kind == v1.EventKindContentMatch {
+			m.observeContent(storedEvent, alertObservedAt(storedEvent, receivedAt))
+		}
 	}
 	m.chains[deviceID] = memoryChain{lastHash: batch.BatchHash, lastSequence: last}
 	if device, ok := m.devices[deviceID]; ok {
@@ -240,6 +255,47 @@ func (m *MemoryStore) observeExternal(event v1.Event, now time.Time) {
 	alert := newExternalAlert(id, key, event, actor, process, now)
 	m.alerts[id] = alert
 	m.alertOrder = append(m.alertOrder, id)
+}
+
+func (m *MemoryStore) observeContent(event v1.Event, now time.Time) {
+	actor, process := "", ""
+	if event.Actor != nil {
+		actor = event.Actor.Username
+		if actor == "" {
+			actor = "uid:" + uintString(event.Actor.EUID)
+		}
+	}
+	if event.Process != nil {
+		process = event.Process.Executable
+	}
+	key := contentDedupeKey(event)
+	for id, alert := range m.alerts {
+		if alert.DedupeKey == key && alert.Kind == "content_match" && alert.Status != "closed" && !alert.LastSeenAt.Before(now.Add(-5*time.Minute)) {
+			alert.LastSeenAt = now
+			alert.OccurrenceCount++
+			alert.LastEventID = event.ID
+			alert.UpdatedAt = now
+			m.alerts[id] = alert
+			return
+		}
+	}
+	id := event.ID
+	m.alerts[id] = newContentAlert(id, key, event, actor, process, now)
+	m.alertOrder = append(m.alertOrder, id)
+}
+
+func uintString(value uint32) string {
+	if value == 0 {
+		return "0"
+	}
+	var buf [10]byte
+	i := len(buf)
+	for value > 0 {
+		i--
+		buf[i] = byte('0' + value%10)
+		value /= 10
+	}
+	return string(buf[i:])
 }
 
 func (m *MemoryStore) ListEvents(_ context.Context, deviceID string, limit int) ([]EventRecord, error) {

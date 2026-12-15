@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -297,5 +298,69 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	}
 	if retainedLastEvent != nil {
 		t.Fatalf("alert last_event_id after event deletion = %q, want NULL", *retainedLastEvent)
+	}
+
+	contentID := "0190f5be-6c00-7004-8000-" + fmt.Sprintf("%012x", now.UnixNano())[:12]
+	contentEvent := v1.Event{
+		ID: contentID, SchemaVersion: v1.SchemaVersion, DeviceID: device.ID,
+		Sequence: 10, CollectedAt: now.Add(2 * time.Hour), ClockTrust: v1.ClockTrustReliable,
+		Kind: v1.EventKindContentMatch, Host: v1.Host{Hostname: device.Hostname, IP: device.IP},
+		Actor:   &v1.Actor{Username: "alice", UID: 1000, EUID: 1000},
+		Process: &v1.Process{PPID: 1, PID: 100, Executable: "/usr/bin/curl"},
+		Flow:    &v1.Flow{DestinationIP: "93.184.216.34", DestinationPort: 443, Protocol: "tcp", Domain: "example.com"},
+		Content: &v1.ContentEvidence{
+			Visibility: v1.VisibilityScanned, RuleIDs: []string{"private-key-pem"},
+			ContentType: "private_key", MatchCount: 1, MaskedHash: "hmac-sha256:" + fmt.Sprintf("%064x", now.UnixNano()),
+		},
+		Attributes: map[string]string{"tool": "curl"},
+	}
+	contentHash, err := v1.ChainHash(delayedHash, []v1.Event{contentEvent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.AcceptBatch(ctx, device.ID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "content-" + suffix, DeviceID: device.ID,
+		PrevChainHash: delayedHash, BatchHash: contentHash, Signature: "test-signature",
+		Events: []v1.Event{contentEvent},
+	}, now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var contentSeverity, contentMessage string
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT severity, message FROM alerts
+		WHERE device_id=$1::uuid AND kind='content_match' ORDER BY created_at DESC LIMIT 1`,
+		device.ID).Scan(&contentSeverity, &contentMessage); err != nil {
+		t.Fatal(err)
+	}
+	if contentSeverity != "critical" || !strings.Contains(contentMessage, "private-key-pem") {
+		t.Fatalf("content alert severity=%q message=%q", contentSeverity, contentMessage)
+	}
+
+	fingerprintID := "0190f5be-6c00-7005-8000-" + fmt.Sprintf("%012x", now.UnixNano())[:12]
+	bundle := FingerprintBundle{
+		ID: fingerprintID, Version: "2026.12.integration." + suffix, KeyID: "fp-key-" + suffix,
+		Algorithm: "hmac-sha256-cdc-v1", IssuedAt: now,
+		Digests:     []string{fmt.Sprintf("%064x", now.UnixNano()), fmt.Sprintf("%064x", now.UnixNano()+1)},
+		DigestCount: 2, PayloadSHA256: fmt.Sprintf("%064x", now.UnixNano()+2),
+		Signature: "test-signature", ImportedBy: adminName, ImportedAt: now,
+	}
+	if err := repository.SaveFingerprintBundle(ctx, bundle); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.SaveFingerprintBundle(ctx, bundle); err != ErrConflict {
+		t.Fatalf("duplicate SaveFingerprintBundle error = %v, want ErrConflict", err)
+	}
+	currentBundle, err := repository.CurrentFingerprintBundle(ctx)
+	if err != nil || currentBundle.Version != bundle.Version || len(currentBundle.Digests) != 2 {
+		t.Fatalf("CurrentFingerprintBundle = %#v, %v", currentBundle, err)
+	}
+	listedBundles, err := repository.ListFingerprintBundles(ctx, 10)
+	if err != nil || len(listedBundles) == 0 {
+		t.Fatalf("ListFingerprintBundles = %#v, %v", listedBundles, err)
+	}
+	for _, listed := range listedBundles {
+		if len(listed.Digests) != 0 {
+			t.Fatalf("admin bundle listing exposed digests: %#v", listed)
+		}
 	}
 }

@@ -1,0 +1,63 @@
+# Argus control plane
+
+The control plane runs on loopback listeners behind Nginx:
+
+- `127.0.0.1:8080` — administrator API;
+- `127.0.0.1:8081` — enrollment, event and fingerprint APIs.
+
+## Phase 3 configuration
+
+`ARGUS_FINGERPRINT_PUBLIC_KEY` enables signed digest-only fingerprint bundle
+import. It is the 32-byte Ed25519 public key encoded as hex or base64.
+
+The archive worker is enabled only when all three values are present:
+
+- `ARGUS_ARCHIVE_DIR` — private archive directory, mode `0700`;
+- `ARGUS_ARCHIVE_ENCRYPTION_KEY` — 32-byte AES-256 key, hex or base64;
+- `ARGUS_ARCHIVE_SIGNING_KEY` — 32-byte Ed25519 seed, hex or base64.
+
+Optional values:
+
+- `ARGUS_ARCHIVE_ONLINE_DAYS` (default `30`);
+- `ARGUS_ARCHIVE_RETENTION_DAYS` (default `180`);
+- `ARGUS_ARCHIVE_INTERVAL` (default `1h`);
+- `ARGUS_ARCHIVE_BATCH_SIZE` (default `5000`, maximum `50000`);
+- `ARGUS_ARCHIVE_DRY_RUN` (default `false`).
+
+Archive files use zstd compression, AES-256-GCM encryption, Ed25519
+signatures, a ciphertext SHA-256 and a chain hash that binds each segment to
+its predecessor. A segment is verified before the source events are deleted.
+Encryption and signing keys must be generated independently and stored
+outside PostgreSQL.
+
+## Fingerprint bundle signing
+
+A bundle is an Ed25519-signed JSON object containing `version`, `key_id`,
+`algorithm: "hmac-sha256-cdc-v1"`, `issued_at`, `digests` and `signature`.
+Each digest is a lowercase 64-character HMAC-SHA-256 value. The signature is
+base64 over the following UTF-8 bytes (LF after every line):
+
+```text
+argus-fingerprint-bundle-v1
+<version>
+<key_id>
+<algorithm>
+<issued_at in UTC RFC3339Nano>
+<sorted unique digests joined by LF>
+```
+
+The administrator import/list responses never return digest values.
+Verified agents fetch the current bundle from the mTLS-only endpoint
+`/agent/v1/fingerprints/current`.
+
+## Administrator APIs
+
+- `GET /api/v1/fingerprints`
+- `POST /api/v1/fingerprints/import`
+- `GET /api/v1/archive/status`
+- `GET /api/v1/archive/segments`
+- `POST /api/v1/archive/run` (`{"dry_run": bool}`)
+- `POST /api/v1/archive/{id}/verify`
+
+All mutation requests retain exact `Origin` enforcement and write an audit
+record.

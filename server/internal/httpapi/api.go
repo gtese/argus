@@ -22,7 +22,9 @@ import (
 	"time"
 
 	v1 "github.com/gtese/argus/contracts/v1"
+	"github.com/gtese/argus/server/internal/archive"
 	"github.com/gtese/argus/server/internal/auth"
+	"github.com/gtese/argus/server/internal/fingerprint"
 	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
 	"github.com/gtese/argus/server/internal/store"
@@ -37,6 +39,8 @@ type Service struct {
 	OfflineAfter  time.Duration
 	AllowedOrigin string
 	OIDC          *argusoidc.Manager
+	Fingerprints  *fingerprint.Verifier
+	Archive       *archive.Manager
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -67,6 +71,12 @@ func NewAdminHandler(service Service) http.Handler {
 	mux.HandleFunc("GET /api/v1/alerts", s.requireSession(s.listAlerts))
 	mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.requireSession(s.acknowledgeAlert))
 	mux.HandleFunc("POST /api/v1/alerts/{id}/close", s.requireSession(s.closeAlert))
+	mux.HandleFunc("GET /api/v1/fingerprints", s.requireSession(s.listFingerprintBundles))
+	mux.HandleFunc("POST /api/v1/fingerprints/import", s.requireSession(s.importFingerprintBundle))
+	mux.HandleFunc("GET /api/v1/archive/status", s.requireSession(s.archiveStatus))
+	mux.HandleFunc("GET /api/v1/archive/segments", s.requireSession(s.listArchiveSegments))
+	mux.HandleFunc("POST /api/v1/archive/run", s.requireSession(s.runArchive))
+	mux.HandleFunc("POST /api/v1/archive/{id}/verify", s.requireSession(s.verifyArchiveSegment))
 	return securityHeaders(s.originGuard(mux))
 }
 
@@ -76,6 +86,7 @@ func NewAgentHandler(service Service) http.Handler {
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("POST /agent/v1/enroll", s.enroll)
 	mux.HandleFunc("POST /agent/v1/events", s.ingest)
+	mux.HandleFunc("GET /agent/v1/fingerprints/current", s.currentFingerprintBundle)
 	return securityHeaders(mux)
 }
 
@@ -691,6 +702,12 @@ func (s *server) ingest(w http.ResponseWriter, r *http.Request) {
 	if err := v1.VerifyBatchSignature(device.PublicKeyPEM, batch.BatchHash, batch.Signature); err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_signature", "batch signature is invalid")
 		return
+	}
+	for _, event := range batch.Events {
+		if err := store.ValidateContentMatch(event); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_content_evidence", "content evidence must contain only safe rule and digest metadata")
+			return
+		}
 	}
 	result, err := s.Store.AcceptBatch(r.Context(), clientID, batch, s.Now())
 	if err != nil {
