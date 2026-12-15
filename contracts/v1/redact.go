@@ -61,17 +61,48 @@ func RedactArgs(args []string) []string {
 }
 
 func redactPEMArgument(arg string) (string, bool) {
-	start := strings.Index(arg, "-----BEGIN ")
-	headerTail := arg[start+len("-----BEGIN "):]
-	headerClose := strings.Index(headerTail, "-----")
-	headerEnd := start + len("-----BEGIN ") + headerClose + len("-----")
+	var out strings.Builder
+	rest := arg
+	for {
+		beginStart := strings.Index(rest, "-----BEGIN ")
+		if beginStart < 0 {
+			out.WriteString(rest)
+			return out.String(), false
+		}
 
-	endOffset := strings.Index(arg[headerEnd:], "-----END ")
-	if endOffset < 0 {
-		return arg[:headerEnd], true
+		headerValueStart := beginStart + len("-----BEGIN ")
+		headerClose := strings.Index(rest[headerValueStart:], "-----")
+		if headerClose < 0 {
+			out.WriteString(rest)
+			return out.String(), false
+		}
+		headerEnd := headerValueStart + headerClose + len("-----")
+		header := rest[beginStart:headerEnd]
+		if !strings.HasSuffix(header, "PRIVATE KEY-----") {
+			out.WriteString(rest[:headerEnd])
+			rest = rest[headerEnd:]
+			continue
+		}
+
+		out.WriteString(rest[:headerEnd])
+		endOffset := strings.Index(rest[headerEnd:], "-----END ")
+		if endOffset < 0 {
+			out.WriteString("\n[REDACTED]")
+			return out.String(), true
+		}
+		endStart := headerEnd + endOffset
+		endValueStart := endStart + len("-----END ")
+		endClose := strings.Index(rest[endValueStart:], "-----")
+		if endClose < 0 {
+			out.WriteString("\n[REDACTED]")
+			return out.String(), true
+		}
+		endEnd := endValueStart + endClose + len("-----")
+
+		out.WriteString("\n[REDACTED]\n")
+		out.WriteString(rest[endStart:endEnd])
+		rest = rest[endEnd:]
 	}
-	endStart := headerEnd + endOffset
-	return arg[:headerEnd] + "\n[REDACTED]\n" + arg[endStart:], false
 }
 
 func isSensitiveQueryName(name string) bool {

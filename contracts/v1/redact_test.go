@@ -41,6 +41,24 @@ func TestRedactArgsRedactsInlinePEMBody(t *testing.T) {
 	}
 }
 
+func TestRedactArgsRedactsMultipleInlinePEMBodies(t *testing.T) {
+	const privateKeys = "prefix -----BEGIN PRIVATE KEY-----\nSECRET-ONE\n-----END PRIVATE KEY-----\n" +
+		"-----BEGIN RSA PRIVATE KEY-----\nSECRET-TWO\n-----END RSA PRIVATE KEY----- suffix"
+	got := RedactArgs([]string{"tool", privateKeys})
+
+	for _, secret := range []string{"SECRET-ONE", "SECRET-TWO"} {
+		if strings.Contains(got[1], secret) {
+			t.Fatalf("inline PEM secret %q leaked: %#v", secret, got[1])
+		}
+	}
+	if count := strings.Count(got[1], "[REDACTED]"); count != 2 {
+		t.Fatalf("redacted block count = %d, want 2: %#v", count, got[1])
+	}
+	if !strings.HasPrefix(got[1], "prefix ") || !strings.HasSuffix(got[1], " suffix") {
+		t.Fatalf("non-secret surrounding text changed: %#v", got[1])
+	}
+}
+
 func TestRedactArgsRedactsPasswordLikeURLQueryNames(t *testing.T) {
 	got := RedactArgs([]string{"curl", "https://x.test/a?Password=hunter2&Passphrase=open-sesame&Authorization=Bearer-token&visible=yes"})
 
