@@ -1,0 +1,173 @@
+package agent
+
+import (
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gtese/argus/agent/internal/inventory"
+	v1 "github.com/gtese/argus/contracts/v1"
+)
+
+type RunOptions struct {
+	DeviceID     string
+	AgentVersion string
+	Interval     time.Duration
+	Key          *ecdsa.PrivateKey
+	Now          func() time.Time
+}
+
+func BuildBatch(snapshot inventory.Snapshot, sequence uint64, previousHash string, options RunOptions) (v1.Batch, error) {
+	if sequence == 0 {
+		return v1.Batch{}, errors.New("sequence must be positive")
+	}
+	if options.DeviceID == "" || options.Key == nil {
+		return v1.Batch{}, errors.New("device ID and signing key are required")
+	}
+	nowFn := options.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	trust := v1.ClockTrustUnreliable
+	if snapshot.NTPSynchronized {
+		trust = v1.ClockTrustReliable
+	}
+	events := snapshotEvents(snapshot, options.DeviceID, sequence, now, trust, options)
+	batch := v1.Batch{
+		SchemaVersion: v1.SchemaVersion,
+		BatchID:       newID(now),
+		DeviceID:      options.DeviceID,
+		PrevChainHash: previousHash,
+		Events:        events,
+	}
+	if err := batch.Validate(); err != nil {
+		return v1.Batch{}, fmt.Errorf("validate batch: %w", err)
+	}
+	hash, err := v1.ChainHash(previousHash, events)
+	if err != nil {
+		return v1.Batch{}, fmt.Errorf("compute chain hash: %w", err)
+	}
+	batch.BatchHash = hash
+	signature, err := SignBatchHash(options.Key, hash)
+	if err != nil {
+		return v1.Batch{}, err
+	}
+	batch.Signature = signature
+	return batch, nil
+}
+
+func snapshotEvents(snapshot inventory.Snapshot, deviceID string, sequence uint64, now time.Time, trust v1.ClockTrust, options RunOptions) []v1.Event {
+	host := v1.Host{Hostname: snapshot.Hostname, IP: snapshot.IP}
+	next := func(kind v1.EventKind, attributes map[string]string) v1.Event {
+		event := v1.Event{
+			ID:            newID(now),
+			SchemaVersion: v1.SchemaVersion,
+			DeviceID:      deviceID,
+			Sequence:      sequence,
+			CollectedAt:   now,
+			ClockTrust:    trust,
+			Kind:          kind,
+			Host:          host,
+			Attributes:    attributes,
+		}
+		sequence++
+		return event
+	}
+	intervalSeconds := int64(options.Interval / time.Second)
+	if intervalSeconds < 1 {
+		intervalSeconds = 1
+	}
+	events := []v1.Event{
+		next(v1.EventKindClientHeartbeat, map[string]string{
+			"agent_version":      options.AgentVersion,
+			"interval_seconds":   strconv.FormatInt(intervalSeconds, 10),
+			"ntp_synchronized":   strconv.FormatBool(snapshot.NTPSynchronized),
+			"reboot_required":    strconv.FormatBool(snapshot.RebootRequired),
+			"os_name":            snapshot.OSName,
+			"os_version":         snapshot.OSVersion,
+			"kernel_version":     snapshot.KernelVersion,
+			"installed_packages": strconv.Itoa(snapshot.InstalledPackages),
+			"available_updates":  strconv.Itoa(snapshot.AvailableUpdates),
+			"update_check":       snapshot.UpdateCheck,
+			"mounts":             formatMounts(snapshot.Mounts),
+		}),
+		next(v1.EventKindInventorySudo, map[string]string{
+			"uid_zero_accounts": strings.Join(snapshot.UIDZeroAccounts, ","),
+			"sudo_members":      strings.Join(snapshot.SudoMembers, ","),
+			"sudoers_files":     strconv.Itoa(snapshot.SudoersFiles),
+			"sudoers_digest":    snapshot.SudoersDigest,
+		}),
+		next(v1.EventKindInventoryFW, map[string]string{
+			"service_active":  snapshot.Firewall.ServiceActive,
+			"zone":            snapshot.Firewall.Zone,
+			"target":          snapshot.Firewall.Target,
+			"services":        strings.Join(snapshot.Firewall.Services, ","),
+			"ports":           strings.Join(snapshot.Firewall.Ports, ","),
+			"rich_rule_count": strconv.Itoa(snapshot.Firewall.RichRuleCount),
+			"rule_engine":     snapshot.Firewall.RuleEngine,
+			"rule_count":      strconv.Itoa(snapshot.Firewall.RuleCount),
+		}),
+		next(v1.EventKindInventoryPatch, map[string]string{
+			"installed_packages": strconv.Itoa(snapshot.InstalledPackages),
+			"available_updates":  strconv.Itoa(snapshot.AvailableUpdates),
+			"update_check":       snapshot.UpdateCheck,
+			"reboot_required":    strconv.FormatBool(snapshot.RebootRequired),
+			"kernel_version":     snapshot.KernelVersion,
+		}),
+	}
+	return events
+}
+
+func formatMounts(mounts []inventory.Mount) string {
+	var pairs []string
+	for _, mount := range mounts {
+		pairs = append(pairs, mount.Target+":"+mount.FSType)
+	}
+	return strings.Join(pairs, ",")
+}
+
+func SignBatchHash(key *ecdsa.PrivateKey, batchHash string) (string, error) {
+	digest, err := hex.DecodeString(batchHash)
+	if err != nil || len(digest) != sha256.Size {
+		return "", errors.New("batch hash must be 64 hex characters")
+	}
+	signature, err := ecdsa.SignASN1(rand.Reader, key, digest)
+	if err != nil {
+		return "", fmt.Errorf("sign batch hash: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(signature), nil
+}
+
+func VerifyBatchSignature(key *ecdsa.PublicKey, batch v1.Batch) bool {
+	digest, err := hex.DecodeString(batch.BatchHash)
+	if err != nil || len(digest) != sha256.Size {
+		return false
+	}
+	signature, err := base64.StdEncoding.DecodeString(batch.Signature)
+	if err != nil {
+		return false
+	}
+	return ecdsa.VerifyASN1(key, digest, signature)
+}
+
+func newID(now time.Time) string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		now.Unix()&0xffffffff,
+		uint16(b[4])<<8|uint16(b[5]),
+		uint16(b[6])<<8|uint16(b[7]),
+		uint16(b[8])<<8|uint16(b[9]),
+		uint64(b[10])<<40|uint64(b[11])<<32|uint64(b[12])<<24|uint64(b[13])<<16|uint64(b[14])<<8|uint64(b[15]),
+	)
+}
