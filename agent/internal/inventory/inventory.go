@@ -607,7 +607,7 @@ func collectUpdates(ctx context.Context, cfg Collector) (int, string) {
 		"--setopt=logfile=/dev/null",
 		"--disablerepo=*",
 		"--enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local",
-		"check-update", "--refresh",
+		"check-update",
 	)
 	trimmed := strings.TrimSpace(string(out))
 	if err != nil {
