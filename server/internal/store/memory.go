@@ -28,6 +28,7 @@ type MemoryStore struct {
 	tokens           map[string]EnrollmentToken
 	devices          map[string]Device
 	accounts         map[accountKey]Account
+	inventory        map[string]map[string]map[string]string
 	ipIntelligence   map[string]IPIntelligence
 	batches          map[string]memoryBatch
 	chains           map[string]memoryChain
@@ -55,6 +56,7 @@ func NewMemoryStore() *MemoryStore {
 		tokens:         make(map[string]EnrollmentToken),
 		devices:        make(map[string]Device),
 		accounts:       make(map[accountKey]Account),
+		inventory:      make(map[string]map[string]map[string]string),
 		ipIntelligence: make(map[string]IPIntelligence),
 		batches:        make(map[string]memoryBatch),
 		chains:         make(map[string]memoryChain),
@@ -191,6 +193,7 @@ func (m *MemoryStore) ListDevices(context.Context) ([]Device, error) {
 	defer m.mu.Unlock()
 	out := make([]Device, 0, len(m.devices))
 	for _, device := range m.devices {
+		device.Inventory = cloneInventory(m.inventory[device.ID])
 		out = append(out, device)
 	}
 	return out, nil
@@ -228,6 +231,7 @@ func (m *MemoryStore) deleteDeviceLocked(id string) error {
 	}
 	delete(m.devices, id)
 	delete(m.chains, id)
+	delete(m.inventory, id)
 	for key := range m.accounts {
 		if key.deviceID == id {
 			delete(m.accounts, key)
@@ -359,6 +363,12 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 			Event: storedEvent, ReceivedAt: receivedAt, Classification: classification, Internal: internal,
 		})
 		m.eventIDs[event.ID] = struct{}{}
+		if key, relevant := inventorySnapshotKey(storedEvent.Kind); relevant {
+			if m.inventory[deviceID] == nil {
+				m.inventory[deviceID] = make(map[string]map[string]string)
+			}
+			m.inventory[deviceID][key] = cloneAttributes(storedEvent.Attributes)
+		}
 		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
 			executable := ""
 			if storedEvent.Process != nil {

@@ -484,7 +484,7 @@ function Console({
         {page === "accounts" ? (
           <AccountDirectoryPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "discovery" ? (
-          <DiscoveryPage onSignedOut={onSignedOut} />
+          <DiscoveryPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "whitelist" ? (
           <WhitelistPage onSignedOut={onSignedOut} />
         ) : page === "process-whitelist" ? (

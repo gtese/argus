@@ -64,6 +64,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{9, "migrations/0009_quiet_inventory_process_whitelist.sql"},
 		{10, "migrations/0010_accounts.sql"},
 		{11, "migrations/0011_ip_intelligence.sql"},
+		{12, "migrations/0012_device_inventory.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -253,7 +254,14 @@ func (s *Postgres) ListDevices(ctx context.Context) ([]Device, error) {
 		}
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := s.loadDeviceInventory(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Postgres) DeleteDevice(ctx context.Context, id string) error {
@@ -579,6 +587,9 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 			return AcceptResult{}, err
 		}
 		inserted += int(tag.RowsAffected())
+		if err := upsertDeviceInventoryTx(ctx, tx, deviceID, storedEvent, receivedAt); err != nil {
+			return AcceptResult{}, err
+		}
 		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
 			executable := ""
 			if storedEvent.Process != nil {

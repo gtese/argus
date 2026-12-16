@@ -820,6 +820,40 @@ a[href] {
   background: #ffffff;
 }
 
+.discovered-host--managed {
+  background: #f3faf7;
+}
+
+.discovered-host--managed:hover {
+  background: #eaf7f2 !important;
+}
+
+.discovery-managed-state {
+  display: flex;
+  min-width: 112px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.discovery-managed-state small {
+  color: #5f768c;
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.credential-match-note {
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 9px 11px;
+  color: #145744;
+  background: #e7f6f0;
+  border: 1px solid #bfe1d4;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
 @media (max-width: 960px) {
   .topbar {
     background: rgba(255, 255, 255, 0.97);

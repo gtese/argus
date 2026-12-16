@@ -1,8 +1,10 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
 import { CloseIcon, KeyIcon, RefreshIcon, ServerIcon, ShieldIcon } from "./icons";
+import { isOnline } from "./normalize";
 import type {
   DeploymentRecord,
+  Device,
   SavedCredential,
   ScanHost,
   ScanRun,
@@ -124,7 +126,13 @@ function normalizeSudoMode(value?: string): SudoMode {
   return "same_password";
 }
 
-export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
+export function DiscoveryPage({
+  devices = [],
+  onSignedOut
+}: {
+  devices?: Device[];
+  onSignedOut: () => void;
+}) {
   const [tab, setTab] = useState<DiscoveryTab>("scan");
   const [scopes, setScopes] = useState<ScanScope[]>([]);
   const [runs, setRuns] = useState<ScanRun[]>([]);
@@ -146,6 +154,10 @@ export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
   const [startingScan, setStartingScan] = useState(false);
   const [deployHost, setDeployHost] = useState<ScanHost | null>(null);
   const [rotateCredential, setRotateCredential] = useState<SavedCredential | null>(null);
+  const managedByAddress = useMemo(
+    () => new Map(devices.filter((device) => device.ip).map((device) => [device.ip as string, device])),
+    [devices]
+  );
 
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -418,6 +430,7 @@ export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
                 <thead>
                   <tr>
                     <th>地址 / 主机名</th>
+                    <th>纳管状态</th>
                     <th>存活</th>
                     <th>SSH</th>
                     <th>开放服务</th>
@@ -428,23 +441,65 @@ export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
                 </thead>
                 <tbody>
                   {hosts.length === 0 ? (
-                    <tr><td className="table-empty" colSpan={7}>尚无扫描结果。</td></tr>
+                    <tr><td className="table-empty" colSpan={8}>尚无扫描结果。</td></tr>
                   ) : hosts.map((host) => {
                     const reachable = hostReachable(host);
                     const sshAvailable = hostSSHAvailable(host);
                     const hasHostKey = Boolean(fingerprintOf(host));
+                    const address = hostAddress(host);
+                    const managed = managedByAddress.get(address);
+                    const lastDeployment = deployments.find(
+                      (deployment) =>
+                        (deployment.address || deployment.host || deployment.ip) === address
+                    );
+                    const deploymentActive = lastDeployment
+                      ? ["queued", "pending", "running", "deploying", "verifying", "installing"].includes(
+                          (lastDeployment.status || "").toLowerCase()
+                        )
+                      : false;
+                    const previouslyDeployed = Boolean(
+                      managed ||
+                      deployments.some(
+                        (deployment) =>
+                          (deployment.address || deployment.host || deployment.ip) === address &&
+                          ["succeeded", "success", "completed"].includes(
+                            (deployment.status || "").toLowerCase()
+                          )
+                      )
+                    );
                     const deploymentUnavailableReason = !reachable
                       ? "主机不可达"
                       : !sshAvailable
                         ? "SSH 服务未开放"
                         : !hasHostKey
                           ? "尚未获取主机密钥指纹"
+                          : deploymentActive
+                            ? "该主机已有部署任务正在执行"
                           : "";
                     return (
-                      <tr key={host.id || `${host.run_id || "latest"}:${hostAddress(host)}`}>
+                      <tr
+                        className={managed ? "discovered-host--managed" : undefined}
+                        key={host.id || `${host.run_id || "latest"}:${address}`}
+                      >
                         <td>
-                          <strong>{hostAddress(host)}</strong>
+                          <strong>{address}</strong>
                           <small>{host.hostname || "尚未识别主机名"}</small>
+                        </td>
+                        <td>
+                          {managed ? (
+                            <div className="discovery-managed-state">
+                              <span className={`status-pill ${isOnline(managed) ? "online" : "offline"}`}>
+                                {isOnline(managed) ? "已纳管 · 在线" : "已纳管 · 离线"}
+                              </span>
+                              <small>Agent {managed.agent_version || "版本未知"}</small>
+                            </div>
+                          ) : deploymentActive ? (
+                            <span className="status-pill neutral">部署进行中</span>
+                          ) : previouslyDeployed ? (
+                            <span className="status-pill offline">已部署 · 未上线</span>
+                          ) : (
+                            <span className="status-pill neutral">未纳管</span>
+                          )}
                         </td>
                         <td><span className={`status-pill ${reachable ? "online" : "offline"}`}>{statusLabel(reachable ? "reachable" : host.status || "unreachable")}</span></td>
                         <td>{sshAvailable ? `TCP ${host.ssh_port || 22}` : "未开放"}</td>
@@ -463,7 +518,7 @@ export function DiscoveryPage({ onSignedOut }: { onSignedOut: () => void }) {
                             title={deploymentUnavailableReason || "主动部署客户端"}
                             type="button"
                           >
-                            主动部署
+                            {deploymentActive ? "部署进行中" : previouslyDeployed ? "重新部署" : "主动部署"}
                           </button>
                           {deploymentUnavailableReason ? (
                             <small>{deploymentUnavailableReason}</small>
@@ -670,21 +725,28 @@ function DeployDialog({
   onCreated: (deployment: DeploymentRecord) => void | Promise<void>;
   onSignedOut: () => void;
 }) {
-  const [sshPort, setSshPort] = useState(String(host.ssh_port || 22));
-  const [username, setUsername] = useState("");
   const matchingCredentials = useMemo(
     () => credentials.filter(
       (credential) => (credential.host || credential.hostname || credential.address) === hostAddress(host)
     ),
     [credentials, host]
   );
-  const [credentialMode, setCredentialMode] = useState<"temporary" | "saved">("temporary");
-  const [credentialId, setCredentialId] = useState("");
-  const [authType, setAuthType] = useState<"password" | "private_key">("password");
+  const preferredCredential = matchingCredentials[0];
+  const [sshPort, setSshPort] = useState(String(preferredCredential?.port || preferredCredential?.ssh_port || host.ssh_port || 22));
+  const [username, setUsername] = useState(preferredCredential?.username || "");
+  const [credentialMode, setCredentialMode] = useState<"temporary" | "saved">(
+    preferredCredential ? "saved" : "temporary"
+  );
+  const [credentialId, setCredentialId] = useState(preferredCredential?.id || "");
+  const [authType, setAuthType] = useState<"password" | "private_key">(
+    preferredCredential?.auth_type === "private_key" ? "private_key" : "password"
+  );
   const [sshPassword, setSshPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
   const [keyPassphrase, setKeyPassphrase] = useState("");
-  const [sudoMode, setSudoMode] = useState<SudoMode>("same_password");
+  const [sudoMode, setSudoMode] = useState<SudoMode>(
+    normalizeSudoMode(preferredCredential?.sudo_mode)
+  );
   const [sudoPassword, setSudoPassword] = useState("");
   const [fingerprint, setFingerprint] = useState(fingerprintOf(host));
   const [confirmHostKey, setConfirmHostKey] = useState(false);
@@ -792,6 +854,9 @@ function DeployDialog({
         <form className="deployment-form" onSubmit={(event) => void submit(event)}>
           {matchingCredentials.length > 0 ? (
             <div className="credential-source">
+              <p className="credential-match-note">
+                已找到 {matchingCredentials.length} 条与此主机匹配的加密凭据，默认复用所选凭据；私钥和密码不会在页面展示。
+              </p>
               <label className="check-row">
                 <input
                   checked={credentialMode === "temporary"}
@@ -802,13 +867,21 @@ function DeployDialog({
                   }}
                   type="radio"
                 />
-                <span>使用临时凭据（默认，仅在本次安装内存中使用）</span>
+                <span>使用临时凭据（仅在本次安装内存中使用）</span>
               </label>
               <label className="check-row">
                 <input
                   checked={credentialMode === "saved"}
                   name="credential-source"
-                  onChange={() => setCredentialMode("saved")}
+                  onChange={() => {
+                    setCredentialMode("saved");
+                    if (!credentialId && preferredCredential) {
+                      setCredentialId(preferredCredential.id);
+                      setSshPort(String(preferredCredential.port || preferredCredential.ssh_port || 22));
+                      setUsername(preferredCredential.username || "");
+                      setSudoMode(normalizeSudoMode(preferredCredential.sudo_mode));
+                    }
+                  }}
                   type="radio"
                 />
                 <span>使用已保存且与本机匹配的加密凭据</span>

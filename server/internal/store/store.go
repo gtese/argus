@@ -32,20 +32,21 @@ type Session struct {
 }
 
 type Device struct {
-	ID                     string     `json:"id"`
-	Hostname               string     `json:"hostname"`
-	IP                     string     `json:"ip"`
-	AgentVersion           string     `json:"agent_version"`
-	UpdateState            string     `json:"update_state,omitempty"`
-	PreviousVersion        string     `json:"previous_version,omitempty"`
-	UpdateTargetVersion    string     `json:"update_target_version,omitempty"`
-	RollbackCount          uint32     `json:"rollback_count"`
-	UpdateError            string     `json:"update_error,omitempty"`
-	LastReleaseCheckAt     *time.Time `json:"last_release_check_at,omitempty"`
-	PublicKeyPEM           string     `json:"-"`
-	CertificateFingerprint string     `json:"certificate_fingerprint"`
-	EnrolledAt             time.Time  `json:"enrolled_at"`
-	LastSeenAt             *time.Time `json:"last_seen_at"`
+	ID                     string                       `json:"id"`
+	Hostname               string                       `json:"hostname"`
+	IP                     string                       `json:"ip"`
+	AgentVersion           string                       `json:"agent_version"`
+	UpdateState            string                       `json:"update_state,omitempty"`
+	PreviousVersion        string                       `json:"previous_version,omitempty"`
+	UpdateTargetVersion    string                       `json:"update_target_version,omitempty"`
+	RollbackCount          uint32                       `json:"rollback_count"`
+	UpdateError            string                       `json:"update_error,omitempty"`
+	LastReleaseCheckAt     *time.Time                   `json:"last_release_check_at,omitempty"`
+	PublicKeyPEM           string                       `json:"-"`
+	CertificateFingerprint string                       `json:"certificate_fingerprint"`
+	EnrolledAt             time.Time                    `json:"enrolled_at"`
+	LastSeenAt             *time.Time                   `json:"last_seen_at"`
+	Inventory              map[string]map[string]string `json:"inventory,omitempty"`
 }
 
 type Account struct {
