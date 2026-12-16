@@ -27,6 +27,9 @@ type LinuxOptions struct {
 	MaxArgs          int
 	MaxArgBytes      int
 	Now              func() time.Time
+	SessionFocused   bool
+	SessionEgress    bool
+	SessionSource    func(context.Context) ([]byte, error)
 }
 
 type LinuxCollector struct {
@@ -55,6 +58,10 @@ type LinuxCollector struct {
 	hintsOn        atomic.Bool
 	startupMu      sync.Mutex
 	startupReasons []string
+
+	sessionMu     sync.Mutex
+	sessionStates map[string]remoteSessionState
+	sessionUsers  map[string]string
 }
 
 func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
@@ -256,11 +263,24 @@ func (c *LinuxCollector) PollOnce(ctx context.Context) ([]Record, Coverage, erro
 			c.auth.truncated = false
 		}
 	}
+	c.updateSessionUsers(authRecords)
+	var remoteRecords []Record
+	if c.opts.SessionEgress {
+		var reasons []string
+		remoteRecords, reasons = c.pollRemoteSessions(ctx, now, authRecords)
+		for _, reason := range reasons {
+			addReason(&coverage.Reasons, reason)
+		}
+	}
 	coverage.Dropped = c.dropped.Load()
-	records := make([]Record, 0, len(procRecords)+len(netRecords)+len(authRecords))
+	records := make([]Record, 0, len(procRecords)+len(netRecords)+len(authRecords)+len(remoteRecords))
 	records = append(records, procRecords...)
 	records = append(records, netRecords...)
 	records = append(records, authRecords...)
+	records = append(records, remoteRecords...)
+	if c.opts.SessionFocused {
+		records = filterSessionFocused(records)
+	}
 	if len(records) > c.opts.MaxRecordsPerRun {
 		discarded := len(records) - c.opts.MaxRecordsPerRun
 		records = records[len(records)-c.opts.MaxRecordsPerRun:]

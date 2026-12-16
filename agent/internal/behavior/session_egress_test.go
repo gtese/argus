@@ -1,0 +1,153 @@
+package behavior
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "github.com/gtese/argus/contracts/v1"
+)
+
+const sessionSSFixture = `ESTAB 0 0 172.16.50.135:22 172.16.10.253:53337 users:(("sshd",pid=4100,fd=4))
+	 cubic bytes_sent:2529 bytes_received:3130
+ESTAB 0 0 172.16.50.135:21 10.1.1.25:40222 users:(("vsftpd",pid=4200,fd=5))
+	 cubic bytes_sent:4096 bytes_received:512
+ESTAB 0 0 [::ffff:172.16.50.135]:3389 [::ffff:172.16.10.253]:52040 users:(("xrdp",pid=4300,fd=6))
+	 cubic bytes_sent:20550841 bytes_received:616227
+ESTAB 0 0 172.16.50.135:5901 192.168.9.50:51000 users:(("Xvnc",pid=4400,fd=7))
+	 cubic bytes_sent:8192 bytes_received:1024
+ESTAB 0 0 172.16.50.135:443 192.168.9.50:51001
+	 cubic bytes_sent:999999 bytes_received:1
+`
+
+func TestParseSSSessionSamplesRecognizesRemoteServicePorts(t *testing.T) {
+	samples := parseSSSessionSamples([]byte(sessionSSFixture))
+	if len(samples) != 5 {
+		t.Fatalf("samples = %d, want 5", len(samples))
+	}
+	want := []struct {
+		protocol string
+		port     uint16
+		bytes    uint64
+		pid      int
+	}{
+		{"ssh", 22, 2529, 4100},
+		{"ftp", 21, 4096, 4200},
+		{"rdp", 3389, 20550841, 4300},
+		{"vnc", 5901, 8192, 4400},
+		{"", 443, 999999, 0},
+	}
+	for i, expected := range want {
+		sample := samples[i]
+		if sessionProtocol(sample.LocalPort, sample.ProcessName) != expected.protocol {
+			t.Errorf("[%d] protocol = %q, want %q", i, sessionProtocol(sample.LocalPort, sample.ProcessName), expected.protocol)
+		}
+		if sample.LocalPort != expected.port || sample.BytesSent != expected.bytes || sample.ProcessPID != expected.pid {
+			t.Errorf("[%d] sample = %#v, want port=%d bytes=%d pid=%d", i, sample, expected.port, expected.bytes, expected.pid)
+		}
+	}
+	if samples[2].RemoteIP != "172.16.10.253" || samples[2].RemotePort != 52040 {
+		t.Fatalf("mapped IPv6 endpoint not normalized: %#v", samples[2])
+	}
+}
+
+func TestSessionProtocolRecognizesFTPDataSocketByProcess(t *testing.T) {
+	if got := sessionProtocol(50000, "vsftpd"); got != "ftp" {
+		t.Fatalf("sessionProtocol(50000, vsftpd) = %q, want ftp", got)
+	}
+}
+
+func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
+	now := time.Date(2026, 12, 16, 2, 0, 0, 0, time.UTC)
+	first := strings.Replace(sessionSSFixture, "bytes_sent:2529", "bytes_sent:1000", 1)
+	second := strings.Replace(sessionSSFixture, "bytes_sent:2529", "bytes_sent:1800", 1)
+	outputs := [][]byte{[]byte(first), []byte(second)}
+	collector := NewLinuxCollector(LinuxOptions{
+		SessionEgress: true,
+		SessionSource: func(context.Context) ([]byte, error) {
+			value := outputs[0]
+			outputs = outputs[1:]
+			return value, nil
+		},
+		Now:              func() time.Time { return now },
+		ReadExistingAuth: false,
+	})
+	auth := []Record{{
+		Kind:  v1.EventKindSessionStart,
+		Actor: &v1.Actor{Username: "alice"},
+		Attributes: map[string]string{
+			"source_ip": "172.16.10.253", "source_port": "53337",
+		},
+	}}
+	collector.updateSessionUsers(auth)
+	records, reasons := collector.pollRemoteSessions(context.Background(), now, auth)
+	if len(reasons) != 0 {
+		t.Fatalf("unexpected reasons: %v", reasons)
+	}
+	if len(records) != 4 {
+		t.Fatalf("records = %d, want 4 remote service sessions", len(records))
+	}
+	var ssh *Record
+	for index := range records {
+		if records[index].Attributes["protocol"] == "ssh" {
+			ssh = &records[index]
+		}
+	}
+	if ssh == nil {
+		t.Fatal("SSH session record missing")
+	}
+	if ssh.Actor.Username != "alice" || ssh.Attributes["account_source"] != "auth_log" {
+		t.Fatalf("SSH attribution = %#v / %#v", ssh.Actor, ssh.Attributes)
+	}
+	if ssh.Attributes["bytes_out_delta"] != "1000" || ssh.Attributes["content_visibility"] != "unsupported" {
+		t.Fatalf("SSH attributes = %#v", ssh.Attributes)
+	}
+	now = now.Add(30 * time.Second)
+	next, _ := collector.pollRemoteSessions(context.Background(), now, nil)
+	var nextSSH *Record
+	for index := range next {
+		if next[index].Attributes["protocol"] == "ssh" {
+			nextSSH = &next[index]
+		}
+	}
+	if nextSSH == nil || nextSSH.Attributes["bytes_out_delta"] != "800" || nextSSH.Attributes["bytes_out_total"] != "1800" {
+		t.Fatalf("second SSH sample = %#v", nextSSH)
+	}
+	if nextSSH.Flow.BytesOut != 800 || nextSSH.Flow.DurationMillis != 30000 {
+		t.Fatalf("second SSH flow = %#v", nextSSH.Flow)
+	}
+}
+
+func TestRemoteSessionEgressSourceFailureIsDegradedNotFatal(t *testing.T) {
+	collector := NewLinuxCollector(LinuxOptions{
+		SessionEgress: true,
+		SessionSource: func(context.Context) ([]byte, error) {
+			return nil, context.DeadlineExceeded
+		},
+	})
+	records, reasons := collector.pollRemoteSessions(context.Background(), time.Now(), nil)
+	if len(records) != 0 || len(reasons) != 1 || reasons[0] != "remote_session_egress_unavailable" {
+		t.Fatalf("records=%d reasons=%v", len(records), reasons)
+	}
+}
+
+func TestSessionFocusedFilterDropsDaemonNoiseButKeepsUsersAndTransferTools(t *testing.T) {
+	records := []Record{
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 998}, Process: &v1.Process{Executable: "/usr/sbin/zabbix_agentd"}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1423602104}, Process: &v1.Process{Executable: "/usr/bin/bash"}},
+		{Kind: v1.EventKindNetworkConnect, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{Executable: "/usr/bin/curl"}},
+		{Kind: v1.EventKindRemoteEgress, Actor: &v1.Actor{UID: 0}},
+		{Kind: v1.EventKindSessionStart, Actor: &v1.Actor{Username: "alice"}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{Executable: "/usr/lib64/firefox/firefox"}},
+	}
+	filtered := filterSessionFocused(records)
+	if len(filtered) != 5 {
+		t.Fatalf("filtered records = %d, want 5: %#v", len(filtered), filtered)
+	}
+	for _, record := range filtered {
+		if record.Process != nil && record.Process.Executable == "/usr/sbin/zabbix_agentd" {
+			t.Fatal("daemon noise was not filtered")
+		}
+	}
+}

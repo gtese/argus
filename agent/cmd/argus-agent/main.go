@@ -132,6 +132,8 @@ func runAgent(args []string) error {
 	interval := flags.Duration("interval", time.Minute, "inventory interval")
 	behaviorInterval := flags.Duration("behavior-interval", behavior.DefaultPollInterval, "session/process/network polling interval")
 	behaviorEnabled := flags.Bool("behavior-enabled", true, "enable Linux behavior and network collection")
+	sessionEgressEnabled := flags.Bool("session-egress", true, "collect bytes returned through inbound SSH/FTP/RDP/VNC sessions")
+	sessionFocused := flags.Bool("session-focused", true, "prioritize interactive users and transfer tools over system daemon noise")
 	corporateCIDRs := flags.String("corporate-cidrs", "172.16.50.0/24,172.16.10.0/24,192.168.9.0/24", "comma-separated corporate IPv4 CIDRs")
 	vpnCIDRs := flags.String("vpn-cidrs", "10.1.1.0/24", "comma-separated VPN IPv4 CIDRs")
 	corporateInterval := flags.Duration("corporate-interval", networkpolicy.DefaultCorporateInterval, "normal upload interval on the corporate network")
@@ -291,10 +293,12 @@ func runAgent(args []string) error {
 	var linuxBehavior *behavior.LinuxCollector
 	if *behaviorEnabled {
 		linuxBehavior = behavior.NewLinuxCollector(behavior.LinuxOptions{
-			PollInterval: *behaviorInterval,
-			ProxyIP:      *proxyIP,
-			LocalIP:      ip,
-			EmitInitial:  *once,
+			PollInterval:   *behaviorInterval,
+			ProxyIP:        *proxyIP,
+			LocalIP:        ip,
+			EmitInitial:    *once,
+			SessionFocused: *sessionFocused,
+			SessionEgress:  *sessionEgressEnabled,
 		})
 		behaviorCollector = linuxBehavior
 	}
