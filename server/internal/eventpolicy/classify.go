@@ -134,6 +134,9 @@ func Classify(event v1.Event, destinationClass string) Classification {
 	if knownArgusInventoryCommand(event, basename) && (event.Actor == nil || event.Actor.UID == 0) {
 		return Classification{OriginArgus, ActorService, RelevanceOperations}
 	}
+	if event.Kind == v1.EventKindProcessExec && !highRiskProcess(event, basename) {
+		return Classification{origin, actorType, RelevanceOperations}
+	}
 
 	switch event.Kind {
 	case v1.EventKindContentMatch, v1.EventKindRemoteEgress,
@@ -150,6 +153,45 @@ func Classify(event v1.Event, destinationClass string) Classification {
 	default:
 		return Classification{origin, actorType, RelevanceAudit}
 	}
+}
+
+func highRiskProcess(event v1.Event, basename string) bool {
+	switch basename {
+	case "ssh", "scp", "sftp", "ssh-add", "ssh-agent",
+		"rsync", "curl", "wget", "git", "git-remote-https", "git-upload-pack", "git-receive-pack",
+		"rclone", "aws", "gsutil", "az", "ossutil", "ossutil64", "coscmd", "s3cmd",
+		"ftp", "lftp", "tnftp", "telnet", "nc", "ncat", "netcat", "socat",
+		"sshfs", "smbclient", "mount.cifs", "openssl",
+		"useradd", "userdel", "usermod", "groupadd", "groupdel", "groupmod",
+		"passwd", "chpasswd", "chage", "gpasswd", "vipw", "vigr", "visudo",
+		"chmod", "chown", "chgrp", "setfacl", "nmap", "tcpdump", "tshark",
+		"firefox", "firefox-esr", "chrome", "google-chrome", "chromium", "chromium-browser",
+		"microsoft-edge", "msedge", "codex", "claude", "gemini":
+		return true
+	}
+	if event.Actor != nil && event.Actor.UID == 0 {
+		switch basename {
+		case "systemctl", "service", "mount", "umount", "dnf", "yum", "rpm":
+			return true
+		}
+	}
+	if event.Process == nil {
+		return false
+	}
+	switch basename {
+	case "bash", "sh", "dash", "zsh", "python", "python3", "perl", "ruby", "node":
+		command := strings.ToLower(strings.Join(event.Process.Args, " "))
+		for _, token := range []string{
+			"scp ", "sftp ", "rsync ", "curl ", "wget ", "git ", "rclone ",
+			"aws ", "gsutil ", "nc ", "ncat ", "socat ", "requests", "urllib",
+			"http://", "https://", "upload", "base64 -d",
+		} {
+			if strings.Contains(command, token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isKernelThread(name, cgroup string) bool {

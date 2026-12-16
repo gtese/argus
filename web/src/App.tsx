@@ -653,12 +653,12 @@ function Console({
                   安全相关
                 </button>
                 <button
-                  aria-label={`系统遥测 ${telemetryEvents.length} 条`}
+                  aria-label={`运行遥测 ${telemetryEvents.length} 条`}
                   className={`filter-tab ${auditScope === "operations" ? "active" : ""}`}
                   onClick={() => setAuditScope("operations")}
                   type="button"
                 >
-                  系统遥测 {telemetryEvents.length}
+                  运行遥测 {telemetryEvents.length}
                 </button>
                 <button
                   className={`filter-tab ${auditScope === "content" ? "active" : ""}`}
@@ -685,7 +685,7 @@ function Console({
               {auditScope === "security"
                 ? "当前没有需要安全运营关注的行为；正常运行遥测已与安全审计分开。"
                 : auditScope === "operations"
-                  ? "当前时间窗口内没有系统遥测记录。"
+                  ? "当前时间窗口内没有运行遥测记录。"
                   : "暂无匹配的敏感内容审计事件。"}
             </div>
           ) : (

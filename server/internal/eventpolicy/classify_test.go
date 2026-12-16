@@ -58,6 +58,18 @@ func TestClassifiesOperationalTelemetryWithoutHidingHumanOrExternalRisk(t *testi
 	if got := Classify(scp, ""); got.SecurityRelevance != RelevanceAudit || got.ActorType != ActorHuman {
 		t.Fatalf("human transfer classification = %+v", got)
 	}
+	eda := v1.Event{
+		Kind:  v1.EventKindProcessExec,
+		Actor: &v1.Actor{UID: 1000, Username: "engineer"},
+		Process: &v1.Process{
+			Executable: "/eda/toolchain/bin/clang",
+			Args:       []string{"clang", "--target=chip", "-c", "design.c"},
+			Cgroup:     "/user.slice/user-1000.slice/session-7.scope",
+		},
+	}
+	if got := Classify(eda, ""); got.SecurityRelevance != RelevanceOperations {
+		t.Fatalf("ordinary engineering workload flooded audit queue: %+v", got)
+	}
 	content := v1.Event{Kind: v1.EventKindContentMatch}
 	if got := Classify(content, "external"); got.SecurityRelevance != RelevanceSecurity {
 		t.Fatalf("content match was hidden: %+v", got)
