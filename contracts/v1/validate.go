@@ -10,7 +10,8 @@ var validKinds = map[EventKind]struct{}{
 	EventKindSessionStart: {}, EventKindSessionEnd: {}, EventKindAuthFailure: {},
 	EventKindSudoExec: {}, EventKindProcessExec: {}, EventKindProcessExit: {},
 	EventKindNetworkConnect: {}, EventKindContentMatch: {}, EventKindInventorySudo: {},
-	EventKindInventoryFW: {}, EventKindInventoryPatch: {}, EventKindClientHeartbeat: {},
+	EventKindBrowserNavigate: {},
+	EventKindInventoryFW:     {}, EventKindInventoryPatch: {}, EventKindClientHeartbeat: {},
 	EventKindClientDegraded: {},
 }
 

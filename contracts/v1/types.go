@@ -14,6 +14,7 @@ const (
 	EventKindProcessExec     EventKind = "process.exec"
 	EventKindProcessExit     EventKind = "process.exit"
 	EventKindNetworkConnect  EventKind = "network.connect"
+	EventKindBrowserNavigate EventKind = "browser.navigation"
 	EventKindContentMatch    EventKind = "content.match"
 	EventKindInventorySudo   EventKind = "inventory.sudo"
 	EventKindInventoryFW     EventKind = "inventory.firewall"
