@@ -340,6 +340,7 @@ export const api = {
     save_credential: boolean;
     label?: string;
     credential_id?: string;
+    allow_credential_reuse?: boolean;
   }) =>
     request<DeploymentRecord | { deployment?: DeploymentRecord }>(
       "/api/v1/deployments",

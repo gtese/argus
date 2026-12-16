@@ -184,6 +184,72 @@ func TestDeploymentRequiresConfirmedMatchingHostKey(t *testing.T) {
 	}
 }
 
+func TestDeploymentRequiresExplicitConfirmationToReuseCredentialOnAnotherHost(t *testing.T) {
+	env, ops, deployer := newOpsTestEnv(t)
+	cookie := env.login(t)
+	host, fingerprint := seedScannedHost(t, ops)
+	secret := []byte("reusable-secret-value")
+	credentialID := "0190f5be-6c00-7000-8000-000000000205"
+	ciphertext, nonce, err := env.service.Vault.Encrypt(credentialID, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.CreateCredential(context.Background(), store.SavedCredential{
+		ID: credentialID, Label: "linyiyao", Host: "172.16.50.132", Port: 22,
+		Username: "linyiyao", AuthType: "password", SudoMode: "same_password",
+		SecretCiphertext: ciphertext, SecretNonce: nonce,
+		CreatedBy: "admin", CreatedAt: env.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := map[string]any{
+		"host": host, "port": 22, "username": "linyiyao",
+		"sudo_mode": "same_password", "host_key_fingerprint": fingerprint,
+		"confirm_host_key": true, "save_credential": false, "credential_id": credentialID,
+	}
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/deployments", base,
+		map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cross-host reuse without confirmation status = %d", resp.StatusCode)
+	}
+	base["allow_credential_reuse"] = true
+	resp = perform(t, env.admin, http.MethodPost, "/api/v1/deployments", base,
+		map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("confirmed cross-host reuse status = %d", resp.StatusCode)
+	}
+	var job store.DeploymentJob
+	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && job.Status != "succeeded" {
+		time.Sleep(10 * time.Millisecond)
+		resp = perform(t, env.admin, http.MethodGet, "/api/v1/deployments/"+job.ID, nil,
+			map[string]string{"Cookie": cookie})
+		_ = json.NewDecoder(resp.Body).Decode(&job)
+	}
+	if job.Status != "succeeded" {
+		t.Fatalf("confirmed reuse deployment = %#v", job)
+	}
+	deployer.mu.Lock()
+	captured := string(deployer.captured)
+	deployer.mu.Unlock()
+	if captured != string(secret) {
+		t.Fatalf("deployer received %q, want saved secret", captured)
+	}
+	var audited bool
+	for _, audit := range env.store.Audits() {
+		if audit.Action == "deployment.create" && audit.Target == job.ID {
+			audited = audit.Details["credential_reused"] == true &&
+				audit.Details["credential_source_host"] == "172.16.50.132"
+		}
+	}
+	if !audited {
+		t.Fatal("cross-host credential reuse was not recorded in administrative audit")
+	}
+}
+
 func TestScanScopeRejectsArbitraryCIDR(t *testing.T) {
 	env, _, _ := newOpsTestEnv(t)
 	cookie := env.login(t)

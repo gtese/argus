@@ -291,20 +291,21 @@ func (s *server) createDeployment(w http.ResponseWriter, r *http.Request, userna
 		return
 	}
 	var request struct {
-		Host               string `json:"host"`
-		Port               int    `json:"port"`
-		Username           string `json:"username"`
-		AuthType           string `json:"auth_type"`
-		Password           string `json:"password"`
-		PrivateKey         string `json:"private_key"`
-		Passphrase         string `json:"passphrase"`
-		SudoMode           string `json:"sudo_mode"`
-		SudoPassword       string `json:"sudo_password"`
-		HostKeyFingerprint string `json:"host_key_fingerprint"`
-		ConfirmHostKey     bool   `json:"confirm_host_key"`
-		SaveCredential     bool   `json:"save_credential"`
-		Label              string `json:"label"`
-		CredentialID       string `json:"credential_id"`
+		Host                 string `json:"host"`
+		Port                 int    `json:"port"`
+		Username             string `json:"username"`
+		AuthType             string `json:"auth_type"`
+		Password             string `json:"password"`
+		PrivateKey           string `json:"private_key"`
+		Passphrase           string `json:"passphrase"`
+		SudoMode             string `json:"sudo_mode"`
+		SudoPassword         string `json:"sudo_password"`
+		HostKeyFingerprint   string `json:"host_key_fingerprint"`
+		ConfirmHostKey       bool   `json:"confirm_host_key"`
+		SaveCredential       bool   `json:"save_credential"`
+		Label                string `json:"label"`
+		CredentialID         string `json:"credential_id"`
+		AllowCredentialReuse bool   `json:"allow_credential_reuse"`
 	}
 	if err := readJSON(w, r, 192<<10, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
@@ -347,6 +348,8 @@ func (s *server) createDeployment(w http.ResponseWriter, r *http.Request, userna
 		CreatedBy: username, CreatedAt: now,
 	}
 	var credential delivery.Credential
+	credentialReused := false
+	credentialSourceHost := ""
 	if strings.TrimSpace(request.CredentialID) != "" {
 		if s.Vault == nil {
 			writeError(w, http.StatusServiceUnavailable, "vault_unavailable", "saved credentials are unavailable")
@@ -357,10 +360,17 @@ func (s *server) createDeployment(w http.ResponseWriter, r *http.Request, userna
 			writeError(w, http.StatusBadRequest, "invalid_credential", "saved credential was not found")
 			return
 		}
-		if saved.Host != job.Host || saved.Port != job.Port || saved.Username != job.Username {
-			writeError(w, http.StatusBadRequest, "credential_target_mismatch", "saved credential belongs to another target")
+		sameTarget := saved.Host == job.Host
+		if saved.Port != job.Port || saved.Username != job.Username || (!sameTarget && !request.AllowCredentialReuse) {
+			message := "saved credential belongs to another target"
+			if !sameTarget && saved.Port == job.Port && saved.Username == job.Username {
+				message = "saved credential belongs to another host; explicit reuse confirmation is required"
+			}
+			writeError(w, http.StatusBadRequest, "credential_target_mismatch", message)
 			return
 		}
+		credentialReused = !sameTarget
+		credentialSourceHost = saved.Host
 		secret, decryptErr := s.Vault.Decrypt(saved.ID, saved.SecretCiphertext, saved.SecretNonce)
 		if decryptErr != nil {
 			writeError(w, http.StatusInternalServerError, "vault_error", "could not decrypt saved credential")
@@ -457,7 +467,8 @@ func (s *server) createDeployment(w http.ResponseWriter, r *http.Request, userna
 	}
 	s.audit(r.Context(), username, "deployment.create", job.ID, "allowed", map[string]any{
 		"host": job.Host, "port": job.Port, "username": job.Username,
-		"save_credential": request.SaveCredential || job.SavedCredentialID != "",
+		"save_credential":   request.SaveCredential || job.SavedCredentialID != "",
+		"credential_reused": credentialReused, "credential_source_host": credentialSourceHost,
 	})
 	go s.runDeployment(job, credential, rawToken, username)
 	writeJSON(w, http.StatusAccepted, job)

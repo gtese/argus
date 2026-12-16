@@ -857,6 +857,21 @@ a[href] {
   line-height: 1.55;
 }
 
+.credential-match-note--cross {
+  color: #694719;
+  background: #f7eee0;
+  border-color: #e4cfac;
+}
+
+.reuse-confirmation {
+  width: 100%;
+  padding: 10px 11px;
+  color: #5d312d;
+  background: #f8eae7;
+  border: 1px solid #e7c5bf;
+  border-radius: 11px;
+}
+
 @media (max-width: 960px) {
   .topbar {
     background: rgba(255, 255, 255, 0.97);

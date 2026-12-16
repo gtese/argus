@@ -254,6 +254,77 @@ describe("DiscoveryPage", () => {
     });
   });
 
+  it("allows cross-host credential reuse only after explicit confirmation", async () => {
+    let deployed = false;
+    const savedCredential = {
+      id: "credential-132",
+      label: "linyiyao",
+      host: "172.16.50.132",
+      port: 22,
+      username: "linyiyao",
+      auth_type: "password",
+      sudo_mode: "same_password"
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/scan/scopes") return json({ scopes: [scope] });
+      if (url.startsWith("/api/v1/scan/runs")) {
+        return json({
+          runs: [{ id: "run-1", scope_cidr: "172.16.50.0/24", status: "succeeded" }]
+        });
+      }
+      if (url.startsWith("/api/v1/scan/hosts")) return json({ hosts: [host] });
+      if (url === "/api/v1/deployments" && init?.method === "POST") {
+        deployed = true;
+        return json({ id: "reuse-135", status: "queued" }, 201);
+      }
+      if (url.startsWith("/api/v1/deployments")) {
+        return json({ deployments: deployed ? [{ id: "reuse-135", address: host.address, status: "queued" }] : [] });
+      }
+      if (url === "/api/v1/credentials") return json({ credentials: [savedCredential] });
+      return json({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<DiscoveryPage onSignedOut={vi.fn()} />);
+    await screen.findAllByText("172.16.50.0/24");
+    await user.click(screen.getByRole("button", { name: "主动部署" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/当前主机没有保存凭据/)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("SSH 密码")).toBeInTheDocument();
+
+    await user.click(within(dialog).getByLabelText("显式复用其他主机的已保存凭据"));
+    await user.selectOptions(
+      within(dialog).getByLabelText("选择其他主机的已保存凭据"),
+      "credential-132"
+    );
+    await user.click(
+      within(dialog).getByLabelText(/我确认将来源主机的同一账号和端口凭据/)
+    );
+    await user.click(
+      within(dialog).getByLabelText(/我已核对并确认这是目标服务器的 SSH 主机密钥指纹/)
+    );
+    await user.click(within(dialog).getByRole("button", { name: "确认并创建部署任务" }));
+
+    await waitFor(() => {
+      const call = vi.mocked(fetch).mock.calls.find(
+        ([input, init]) => String(input) === "/api/v1/deployments" && init?.method === "POST"
+      );
+      expect(call).toBeDefined();
+      const payload = JSON.parse(String(call?.[1]?.body));
+      expect(payload).toMatchObject({
+        host: "172.16.50.135",
+        port: 22,
+        username: "linyiyao",
+        credential_id: "credential-132",
+        allow_credential_reuse: true,
+        confirm_host_key: true,
+        save_credential: false
+      });
+      expect(payload).not.toHaveProperty("password");
+    });
+  });
+
   it("renders the server scan response shape, actual limits, and gates deployment by SSH evidence", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const secondAddress = "172.16.50.136";

@@ -158,6 +158,14 @@ export function DiscoveryPage({
     () => new Map(devices.filter((device) => device.ip).map((device) => [device.ip as string, device])),
     [devices]
   );
+  const savedCredentialAddresses = useMemo(
+    () => new Set(
+      credentials
+        .map((credential) => credential.host || credential.hostname || credential.address || "")
+        .filter(Boolean)
+    ),
+    [credentials]
+  );
 
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -483,7 +491,10 @@ export function DiscoveryPage({
                       >
                         <td>
                           <strong>{address}</strong>
-                          <small>{host.hostname || "尚未识别主机名"}</small>
+                          <small>
+                            {host.hostname || "尚未识别主机名"}
+                            {savedCredentialAddresses.has(address) ? " · 已保存凭据" : ""}
+                          </small>
                         </td>
                         <td>
                           {managed ? (
@@ -731,13 +742,23 @@ function DeployDialog({
     ),
     [credentials, host]
   );
+  const reusableCredentials = useMemo(
+    () => credentials.filter((credential) => {
+      const credentialHost = credential.host || credential.hostname || credential.address || "";
+      return credentialHost !== hostAddress(host) &&
+        (credential.port || credential.ssh_port || 22) === Number(host.ssh_port || 22) &&
+        Boolean(credential.username);
+    }),
+    [credentials, host]
+  );
   const preferredCredential = matchingCredentials[0];
   const [sshPort, setSshPort] = useState(String(preferredCredential?.port || preferredCredential?.ssh_port || host.ssh_port || 22));
   const [username, setUsername] = useState(preferredCredential?.username || "");
-  const [credentialMode, setCredentialMode] = useState<"temporary" | "saved">(
+  const [credentialMode, setCredentialMode] = useState<"temporary" | "saved" | "reuse">(
     preferredCredential ? "saved" : "temporary"
   );
   const [credentialId, setCredentialId] = useState(preferredCredential?.id || "");
+  const [reuseConfirmed, setReuseConfirmed] = useState(false);
   const [authType, setAuthType] = useState<"password" | "private_key">(
     preferredCredential?.auth_type === "private_key" ? "private_key" : "password"
   );
@@ -780,6 +801,8 @@ function DeployDialog({
   const credentialReady =
     credentialMode === "saved"
       ? Boolean(credentialId)
+      : credentialMode === "reuse"
+        ? Boolean(credentialId) && reuseConfirmed
       : authType === "password" ? sshPassword.length > 0 : privateKey.trim().length > 0;
   const canSubmit =
     Boolean(username.trim()) &&
@@ -787,7 +810,7 @@ function DeployDialog({
     credentialReady &&
     fingerprintMatches &&
     confirmHostKey &&
-    (credentialMode === "saved" || !saveCredential || credentialLabel.trim().length > 0);
+    (credentialMode !== "temporary" || !saveCredential || credentialLabel.trim().length > 0);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -795,14 +818,16 @@ function DeployDialog({
     setSubmitting(true);
     setError("");
     try {
-      const saved = matchingCredentials.find((item) => item.id === credentialId);
+      const saved = (credentialMode === "reuse" ? reusableCredentials : matchingCredentials)
+        .find((item) => item.id === credentialId);
       const result = await api.startDeployment({
         host: hostAddress(host),
         port: Number(sshPort),
         username: username.trim(),
-        ...(credentialMode === "saved" && saved ? {
+        ...(credentialMode !== "temporary" && saved ? {
           credential_id: saved.id,
-          auth_type: saved.auth_type === "private_key" ? "private_key" : "password"
+          auth_type: saved.auth_type === "private_key" ? "private_key" : "password",
+          allow_credential_reuse: credentialMode === "reuse"
         } : {
           auth_type: authType,
           ...(authType === "password" ? { password: sshPassword } : {
@@ -852,11 +877,17 @@ function DeployDialog({
         {error ? <div className="banner banner--error" role="alert">{error}</div> : null}
 
         <form className="deployment-form" onSubmit={(event) => void submit(event)}>
-          {matchingCredentials.length > 0 ? (
+          {matchingCredentials.length > 0 || reusableCredentials.length > 0 ? (
             <div className="credential-source">
-              <p className="credential-match-note">
-                已找到 {matchingCredentials.length} 条与此主机匹配的加密凭据，默认复用所选凭据；私钥和密码不会在页面展示。
-              </p>
+              {matchingCredentials.length > 0 ? (
+                <p className="credential-match-note">
+                  已找到 {matchingCredentials.length} 条与此主机匹配的加密凭据，默认复用所选凭据；私钥和密码不会在页面展示。
+                </p>
+              ) : (
+                <p className="credential-match-note credential-match-note--cross">
+                  当前主机没有保存凭据。可以选择其他已保存凭据，但必须明确确认后才能用于本机。
+                </p>
+              )}
               <label className="check-row">
                 <input
                   checked={credentialMode === "temporary"}
@@ -864,28 +895,32 @@ function DeployDialog({
                   onChange={() => {
                     setCredentialMode("temporary");
                     setCredentialId("");
+                    setReuseConfirmed(false);
                   }}
                   type="radio"
                 />
                 <span>使用临时凭据（仅在本次安装内存中使用）</span>
               </label>
-              <label className="check-row">
-                <input
-                  checked={credentialMode === "saved"}
-                  name="credential-source"
-                  onChange={() => {
-                    setCredentialMode("saved");
-                    if (!credentialId && preferredCredential) {
-                      setCredentialId(preferredCredential.id);
-                      setSshPort(String(preferredCredential.port || preferredCredential.ssh_port || 22));
-                      setUsername(preferredCredential.username || "");
-                      setSudoMode(normalizeSudoMode(preferredCredential.sudo_mode));
-                    }
-                  }}
-                  type="radio"
-                />
-                <span>使用已保存且与本机匹配的加密凭据</span>
-              </label>
+              {matchingCredentials.length > 0 ? (
+                <label className="check-row">
+                  <input
+                    checked={credentialMode === "saved"}
+                    name="credential-source"
+                    onChange={() => {
+                      setCredentialMode("saved");
+                      setReuseConfirmed(false);
+                      if (preferredCredential) {
+                        setCredentialId(preferredCredential.id);
+                        setSshPort(String(preferredCredential.port || preferredCredential.ssh_port || 22));
+                        setUsername(preferredCredential.username || "");
+                        setSudoMode(normalizeSudoMode(preferredCredential.sudo_mode));
+                      }
+                    }}
+                    type="radio"
+                  />
+                  <span>使用已保存且与本机匹配的加密凭据</span>
+                </label>
+              ) : null}
               {credentialMode === "saved" ? (
                 <label className="field">
                   <span>选择已保存凭据</span>
@@ -911,6 +946,62 @@ function DeployDialog({
                   </select>
                 </label>
               ) : null}
+              {reusableCredentials.length > 0 ? (
+                <>
+                  <label className="check-row">
+                    <input
+                      checked={credentialMode === "reuse"}
+                      name="credential-source"
+                      onChange={() => {
+                        setCredentialMode("reuse");
+                        setCredentialId("");
+                        setReuseConfirmed(false);
+                      }}
+                      type="radio"
+                    />
+                    <span>显式复用其他主机的已保存凭据</span>
+                  </label>
+                  {credentialMode === "reuse" ? (
+                    <>
+                      <label className="field">
+                        <span>选择其他主机的已保存凭据</span>
+                        <select
+                          aria-label="选择其他主机的已保存凭据"
+                          onChange={(event) => {
+                            const id = event.target.value;
+                            setCredentialId(id);
+                            setReuseConfirmed(false);
+                            const credential = reusableCredentials.find((item) => item.id === id);
+                            if (!credential) return;
+                            setSshPort(String(credential.port || credential.ssh_port || 22));
+                            setUsername(credential.username || "");
+                            setSudoMode(normalizeSudoMode(credential.sudo_mode));
+                          }}
+                          value={credentialId}
+                        >
+                          <option value="">请选择…</option>
+                          {reusableCredentials.map((credential) => (
+                            <option key={credential.id} value={credential.id}>
+                              {credential.label || "未命名凭据"} · {credential.username || "—"} · 原主机 {credential.host || credential.hostname || credential.address}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="check-row reuse-confirmation">
+                        <input
+                          checked={reuseConfirmed}
+                          disabled={!credentialId}
+                          onChange={(event) => setReuseConfirmed(event.target.checked)}
+                          type="checkbox"
+                        />
+                        <span>
+                          我确认将来源主机的同一账号和端口凭据显式用于当前主机；本次使用会写入平台审计。
+                        </span>
+                      </label>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
             </div>
           ) : null}
 
@@ -919,7 +1010,7 @@ function DeployDialog({
               <span>SSH 端口</span>
               <input
                 aria-label="SSH 端口"
-                disabled={credentialMode === "saved"}
+                disabled={credentialMode !== "temporary"}
                 max="65535"
                 min="1"
                 onChange={(event) => setSshPort(event.target.value)}
@@ -932,7 +1023,7 @@ function DeployDialog({
               <input
                 aria-label="SSH 用户名"
                 autoComplete="off"
-                disabled={credentialMode === "saved"}
+                disabled={credentialMode !== "temporary"}
                 onChange={(event) => setUsername(event.target.value)}
                 placeholder="例如 linyiyao"
                 value={username}
