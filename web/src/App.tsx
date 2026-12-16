@@ -8,6 +8,7 @@ import {
 import type { ReactNode } from "react";
 import { ApiError, api } from "./api";
 import { AlertsPage, WhitelistPage } from "./Operations";
+import { ProcessWhitelistPage } from "./ProcessWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
 import { DiscoveryPage } from "./Discovery";
 import {
@@ -285,7 +286,7 @@ function Console({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [enrollmentOpen, setEnrollmentOpen] = useState(false);
   const [page, setPage] = useState<
-    "overview" | "discovery" | "content" | "whitelist" | "alerts" | "fingerprints" | "retention"
+    "overview" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "fingerprints" | "retention"
   >("overview");
   const [auditScope, setAuditScope] = useState<"all" | "content">("all");
 
@@ -424,6 +425,13 @@ function Console({
           <button className={page === "whitelist" ? "active" : ""} onClick={() => setPage("whitelist")} type="button">
             外发白名单
           </button>
+          <button
+            className={page === "process-whitelist" ? "active" : ""}
+            onClick={() => setPage("process-whitelist")}
+            type="button"
+          >
+            进程白名单
+          </button>
           <button className={page === "discovery" ? "active" : ""} onClick={() => setPage("discovery")} type="button">
             扫描部署
           </button>
@@ -467,6 +475,8 @@ function Console({
           <DiscoveryPage onSignedOut={onSignedOut} />
         ) : page === "whitelist" ? (
           <WhitelistPage onSignedOut={onSignedOut} />
+        ) : page === "process-whitelist" ? (
+          <ProcessWhitelistPage onSignedOut={onSignedOut} />
         ) : page === "content" ? (
           <ContentFindingsPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "alerts" ? (

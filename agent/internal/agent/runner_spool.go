@@ -35,6 +35,10 @@ func (r *Runner) collectIntoSpool(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	events, err = r.filterUnchangedInventory(events)
+	if err != nil {
+		return err
+	}
 	var high, low []v1.Event
 	for _, event := range events {
 		if err := event.Validate(); err != nil {
@@ -174,6 +178,9 @@ func (r *Runner) acceptPending(cursor state.Cursor, pending *spool.Pending) erro
 	}
 	if err := r.Spool.ClearPending(); err != nil {
 		return fmt.Errorf("clear pending batch: %w", err)
+	}
+	if err := r.updateInventoryDigests(pending.Batch); err != nil {
+		log.Printf("argus-agent: persist inventory baseline failed: %v", err)
 	}
 	if r.OnHeartbeatSent != nil {
 		if version := acceptedHeartbeatVersion(pending.Batch); version != "" {

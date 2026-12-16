@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	v1 "github.com/gtese/argus/contracts/v1"
 )
@@ -273,6 +274,54 @@ func (s *Store) SaveCursor(cursor Cursor) error {
 		return err
 	}
 	return nil
+}
+
+// LoadInventoryDigests returns the last acknowledged digest for each inventory
+// kind. A missing file is the first-run baseline and is not an error.
+func (s *Store) LoadInventoryDigests() (map[string]string, error) {
+	path := filepath.Join(s.Dir, "inventory-digests.json")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("stat inventory digests: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > 64<<10 {
+		return nil, errors.New("inventory digests must be a small regular file with no group or other permissions")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read inventory digests: %w", err)
+	}
+	var digests map[string]string
+	if err := json.Unmarshal(raw, &digests); err != nil {
+		return nil, fmt.Errorf("parse inventory digests: %w", err)
+	}
+	if digests == nil {
+		digests = map[string]string{}
+	}
+	for kind, digest := range digests {
+		if !strings.HasPrefix(kind, "inventory.") || len(digest) != 64 {
+			return nil, errors.New("inventory digest state contains an invalid entry")
+		}
+	}
+	return digests, nil
+}
+
+func (s *Store) SaveInventoryDigests(digests map[string]string) error {
+	if err := s.Ensure(); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(digests, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode inventory digests: %w", err)
+	}
+	return atomicWrite(
+		filepath.Join(s.Dir, "inventory-digests.json"),
+		append(raw, '\n'),
+		0o600,
+	)
 }
 
 func (s *Store) LoadPendingBatch() (*v1.Batch, error) {

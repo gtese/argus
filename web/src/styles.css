@@ -1400,10 +1400,54 @@ button {
 }
 
 /* Operations: allowlist and alerts */
+.process-policy-note {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.55fr) minmax(0, 1.45fr);
+  gap: 24px;
+  padding: 22px;
+  border-color: rgba(72, 161, 220, 0.22);
+  background:
+    linear-gradient(105deg, rgba(35, 107, 164, 0.12), transparent 55%),
+    rgba(8, 18, 32, 0.82);
+}
+
+.process-policy-note h2 {
+  margin: 6px 0 0;
+}
+
+.process-policy-note ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 18px;
+  color: #9eb4cb;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.process-policy-note code {
+  color: #b9dcff;
+}
+
+.process-whitelist-form {
+  grid-template-columns: minmax(250px, 1.2fr) minmax(180px, 0.8fr) minmax(250px, 1.1fr) auto;
+}
+
+.policy-type.policy-disabled {
+  color: #aab4c1;
+  background: rgba(126, 140, 158, 0.14);
+}
+
 .operations-page {
   display: flex;
   flex-direction: column;
   gap: 24px;
+}
+
+@media (max-width: 900px) {
+  .process-policy-note {
+    grid-template-columns: 1fr;
+  }
 }
 
 .operations-form-panel,
