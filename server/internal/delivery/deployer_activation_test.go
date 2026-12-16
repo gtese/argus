@@ -25,6 +25,8 @@ type activationTestStore struct {
 	activate      bool
 	activateAfter int
 	gets          int
+	historical    *time.Time
+	activatedVer  string
 }
 
 func (s *activationTestStore) GetDevice(ctx context.Context, id string) (store.Device, error) {
@@ -39,7 +41,14 @@ func (s *activationTestStore) GetDevice(ctx context.Context, id string) (store.D
 		if s.gets >= s.activateAfter {
 			now := time.Now().UTC()
 			device.LastSeenAt = &now
+			if s.activatedVer != "" {
+				device.AgentVersion = s.activatedVer
+			}
 		}
+	}
+	if s.historical != nil {
+		value := *s.historical
+		device.LastSeenAt = &value
 	}
 	return device, nil
 }
@@ -143,7 +152,7 @@ func TestDeploymentTimeoutCleansEnrollmentAndRetryLeavesOneDevice(t *testing.T) 
 	deviceID := "0190f5be-6c00-7000-8000-000000000134"
 	host, port, hostKey := startDeployTestSSH(t, deviceID)
 	repository := store.NewMemoryStore()
-	enrollDeployTestDevice(t, repository, deviceID, "deployment-token-1")
+	enrollDeployTestDevice(t, repository, deviceID, enrollmentTokenHash("enrollment-token-1"))
 	wrapped := &activationTestStore{MemoryStore: repository}
 	job := store.DeploymentJob{
 		ID: "0190f5be-6c00-7000-8000-000000000200", Host: host, Port: port,
@@ -151,7 +160,8 @@ func TestDeploymentTimeoutCleansEnrollmentAndRetryLeavesOneDevice(t *testing.T) 
 	}
 	deployer := &SSHDeployer{
 		Package: &Package{
-			Agent: []byte("agent"), Service: []byte("service"), CACert: []byte("ca"),
+			Release: Release{Version: "0.4.4"},
+			Agent:   []byte("agent"), Service: []byte("service"), CACert: []byte("ca"),
 		},
 		Store: wrapped, ConnectTimeout: time.Second, SessionTimeout: time.Second,
 		ActivationWait: 20 * time.Millisecond,
@@ -174,11 +184,12 @@ func TestDeploymentTimeoutCleansEnrollmentAndRetryLeavesOneDevice(t *testing.T) 
 
 	// Simulate the operator retrying with a fresh one-time token. The new
 	// deployment succeeds and only one device record exists afterwards.
-	enrollDeployTestDevice(t, repository, deviceID, "deployment-token-2")
+	enrollDeployTestDevice(t, repository, deviceID, enrollmentTokenHash("enrollment-token-2"))
 	wrapped.mu.Lock()
 	wrapped.activate = true
 	wrapped.activateAfter = 1
 	wrapped.gets = 0
+	wrapped.activatedVer = "0.4.4"
 	wrapped.mu.Unlock()
 	credential = Credential{AuthType: "password", Secret: []byte("test-password"), SudoMode: "nopasswd"}
 	returnedID, err = deployer.Deploy(context.Background(), job, credential, "enrollment-token-2")
@@ -188,6 +199,53 @@ func TestDeploymentTimeoutCleansEnrollmentAndRetryLeavesOneDevice(t *testing.T) 
 	devices, err := repository.ListDevices(context.Background())
 	if err != nil || len(devices) != 1 || devices[0].ID != deviceID {
 		t.Fatalf("devices after retry = %#v, %v", devices, err)
+	}
+}
+
+func TestDeploymentDoesNotTreatHistoricalHeartbeatAsActivation(t *testing.T) {
+	deviceID := "0190f5be-6c00-7000-8000-000000000136"
+	host, port, hostKey := startDeployTestSSH(t, deviceID)
+	repository := store.NewMemoryStore()
+	enrollDeployTestDevice(t, repository, deviceID, enrollmentTokenHash("old-heartbeat-token"))
+	historical := time.Now().UTC().Add(-24 * time.Hour)
+	wrapped := &activationTestStore{MemoryStore: repository, historical: &historical}
+	deployer := &SSHDeployer{
+		Package: &Package{
+			Release: Release{Version: "0.4.4"},
+			Agent:   []byte("agent"), Service: []byte("service"), CACert: []byte("ca"),
+		},
+		Store: wrapped, ConnectTimeout: time.Second, SessionTimeout: time.Second,
+		ActivationWait: 30 * time.Millisecond,
+	}
+	_, err := deployer.Deploy(context.Background(), store.DeploymentJob{
+		ID: "0190f5be-6c00-7000-8000-000000000201", Host: host, Port: port,
+		Username: "linyiyao", ExpectedHostKeyFP: hostKey,
+	}, Credential{AuthType: "password", Secret: []byte("test-password"), SudoMode: "nopasswd"}, "old-heartbeat-token")
+	if err == nil || !strings.Contains(err.Error(), "did not report a heartbeat") {
+		t.Fatalf("deployment error = %v, want heartbeat timeout", err)
+	}
+}
+
+func TestDeploymentDoesNotConfirmOldVersionHeartbeatAsNewActivation(t *testing.T) {
+	deviceID := "0190f5be-6c00-7000-8000-000000000137"
+	host, port, hostKey := startDeployTestSSH(t, deviceID)
+	repository := store.NewMemoryStore()
+	enrollDeployTestDevice(t, repository, deviceID, enrollmentTokenHash("old-version-token"))
+	wrapped := &activationTestStore{MemoryStore: repository, activate: true, activateAfter: 1}
+	deployer := &SSHDeployer{
+		Package: &Package{
+			Release: Release{Version: "0.4.5"},
+			Agent:   []byte("agent"), Service: []byte("service"), CACert: []byte("ca"),
+		},
+		Store: wrapped, ConnectTimeout: time.Second, SessionTimeout: time.Second,
+		ActivationWait: 30 * time.Millisecond,
+	}
+	_, err := deployer.Deploy(context.Background(), store.DeploymentJob{
+		ID: "0190f5be-6c00-7000-8000-000000000202", Host: host, Port: port,
+		Username: "linyiyao", ExpectedHostKeyFP: hostKey,
+	}, Credential{AuthType: "password", Secret: []byte("test-password"), SudoMode: "nopasswd"}, "old-version-token")
+	if err == nil || !strings.Contains(err.Error(), "did not report a heartbeat") {
+		t.Fatalf("deployment error = %v, want heartbeat timeout for stale version", err)
 	}
 }
 
@@ -202,7 +260,7 @@ func TestDeploymentCleanupLeavesObservedDeviceIntact(t *testing.T) {
 	repository := store.NewMemoryStore()
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	deviceID := "0190f5be-6c00-7000-8000-000000000135"
-	enrollDeployTestDevice(t, repository, deviceID, "observed-token")
+	enrollDeployTestDevice(t, repository, deviceID, enrollmentTokenHash("observed-token"))
 	event := v1.Event{
 		ID: "0190f5be-6c00-7001-8000-000000000135", SchemaVersion: v1.SchemaVersion,
 		DeviceID: deviceID, Sequence: 1, CollectedAt: now, ClockTrust: v1.ClockTrustReliable,

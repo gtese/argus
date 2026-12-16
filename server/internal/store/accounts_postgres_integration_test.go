@@ -53,7 +53,7 @@ func TestPostgresAccountDirectoryAndDeleteDeviceIntegration(t *testing.T) {
 		}
 		return device, tokenHash
 	}
-	device, _ := enroll("observed", 1)
+	device, observedToken := enroll("observed", 1)
 	tail := fmt.Sprintf("%012x", now.UnixNano())[:12]
 	event := v1.Event{
 		ID: "0190f5be-6c00-7011-8000-" + tail, SchemaVersion: v1.SchemaVersion,
@@ -95,9 +95,12 @@ func TestPostgresAccountDirectoryAndDeleteDeviceIntegration(t *testing.T) {
 	if err := repository.DeleteDevice(ctx, device.ID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("DeleteDevice(observed) = %v, want ErrConflict", err)
 	}
+	if err := repository.DeleteUnobservedEnrollment(ctx, observedToken); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteUnobservedEnrollment(observed) = %v, want ErrConflict", err)
+	}
 
-	unobserved, _ := enroll("failed", 2)
-	if err := repository.DeleteDevice(ctx, unobserved.ID); err != nil {
+	unobserved, failedToken := enroll("failed", 2)
+	if err := repository.DeleteUnobservedEnrollment(ctx, failedToken); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repository.GetDevice(ctx, unobserved.ID); !errors.Is(err, ErrNotFound) {

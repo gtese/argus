@@ -234,6 +234,7 @@ type Store interface {
 	RenewDeviceCertificate(context.Context, string, string, string, time.Time) (Device, error)
 	ListDevices(context.Context) ([]Device, error)
 	DeleteDevice(context.Context, string) error
+	DeleteUnobservedEnrollment(context.Context, string) error
 	UpsertAccounts(context.Context, string, []*v1.Actor, time.Time) error
 	ListAccounts(context.Context, AccountQuery) ([]Account, error)
 	AcceptBatch(context.Context, string, v1.Batch, time.Time) (AcceptResult, error)

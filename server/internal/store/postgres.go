@@ -285,6 +285,58 @@ func (s *Postgres) DeleteDevice(ctx context.Context, id string) error {
 	return tx.Commit(ctx)
 }
 
+// DeleteUnobservedEnrollment removes only the device bound to a specific
+// one-time enrollment token when it has never submitted evidence. A device
+// that already reported data is retained, preserving the audit trail.
+func (s *Postgres) DeleteUnobservedEnrollment(ctx context.Context, tokenHash string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var deviceID *string
+	err = tx.QueryRow(ctx, `
+		SELECT device_id::text
+		FROM enrollment_tokens
+		WHERE token_hash=$1`, tokenHash).Scan(&deviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if deviceID == nil {
+		return nil
+	}
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM devices WHERE id=$1::uuid FOR UPDATE`, *deviceID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	var batchCount int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM event_batches WHERE device_id=$1::uuid`, *deviceID).Scan(&batchCount); err != nil {
+		return err
+	}
+	if batchCount != 0 {
+		return ErrConflict
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE enrollment_tokens SET device_id=NULL
+		WHERE token_hash=$1 AND device_id=$2::uuid`, tokenHash, *deviceID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1::uuid`, *deviceID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Postgres) UpsertAccounts(ctx context.Context, deviceID string, actors []*v1.Actor, at time.Time) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
