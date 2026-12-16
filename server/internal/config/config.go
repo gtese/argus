@@ -48,6 +48,8 @@ type Config struct {
 	ClientOfflineAfter   time.Duration
 	CertificateWarning   time.Duration
 	QueueWarningPercent  float64
+	SystemChangeAlerts   bool
+	RemoteSessionBytes   int64
 }
 
 func Load(getenv func(string) string) (Config, error) {
@@ -173,6 +175,20 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("ARGUS_QUEUE_WARNING_PERCENT must be in (0,100]")
 		}
 	}
+	systemChangeAlerts := false
+	if raw := strings.TrimSpace(getenv("ARGUS_SYSTEM_CHANGE_ALERTS")); raw != "" {
+		systemChangeAlerts, err = strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("ARGUS_SYSTEM_CHANGE_ALERTS: %w", err)
+		}
+	}
+	remoteSessionBytes := int64(1 << 20)
+	if raw := strings.TrimSpace(getenv("ARGUS_REMOTE_SESSION_ALERT_BYTES")); raw != "" {
+		remoteSessionBytes, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || remoteSessionBytes <= 0 {
+			return Config{}, fmt.Errorf("ARGUS_REMOTE_SESSION_ALERT_BYTES must be a positive integer")
+		}
+	}
 	return Config{
 		ListenAddr: adminAddr, AdminAddr: adminAddr, AgentAddr: agentAddr,
 		DatabaseURL:   strings.TrimSpace(getenv("ARGUS_DATABASE_URL")),
@@ -197,6 +213,7 @@ func Load(getenv func(string) string) (Config, error) {
 		CredentialMasterKey: strings.TrimSpace(getenv("ARGUS_CREDENTIAL_MASTER_KEY")),
 		AlertInterval:       alertInterval, ClientOfflineAfter: clientOfflineAfter,
 		CertificateWarning: certificateWarning, QueueWarningPercent: queueWarning,
+		SystemChangeAlerts: systemChangeAlerts, RemoteSessionBytes: remoteSessionBytes,
 	}, nil
 }
 

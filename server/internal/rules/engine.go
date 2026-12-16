@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -21,14 +22,15 @@ import (
 )
 
 const (
-	DefaultInterval          = time.Minute
-	DefaultOfflineAfter      = 15 * time.Minute
-	DefaultCertificateWindow = 30 * 24 * time.Hour
-	DefaultQueueWarning      = 80.0
-	DefaultAggregationWindow = 5 * time.Minute
-	DefaultJobLookback       = 24 * time.Hour
-	maxEvidenceItems         = 64
-	maxEvidenceText          = 256
+	DefaultInterval           = time.Minute
+	DefaultOfflineAfter       = 15 * time.Minute
+	DefaultCertificateWindow  = 30 * 24 * time.Hour
+	DefaultQueueWarning       = 80.0
+	DefaultAggregationWindow  = 5 * time.Minute
+	DefaultJobLookback        = 24 * time.Hour
+	DefaultRemoteSessionBytes = 1 << 20
+	maxEvidenceItems          = 64
+	maxEvidenceText           = 256
 )
 
 type Repository interface {
@@ -38,6 +40,7 @@ type Repository interface {
 	SaveRuleBaseline(context.Context, store.RuleBaseline) error
 	UpsertAlert(context.Context, store.Alert, time.Time, time.Duration) (store.Alert, error)
 	ArchiveMetrics(context.Context) (store.ArchiveMetrics, error)
+	ListDestinationRules(context.Context) ([]store.DestinationRule, error)
 }
 
 type OpsRepository interface {
@@ -46,13 +49,15 @@ type OpsRepository interface {
 }
 
 type Config struct {
-	Interval          time.Duration
-	OfflineAfter      time.Duration
-	CertificateWindow time.Duration
-	QueueWarning      float64
-	AggregationWindow time.Duration
-	JobLookback       time.Duration
-	Now               func() time.Time
+	Interval           time.Duration
+	OfflineAfter       time.Duration
+	CertificateWindow  time.Duration
+	QueueWarning       float64
+	AggregationWindow  time.Duration
+	JobLookback        time.Duration
+	SystemChangeAlerts bool
+	RemoteSessionBytes int64
+	Now                func() time.Time
 }
 
 type Engine struct {
@@ -79,6 +84,9 @@ func New(repo Repository, ops OpsRepository, cfg Config) *Engine {
 	}
 	if cfg.JobLookback <= 0 {
 		cfg.JobLookback = DefaultJobLookback
+	}
+	if cfg.RemoteSessionBytes <= 0 {
+		cfg.RemoteSessionBytes = DefaultRemoteSessionBytes
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -139,23 +147,28 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) ([]store.Alert, er
 		if err := e.evaluateCertificate(device, latest, now, emit); err != nil {
 			return created, err
 		}
-		for _, kind := range []string{string(v1.EventKindInventorySudo), string(v1.EventKindInventoryFW)} {
-			event, err := e.latestEvent(ctx, device.ID, kind)
-			if err != nil {
-				return created, err
+		if e.cfg.SystemChangeAlerts {
+			for _, kind := range []string{string(v1.EventKindInventorySudo), string(v1.EventKindInventoryFW)} {
+				event, err := e.latestEvent(ctx, device.ID, kind)
+				if err != nil {
+					return created, err
+				}
+				if event == nil {
+					continue
+				}
+				switch kind {
+				case string(v1.EventKindInventorySudo):
+					err = e.evaluateSudo(ctx, device.ID, *event, now, emit)
+				case string(v1.EventKindInventoryFW):
+					err = e.evaluateFirewall(ctx, device.ID, *event, now, emit)
+				}
+				if err != nil {
+					return created, err
+				}
 			}
-			if event == nil {
-				continue
-			}
-			switch kind {
-			case string(v1.EventKindInventorySudo):
-				err = e.evaluateSudo(ctx, device.ID, *event, now, emit)
-			case string(v1.EventKindInventoryFW):
-				err = e.evaluateFirewall(ctx, device.ID, *event, now, emit)
-			}
-			if err != nil {
-				return created, err
-			}
+		}
+		if err := e.evaluateRemoteSessionEgress(ctx, device.ID, now, emit); err != nil {
+			return created, err
 		}
 	}
 	if err := e.evaluateJobs(ctx, now, emit); err != nil {
@@ -309,6 +322,199 @@ func (e *Engine) evaluateHeartbeat(ctx context.Context, device store.Device, eve
 		}
 	}
 	return nil
+}
+
+func (e *Engine) evaluateRemoteSessionEgress(
+	ctx context.Context,
+	deviceID string,
+	now time.Time,
+	emit func(store.Alert, time.Duration) error,
+) error {
+	records, _, err := e.repo.ListEventsPage(ctx, store.EventQuery{
+		DeviceID: deviceID, Kind: string(v1.EventKindRemoteEgress), Limit: 500,
+	})
+	if err != nil {
+		return fmt.Errorf("load remote session egress events: %w", err)
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	cursorKind := "cursor:" + string(v1.EventKindRemoteEgress)
+	type cursorState struct {
+		LastEventID    string    `json:"last_event_id"`
+		LastReceivedAt time.Time `json:"last_received_at"`
+	}
+	var cursor cursorState
+	baseline, err := e.repo.GetRuleBaseline(ctx, deviceID, cursorKind)
+	if err == nil {
+		if decodeErr := json.Unmarshal([]byte(baseline.Payload), &cursor); decodeErr != nil {
+			return fmt.Errorf("decode remote session cursor: %w", decodeErr)
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+
+	newRecords := make([]store.EventRecord, 0, len(records))
+	for _, record := range records {
+		if cursor.LastEventID != "" {
+			if record.Event.ID == cursor.LastEventID {
+				break
+			}
+			if !cursor.LastReceivedAt.IsZero() && !record.ReceivedAt.After(cursor.LastReceivedAt) {
+				break
+			}
+		} else if record.ReceivedAt.Before(now.Add(-e.cfg.AggregationWindow)) {
+			break
+		}
+		newRecords = append(newRecords, record)
+	}
+	if len(newRecords) == 0 {
+		return nil
+	}
+	rules, err := e.repo.ListDestinationRules(ctx)
+	if err != nil {
+		return fmt.Errorf("load destination rules for remote sessions: %w", err)
+	}
+	for index := len(newRecords) - 1; index >= 0; index-- {
+		record := newRecords[index]
+		event := record.Event
+		attrs := event.Attributes
+		remoteIP := firstNonEmpty(attrs["remote_ip"], attrs["remote_client_ip"], attrs["peer_ip"], attrs["destination_ip"])
+		if remoteIP == "" && event.Flow != nil {
+			remoteIP = event.Flow.DestinationIP
+		}
+		remotePort := int(intAttr(attrs, "remote_port", "remote_client_port", "destination_port"))
+		if remotePort < 0 || remotePort > 65535 {
+			remotePort = 0
+		}
+		protocol := strings.ToLower(firstNonEmpty(attrs["protocol"], attrs["service"]))
+		if protocol == "" {
+			protocol = inferRemoteProtocol(remotePort)
+		}
+		servicePort := int(intAttr(attrs, "local_port", "service_port", "server_port"))
+		if servicePort <= 0 {
+			servicePort = inferRemoteServicePort(protocol)
+		}
+		if servicePort < 0 || servicePort > 65535 {
+			servicePort = 0
+		}
+		sessionID := firstNonEmpty(attrs["session_id"], attrs["connection_id"], attrs["socket_inode"], attrs["inode"])
+		delta := intAttr(attrs, "bytes_out_delta", "bytes_returned_delta", "delta_bytes")
+		if delta <= 0 {
+			continue
+		}
+		total := intAttr(attrs, "bytes_out_total", "bytes_returned_total", "bytes_sent")
+		flow := &v1.Flow{DestinationIP: remoteIP, DestinationPort: uint16(servicePort), Protocol: protocol}
+		classification := store.ClassifyDestination(flow, rules)
+		if classification != "external" && delta < e.cfg.RemoteSessionBytes {
+			continue
+		}
+		process := firstNonEmpty(attrs["process"], attrs["executable"])
+		if process == "" && event.Process != nil {
+			process = event.Process.Executable
+		}
+		program := firstNonEmpty(attrs["program"], attrs["program_name"])
+		if program == "" && process != "" {
+			program = filepath.Base(process)
+		}
+		eventActor := ""
+		if event.Actor != nil {
+			eventActor = event.Actor.Username
+		}
+		account := firstNonEmpty(eventActor, attrs["account"], attrs["username"], attrs["peer_username"])
+		auditLevel := firstNonEmpty(attrs["audit_level"])
+		contentVisibility := firstNonEmpty(attrs["content_visibility"])
+		if (protocol == "rdp" || protocol == "vnc") && auditLevel == "" {
+			auditLevel = "session_traffic"
+		}
+		if contentVisibility == "" {
+			contentVisibility = "unsupported"
+		}
+		sessionKey := sessionID
+		if sessionKey == "" {
+			sessionKey = fmt.Sprintf("%s:%d", remoteIP, remotePort)
+		}
+		severity := "high"
+		if classification != "external" && delta < e.cfg.RemoteSessionBytes*16 {
+			severity = "medium"
+		}
+		title := fmt.Sprintf("Remote %s session returned data to client", strings.ToUpper(protocol))
+		if protocol == "rdp" || protocol == "vnc" {
+			title = fmt.Sprintf("Remote %s session traffic returned to client", strings.ToUpper(protocol))
+		}
+		if err := emit(store.Alert{
+			DedupeKey: "remote_session_egress:" + deviceID + ":" + sessionKey + ":" + remoteIP + ":" + protocol,
+			Kind:      "remote_session_egress", Severity: severity, Title: title,
+			Message:  fmt.Sprintf("%s returned %s to %s:%d via service port %d (%s, %s)", strings.ToUpper(protocol), formatByteCount(delta), remoteIP, remotePort, servicePort, classification, auditLevel),
+			DeviceID: deviceID, Actor: account, Process: process, ProgramName: program,
+			DestinationIP: remoteIP, DestinationPort: servicePort, Subject: program, Resource: remoteIP,
+			Evidence: map[string]any{
+				"session_id": sessionKey, "protocol": protocol,
+				"remote_ip": remoteIP, "remote_port": remotePort, "service_port": servicePort,
+				"bytes_out_delta": delta, "bytes_out_total": total,
+				"classification": classification, "program_name": program, "process": process,
+				"account": account, "audit_level": auditLevel, "content_visibility": contentVisibility,
+				"threshold_bytes": e.cfg.RemoteSessionBytes, "sample_event_id": event.ID,
+			},
+			OccurrenceCount: 0,
+		}, e.cfg.AggregationWindow); err != nil {
+			return err
+		}
+	}
+	next := cursorState{
+		LastEventID:    records[0].Event.ID,
+		LastReceivedAt: records[0].ReceivedAt.UTC(),
+	}
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	return e.repo.SaveRuleBaseline(ctx, store.RuleBaseline{
+		DeviceID: deviceID, Kind: cursorKind, Payload: string(raw), UpdatedAt: now,
+	})
+}
+
+func inferRemoteProtocol(port int) string {
+	switch {
+	case port == 22:
+		return "ssh"
+	case port == 21:
+		return "ftp"
+	case port == 3389:
+		return "rdp"
+	case port >= 5900 && port <= 5999:
+		return "vnc"
+	default:
+		return "tcp"
+	}
+}
+
+func inferRemoteServicePort(protocol string) int {
+	switch protocol {
+	case "ssh", "sftp", "scp":
+		return 22
+	case "ftp":
+		return 21
+	case "rdp":
+		return 3389
+	case "vnc":
+		return 5900
+	default:
+		return 0
+	}
+}
+
+func formatByteCount(value int64) string {
+	if value >= 1<<30 {
+		return fmt.Sprintf("%.1f GiB", float64(value)/float64(1<<30))
+	}
+	if value >= 1<<20 {
+		return fmt.Sprintf("%.1f MiB", float64(value)/float64(1<<20))
+	}
+	if value >= 1<<10 {
+		return fmt.Sprintf("%.1f KiB", float64(value)/float64(1<<10))
+	}
+	return fmt.Sprintf("%d bytes", value)
 }
 
 func (e *Engine) queueUsage(attrs map[string]string) (float64, bool) {

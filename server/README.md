@@ -183,6 +183,14 @@ The background rule engine evaluates every minute by default:
   corrupt spool entries;
 - asset IP mismatches, failed scan/deployment/archive jobs, administrative
   credential failures, host-key mismatches and credential revocation events.
+- remote session return traffic (`remote.session.egress`): alerts when data is
+  returned to a non-whitelisted remote client or a whitelisted client exceeds
+  the configured byte threshold. RDP/VNC are explicitly labelled
+  `audit_level=session_traffic` and `content_visibility=unsupported`.
+
+Inventory change alerts are disabled by default during the user-transfer
+monitoring phase. Inventory events continue to be stored for asset context and
+can be re-enabled without changing collection.
 
 Patch state remains display-only and does not generate alerts. Alert evidence
 contains bounded metadata only; saved credential material is never included.
@@ -194,3 +202,7 @@ Optional environment settings:
 - `ARGUS_CLIENT_OFFLINE_AFTER` — default `15m`, minimum `1m`;
 - `ARGUS_CERTIFICATE_WARNING` — default `720h` (30 days);
 - `ARGUS_QUEUE_WARNING_PERCENT` — default `80`, range `(0,100]`.
+- `ARGUS_SYSTEM_CHANGE_ALERTS` — default `false`; set `true` to re-enable
+  sudo/firewall/root-account change alerts;
+- `ARGUS_REMOTE_SESSION_ALERT_BYTES` — default `1048576`; return-traffic alert
+  threshold for remote clients that match the destination whitelist.

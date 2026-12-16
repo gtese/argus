@@ -20,21 +20,27 @@ func TestLoadUsesSafeDefaults(t *testing.T) {
 		cfg.CertificateWarning.String() != "720h0m0s" || cfg.QueueWarningPercent != 80 {
 		t.Fatalf("alert rule defaults = %#v", cfg)
 	}
+	if cfg.SystemChangeAlerts || cfg.RemoteSessionBytes != 1<<20 {
+		t.Fatalf("user-transfer alert defaults = %#v", cfg)
+	}
 }
 
 func TestLoadParsesAlertRuleThresholds(t *testing.T) {
 	values := map[string]string{
-		"ARGUS_ALERT_INTERVAL":        "10s",
-		"ARGUS_CLIENT_OFFLINE_AFTER":  "20m",
-		"ARGUS_CERTIFICATE_WARNING":   "168h",
-		"ARGUS_QUEUE_WARNING_PERCENT": "75.5",
+		"ARGUS_ALERT_INTERVAL":             "10s",
+		"ARGUS_CLIENT_OFFLINE_AFTER":       "20m",
+		"ARGUS_CERTIFICATE_WARNING":        "168h",
+		"ARGUS_QUEUE_WARNING_PERCENT":      "75.5",
+		"ARGUS_SYSTEM_CHANGE_ALERTS":       "true",
+		"ARGUS_REMOTE_SESSION_ALERT_BYTES": "5242880",
 	}
 	cfg, err := Load(func(key string) string { return values[key] })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.AlertInterval != 10*time.Second || cfg.ClientOfflineAfter != 20*time.Minute ||
-		cfg.CertificateWarning != 168*time.Hour || cfg.QueueWarningPercent != 75.5 {
+		cfg.CertificateWarning != 168*time.Hour || cfg.QueueWarningPercent != 75.5 ||
+		!cfg.SystemChangeAlerts || cfg.RemoteSessionBytes != 5242880 {
 		t.Fatalf("alert rule config = %#v", cfg)
 	}
 }

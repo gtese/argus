@@ -21,6 +21,140 @@ type ruleHarness struct {
 	prevHash string
 }
 
+func newUserTransferEngine(repo *store.MemoryStore, ops *store.MemoryOps) *Engine {
+	return New(repo, ops, Config{
+		Interval: time.Minute, OfflineAfter: 15 * time.Minute,
+		CertificateWindow: time.Hour, QueueWarning: 80,
+		AggregationWindow: 5 * time.Minute, JobLookback: 24 * time.Hour,
+		SystemChangeAlerts: false, RemoteSessionBytes: DefaultRemoteSessionBytes,
+	})
+}
+
+func TestSystemChangeAlertsDisabledByDefaultButInventoryEventsRemain(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.135")
+	ctx := context.Background()
+	h.add(h.base, v1.EventKindInventorySudo, map[string]string{
+		"uid_zero_accounts": "root", "sudo_members": "old",
+		"sudoers_files": "1", "sudoers_digest": "one",
+	})
+	h.add(h.base.Add(time.Minute), v1.EventKindInventorySudo, map[string]string{
+		"uid_zero_accounts": "root,newroot", "sudo_members": "old",
+		"sudoers_files": "2", "sudoers_digest": "two",
+	})
+	alerts, err := newUserTransferEngine(h.repo, h.ops).Evaluate(ctx, h.base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alert := range alerts {
+		switch alert.Kind {
+		case "root_equivalent_added", "sudoers_changed", "firewall_changed", "firewall_port_opened", "listening_port_added":
+			t.Fatalf("system change alert emitted while disabled: %#v", alert)
+		}
+	}
+	events, _, err := h.repo.ListEventsPage(ctx, store.EventQuery{
+		DeviceID: h.deviceID, Kind: string(v1.EventKindInventorySudo), Limit: 10,
+	})
+	if err != nil || len(events) != 2 {
+		t.Fatalf("inventory events = %d, err=%v", len(events), err)
+	}
+}
+
+func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.135")
+	engine := newUserTransferEngine(h.repo, h.ops)
+	ctx := context.Background()
+
+	h.add(h.base, v1.EventKindRemoteEgress, map[string]string{
+		"session_id": "ssh-session-1", "protocol": "ssh",
+		"remote_ip": "203.0.113.20", "remote_port": "51515",
+		"program": "sshd", "process": "/usr/sbin/sshd", "account": "alice",
+		"bytes_out_delta": "2048", "bytes_out_total": "4096",
+		"audit_level": "session_protocol", "content_visibility": "unsupported",
+	})
+	alerts, err := engine.Evaluate(ctx, h.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ssh store.Alert
+	for _, alert := range alerts {
+		if alert.Kind == "remote_session_egress" {
+			ssh = alert
+		}
+	}
+	if ssh.DestinationIP != "203.0.113.20" || ssh.DestinationPort != 22 ||
+		ssh.Evidence["remote_port"] != 51515 ||
+		ssh.ProgramName != "sshd" || ssh.Actor != "alice" || ssh.Process != "/usr/sbin/sshd" {
+		t.Fatalf("ssh alert fields = %#v", ssh)
+	}
+
+	// A subsequent sample for the same session updates the same alert without
+	// losing the original session identity.
+	h.add(h.base.Add(30*time.Second), v1.EventKindRemoteEgress, map[string]string{
+		"session_id": "ssh-session-1", "protocol": "ssh",
+		"remote_ip": "203.0.113.20", "remote_port": "51515",
+		"program": "sshd", "bytes_out_delta": "4096", "bytes_out_total": "8192",
+	})
+	alerts, err = engine.Evaluate(ctx, h.base.Add(30*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 || alerts[0].DedupeKey != ssh.DedupeKey {
+		t.Fatalf("session alert did not aggregate: %#v", alerts)
+	}
+
+	h.add(h.base.Add(time.Minute), v1.EventKindRemoteEgress, map[string]string{
+		"session_id": "rdp-session-1", "protocol": "rdp",
+		"remote_ip": "198.51.100.77", "remote_port": "44777",
+		"program": "xrdp", "process": "/usr/sbin/xrdp", "account": "bob",
+		"bytes_out_delta": "2097152", "bytes_out_total": "8388608",
+		"content_visibility": "unsupported",
+	})
+	alerts, err = engine.Evaluate(ctx, h.base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdp := alertKinds(alerts)["remote_session_egress"]
+	if rdp.Evidence["audit_level"] != "session_traffic" || rdp.Evidence["content_visibility"] != "unsupported" ||
+		!strings.Contains(rdp.Title, "RDP") {
+		t.Fatalf("rdp session alert = %#v", rdp)
+	}
+}
+
+func TestRemoteSessionInternalClientRequiresByteThreshold(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.135")
+	ctx := context.Background()
+	if _, err := h.repo.CreateDestinationRule(ctx, store.DestinationRule{
+		RuleType: "cidr", Value: "10.1.1.0/24", Label: "vpn", Reason: "test",
+		CreatedBy: "admin", CreatedAt: h.base,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := newUserTransferEngine(h.repo, h.ops)
+	h.add(h.base, v1.EventKindRemoteEgress, map[string]string{
+		"session_id": "rdp-internal", "protocol": "rdp", "remote_ip": "10.1.1.25", "remote_port": "41000",
+		"program": "xrdp", "bytes_out_delta": "524288",
+	})
+	alerts, err := engine.Evaluate(ctx, h.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 0 {
+		t.Fatalf("sub-threshold internal traffic alerted: %#v", alerts)
+	}
+	h.add(h.base.Add(30*time.Second), v1.EventKindRemoteEgress, map[string]string{
+		"session_id": "rdp-internal", "protocol": "rdp", "remote_ip": "10.1.1.25", "remote_port": "41000",
+		"program": "xrdp", "bytes_out_delta": "2097152",
+	})
+	alerts, err = engine.Evaluate(ctx, h.base.Add(30*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 || alerts[0].Severity != "medium" ||
+		alerts[0].Evidence["classification"] != "internal" {
+		t.Fatalf("threshold internal alert = %#v", alerts)
+	}
+}
+
 func newRuleHarness(t *testing.T, registeredIP string) *ruleHarness {
 	t.Helper()
 	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -76,6 +210,7 @@ func newRuleEngine(repo *store.MemoryStore, ops *store.MemoryOps) *Engine {
 		Interval: time.Minute, OfflineAfter: 15 * time.Minute,
 		CertificateWindow: time.Hour, QueueWarning: 80,
 		AggregationWindow: 5 * time.Minute, JobLookback: 24 * time.Hour,
+		SystemChangeAlerts: true, RemoteSessionBytes: DefaultRemoteSessionBytes,
 	})
 }
 

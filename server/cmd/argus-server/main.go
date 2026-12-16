@@ -272,6 +272,7 @@ func runServer() error {
 	alertEngine := rules.New(repository, repository, rules.Config{
 		Interval: cfg.AlertInterval, OfflineAfter: cfg.ClientOfflineAfter,
 		CertificateWindow: cfg.CertificateWarning, QueueWarning: cfg.QueueWarningPercent,
+		SystemChangeAlerts: cfg.SystemChangeAlerts, RemoteSessionBytes: cfg.RemoteSessionBytes,
 	})
 	go alertEngine.Run(workerCtx, func(runErr error) {
 		log.Printf("argus alert rules failed: %v", runErr)
