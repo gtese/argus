@@ -34,9 +34,8 @@ func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 	}
 	c.pollMu.Lock()
 	defer c.pollMu.Unlock()
-	c.refreshUsers(now)
 	pid := int(observation.PID)
-	info, err := readProcess(c.opts.ProcRoot, pid, c.users, c.opts.MaxArgs, c.opts.MaxArgBytes)
+	info, err := c.readProcess(pid)
 
 	switch observation.Kind {
 	case ebpfEventExec:
@@ -147,8 +146,7 @@ func (c *LinuxCollector) CurrentFlow(pid int) *v1.Flow {
 	c.pollMu.Lock()
 	defer c.pollMu.Unlock()
 	now := c.opts.Now().UTC()
-	c.refreshUsers(now)
-	info, err := readProcess(c.opts.ProcRoot, pid, c.users, c.opts.MaxArgs, c.opts.MaxArgBytes)
+	info, err := c.readProcess(pid)
 	if err != nil {
 		return nil
 	}

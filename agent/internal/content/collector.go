@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gtese/argus/agent/internal/behavior"
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
@@ -71,6 +72,7 @@ type CollectorOptions struct {
 	DedupeTTL         time.Duration
 	Now               func() time.Time
 	FlowResolver      func(pid int) *v1.Flow
+	Accounts          identity.Lookup
 }
 
 type Collector struct {
@@ -116,6 +118,12 @@ func NewCollector(scanner *Scanner, options CollectorOptions) *Collector {
 	}
 	if options.Now == nil {
 		options.Now = time.Now
+	}
+	if options.Accounts == nil {
+		options.Accounts = identity.NewLocalResolver(identity.Options{
+			PasswdPath: "/etc/passwd",
+			Now:        options.Now,
+		})
 	}
 	if options.Supported == nil {
 		options.Supported = defaultSupportedTools
@@ -347,14 +355,14 @@ func (c *Collector) processCapture(event captureEvent) (behavior.Record, bool) {
 		return behavior.Record{}, false
 	}
 	launcher := c.inferLauncher(event.PID, event.Data)
-	snapshot, ok := snapshotProcess(event.PID)
+	snapshot, ok := snapshotProcess(event.PID, c.options.Accounts)
 	if !ok {
 		if event.Comm == "" {
 			c.dropSnapshot.Add(1)
 			return behavior.Record{}, false
 		}
 		snapshot = processSnapshot{
-			Actor:   v1.Actor{UID: event.UID, EUID: event.UID, Username: lookupUsername(event.UID)},
+			Actor:   resolvedActor(event.UID, event.UID, c.options.Accounts),
 			Process: v1.Process{Executable: event.Comm},
 		}
 	}
@@ -587,7 +595,7 @@ type processSnapshot struct {
 	Process v1.Process
 }
 
-func snapshotProcess(pid int) (processSnapshot, bool) {
+func snapshotProcess(pid int, accounts identity.Lookup) (processSnapshot, bool) {
 	root := "/proc/" + strconv.Itoa(pid)
 	exe, err := os.Readlink(root + "/exe")
 	if err != nil {
@@ -625,7 +633,7 @@ func snapshotProcess(pid int) (processSnapshot, bool) {
 	}
 	workDir, _ := os.Readlink(root + "/cwd")
 	return processSnapshot{
-		Actor: v1.Actor{UID: uid, EUID: euid, Username: lookupUsername(uid)},
+		Actor: resolvedActor(uid, euid, accounts),
 		Process: v1.Process{
 			PID: pid, PPID: ppid, Executable: executable, Args: args, WorkDir: workDir,
 		},
@@ -659,19 +667,23 @@ func readProcIdentity(path string) (uid, euid uint32, ppid int) {
 	return uid, euid, ppid
 }
 
-func lookupUsername(uid uint32) string {
-	file, err := os.Open("/etc/passwd")
-	if err == nil {
-		defer file.Close()
-		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
-			fields := strings.Split(scanner.Text(), ":")
-			if len(fields) >= 3 && fields[2] == strconv.FormatUint(uint64(uid), 10) {
-				return fields[0]
-			}
-		}
+func resolvedActor(uid, euid uint32, accounts identity.Lookup) v1.Actor {
+	actor := v1.Actor{
+		UID: uid, EUID: euid,
+		Username:      "uid:" + strconv.FormatUint(uint64(uid), 10),
+		AccountSource: identity.SourceUnknown,
 	}
-	return "uid:" + strconv.FormatUint(uint64(uid), 10)
+	if accounts == nil {
+		return actor
+	}
+	account := accounts.ResolveUID(uid)
+	if account.Username != "" {
+		actor.Username = account.Username
+	}
+	if account.Source != "" {
+		actor.AccountSource = account.Source
+	}
+	return actor
 }
 
 func snapshotFlow(pid int, args []string, proxyIP string) *v1.Flow {

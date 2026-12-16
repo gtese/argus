@@ -28,6 +28,7 @@ import (
 	"github.com/gtese/argus/agent/internal/browserbridge"
 	"github.com/gtese/argus/agent/internal/content"
 	"github.com/gtese/argus/agent/internal/enroll"
+	"github.com/gtese/argus/agent/internal/identity"
 	"github.com/gtese/argus/agent/internal/inventory"
 	"github.com/gtese/argus/agent/internal/networkpolicy"
 	certrenew "github.com/gtese/argus/agent/internal/renew"
@@ -289,6 +290,7 @@ func runAgent(args []string) error {
 	collector := inventory.NewCollector()
 	collector.Hostname = hostname
 	collector.IP = ip
+	accounts := identity.NewResolver(identity.Options{})
 	var behaviorCollector behavior.Collector
 	var linuxBehavior *behavior.LinuxCollector
 	if *behaviorEnabled {
@@ -299,6 +301,7 @@ func runAgent(args []string) error {
 			EmitInitial:    *once,
 			SessionFocused: *sessionFocused,
 			SessionEgress:  *sessionEgressEnabled,
+			Accounts:       accounts,
 		})
 		behaviorCollector = linuxBehavior
 	}
@@ -313,6 +316,7 @@ func runAgent(args []string) error {
 		contentInstance = content.NewCollector(scanner, content.CollectorOptions{
 			LibraryPath: *libsslPath,
 			ProxyIP:     *proxyIP,
+			Accounts:    accounts,
 			FlowResolver: func(pid int) *v1.Flow {
 				if linuxBehavior == nil {
 					return nil
@@ -389,6 +393,7 @@ func runAgent(args []string) error {
 			IP:         ip,
 			ClockTrust: v1.ClockTrustUnreliable,
 			Wake:       policyDetector.Notify,
+			Accounts:   accounts,
 		})
 		if err != nil {
 			log.Printf("argus-agent: browser bridge unavailable, continuing without browser URL telemetry: %v", err)

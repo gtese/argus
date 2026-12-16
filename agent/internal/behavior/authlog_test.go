@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
@@ -96,5 +97,39 @@ func TestAuthTailerCapsUnterminatedLine(t *testing.T) {
 	}
 	if !tailer.truncated {
 		t.Fatal("tailer did not mark truncated incomplete line")
+	}
+}
+
+func TestResolveAuthRecordsClassifiesLocalADAndUnknownAccounts(t *testing.T) {
+	root := t.TempDir()
+	passwd := root + "/passwd"
+	if err := os.WriteFile(passwd, []byte("root:x:0:0::/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nsswitch := root + "/nsswitch.conf"
+	if err := os.WriteFile(nsswitch, []byte("passwd: files sss\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	accounts := identity.NewResolver(identity.Options{
+		PasswdPath: passwd, NSSwitchPath: nsswitch,
+		Runner: fixtureDirectoryRunner{outputs: map[string]string{
+			"getent passwd linyiyao": "linyiyao:x:1423602104:1423602104::/home/linyiyao:/bin/bash\n",
+		}},
+	})
+	collector := &LinuxCollector{accounts: accounts}
+	records := []Record{
+		{Kind: v1.EventKindSessionStart, Actor: &v1.Actor{Username: "alice"}},
+		{Kind: v1.EventKindSudoExec, Actor: &v1.Actor{Username: "linyiyao"}},
+		{Kind: v1.EventKindAuthFailure, Actor: &v1.Actor{Username: "unknown-login"}},
+	}
+	collector.resolveAuthRecords(records)
+	if records[0].Actor.UID != 1000 || records[0].Actor.AccountSource != identity.SourceLocal {
+		t.Fatalf("local auth actor = %+v", records[0].Actor)
+	}
+	if records[1].Actor.UID != 1423602104 || records[1].Actor.AccountSource != identity.SourceAD {
+		t.Fatalf("AD auth actor = %+v", records[1].Actor)
+	}
+	if records[2].Actor.AccountSource != identity.SourceUnknown || records[2].Actor.Username != "unknown-login" {
+		t.Fatalf("unknown auth actor = %+v", records[2].Actor)
 	}
 }
