@@ -1,14 +1,20 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import { sanitizeEvidence } from "./Evidence";
 import { BellIcon, CloseIcon, RefreshIcon, ShieldIcon } from "./icons";
 import type {
+  AlertCategory,
+  AlertFacets,
+  AlertListResponse,
   AlertRecord,
+  AlertSeverity,
   AlertStatus,
   Device,
   DestinationRule,
   DestinationRuleType
 } from "./types";
+
+export { AlertsPage } from "./AlertCenter";
 
 function arrayFrom<T>(
   payload: T[] | { rules?: T[]; alerts?: T[]; items?: T[] } | null | undefined,
@@ -319,7 +325,7 @@ function normalizeAlert(raw: AlertRecord): AlertRecord {
   };
 }
 
-export function AlertsPage({
+function LegacyAlertsPage({
   onSignedOut,
   devices = []
 }: {
