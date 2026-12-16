@@ -156,9 +156,21 @@ func Classify(event v1.Event, destinationClass string) Classification {
 }
 
 func highRiskProcess(event v1.Event, basename string) bool {
+	if basename == "git" {
+		if event.Process == nil {
+			return false
+		}
+		for index, argument := range event.Process.Args {
+			lower := strings.ToLower(argument)
+			if index > 0 && (lower == "push" || lower == "--receive-pack" || strings.HasPrefix(lower, "--receive-pack=")) {
+				return true
+			}
+		}
+		return false
+	}
 	switch basename {
 	case "ssh", "scp", "sftp", "ssh-add", "ssh-agent",
-		"rsync", "curl", "wget", "git", "git-remote-https", "git-upload-pack", "git-receive-pack",
+		"rsync", "curl", "wget", "git-remote-https", "git-upload-pack", "git-receive-pack",
 		"rclone", "aws", "gsutil", "az", "ossutil", "ossutil64", "coscmd", "s3cmd",
 		"ftp", "lftp", "tnftp", "telnet", "nc", "ncat", "netcat", "socat",
 		"sshfs", "smbclient", "mount.cifs", "openssl",

@@ -148,7 +148,7 @@ func TestRemoteSessionEgressSourceFailureIsDegradedNotFatal(t *testing.T) {
 func TestSessionFocusedFilterDropsDaemonNoiseButKeepsUsersAndTransferTools(t *testing.T) {
 	records := []Record{
 		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 998}, Process: &v1.Process{Executable: "/usr/sbin/zabbix_agentd"}},
-		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1423602104}, Process: &v1.Process{Executable: "/usr/bin/bash"}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1423602104}, Process: &v1.Process{Executable: "/usr/bin/scp"}},
 		{Kind: v1.EventKindNetworkConnect, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{Executable: "/usr/bin/curl"}},
 		{Kind: v1.EventKindRemoteEgress, Actor: &v1.Actor{UID: 0}},
 		{Kind: v1.EventKindSessionStart, Actor: &v1.Actor{Username: "alice"}},
@@ -182,14 +182,27 @@ func TestSessionFocusedFilterDropsSelfAndExitNoiseButKeepsSystemRisk(t *testing.
 			Executable: "/usr/bin/bash", Args: []string{"bash", "-c", "id"},
 			Cgroup: "/system.slice/httpd.service",
 		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1000, Username: "engineer"}, Process: &v1.Process{
+			Executable: "/eda/toolchain/bin/clang", Args: []string{"clang", "-c", "design.c"},
+			Cgroup: "/user.slice/user-1000.slice/session-7.scope",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1000, Username: "engineer"}, Process: &v1.Process{
+			Executable: "/usr/bin/git", Args: []string{"git", "status"},
+			Cgroup: "/user.slice/user-1000.slice/session-7.scope",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1000, Username: "engineer"}, Process: &v1.Process{
+			Executable: "/usr/bin/git", Args: []string{"git", "push", "origin", "main"},
+			Cgroup: "/user.slice/user-1000.slice/session-7.scope",
+		}},
 	}
 	filtered := filterSessionFocused(records)
-	if len(filtered) != 3 {
-		t.Fatalf("filtered records = %#v, want a network event, human-session command, and unknown-service command", filtered)
+	if len(filtered) != 4 {
+		t.Fatalf("filtered records = %#v, want network, human-session, unknown-service, and git push", filtered)
 	}
 	if filtered[0].Kind != v1.EventKindNetworkConnect ||
 		filtered[1].Process.Executable != "/usr/sbin/useradd" ||
-		filtered[2].Process.Executable != "/usr/bin/bash" {
+		filtered[2].Process.Executable != "/usr/bin/bash" ||
+		filtered[3].Process.Executable != "/usr/bin/git" {
 		t.Fatalf("unexpected retained records: %#v", filtered)
 	}
 }

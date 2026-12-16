@@ -40,7 +40,9 @@ func filterSessionFocused(records []Record) []Record {
 			continue
 		}
 		if record.Actor != nil && record.Actor.UID >= 1000 {
-			out = append(out, record)
+			if keepHumanProcess(record) {
+				out = append(out, record)
+			}
 			continue
 		}
 		if record.Process != nil {
@@ -74,6 +76,44 @@ func filterSessionFocused(records []Record) []Record {
 		}
 	}
 	return out
+}
+
+func keepHumanProcess(record Record) bool {
+	if record.Kind != v1.EventKindProcessExec || record.Process == nil {
+		return record.Kind == v1.EventKindSudoExec
+	}
+	executable := strings.ToLower(filepathBase(record.Process.Executable))
+	args := strings.ToLower(strings.Join(record.Process.Args, " "))
+	if executable == "git" {
+		for index, argument := range record.Process.Args {
+			lower := strings.ToLower(argument)
+			if index > 0 && (lower == "push" || lower == "--receive-pack" || strings.HasPrefix(lower, "--receive-pack=")) {
+				return true
+			}
+		}
+		return false
+	}
+	if _, ok := transferExecutableNames[executable]; ok {
+		return true
+	}
+	switch executable {
+	case "codex", "claude", "gemini",
+		"useradd", "userdel", "usermod", "groupadd", "groupdel", "groupmod",
+		"passwd", "chpasswd", "chage", "gpasswd", "vipw", "vigr", "visudo",
+		"chmod", "chown", "chgrp", "setfacl", "nmap", "tcpdump", "tshark":
+		return true
+	case "bash", "sh", "dash", "zsh", "python", "python3", "perl", "ruby", "node":
+		for _, token := range []string{
+			"scp ", "sftp ", "rsync ", "curl ", "wget ", "git ", "rclone ",
+			"aws ", "gsutil ", "nc ", "ncat ", "socat ", "requests", "urllib",
+			"http://", "https://", "upload", "base64 -d",
+		} {
+			if strings.Contains(args, token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ProcessArgs avoids exposing a nil Process pointer in the filter helper.

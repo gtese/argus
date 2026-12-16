@@ -70,6 +70,20 @@ func TestClassifiesOperationalTelemetryWithoutHidingHumanOrExternalRisk(t *testi
 	if got := Classify(eda, ""); got.SecurityRelevance != RelevanceOperations {
 		t.Fatalf("ordinary engineering workload flooded audit queue: %+v", got)
 	}
+	gitStatus := v1.Event{
+		Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1000, Username: "engineer"},
+		Process: &v1.Process{Executable: "/usr/bin/git", Args: []string{"git", "status"}},
+	}
+	if got := Classify(gitStatus, ""); got.SecurityRelevance != RelevanceOperations {
+		t.Fatalf("local git status flooded audit queue: %+v", got)
+	}
+	gitPush := v1.Event{
+		Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1000, Username: "engineer"},
+		Process: &v1.Process{Executable: "/usr/bin/git", Args: []string{"git", "-C", "/repo", "push", "origin", "main"}},
+	}
+	if got := Classify(gitPush, ""); got.SecurityRelevance != RelevanceAudit {
+		t.Fatalf("git push was hidden: %+v", got)
+	}
 	content := v1.Event{Kind: v1.EventKindContentMatch}
 	if got := Classify(content, "external"); got.SecurityRelevance != RelevanceSecurity {
 		t.Fatalf("content match was hidden: %+v", got)
