@@ -48,3 +48,10 @@ jobs:
           npm test -- --run
           npm run build
           npm audit --audit-level=high
+      - name: Test and package browser extension
+        working-directory: browser-extension
+        run: |
+          npm test
+          npm run build
+          test -s dist/argus-browser-firefox.xpi
+          test -s dist/argus-browser-chromium.zip

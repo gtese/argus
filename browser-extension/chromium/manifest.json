@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Argus Browser Audit Bridge",
+  "version": "0.1.0",
+  "description": "Reports top-level browser navigation metadata to the local Argus agent.",
+  "minimum_chrome_version": "109",
+  "permissions": [
+    "webNavigation",
+    "tabs",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
