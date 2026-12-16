@@ -200,6 +200,25 @@ func (m *MemoryStore) DeleteDevice(_ context.Context, id string) error {
 	if _, ok := m.devices[id]; !ok {
 		return ErrNotFound
 	}
+	return m.deleteDeviceLocked(id)
+}
+
+func (m *MemoryStore) DeleteUnobservedEnrollment(_ context.Context, tokenHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	token, ok := m.tokens[tokenHash]
+	if !ok || token.DeviceID == nil {
+		return nil
+	}
+	if _, exists := m.devices[*token.DeviceID]; !exists {
+		token.DeviceID = nil
+		m.tokens[tokenHash] = token
+		return nil
+	}
+	return m.deleteDeviceLocked(*token.DeviceID)
+}
+
+func (m *MemoryStore) deleteDeviceLocked(id string) error {
 	for _, batch := range m.batches {
 		if batch.deviceID == id {
 			return ErrConflict

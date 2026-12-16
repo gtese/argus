@@ -81,6 +81,13 @@ func runEnroll(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	store := state.New(*stateDir)
+	if store.IsEnrolled() {
+		// Check before contacting the platform. Enrollment tokens are single-use,
+		// and requesting a new certificate only to fail while saving it locally
+		// leaves an unreachable device record on the server.
+		return state.ErrAlreadyEnrolled
+	}
 	enrollmentToken, err := readEnrollmentToken(*token, *tokenFile)
 	if err != nil {
 		return err
@@ -116,7 +123,6 @@ func runEnroll(args []string) error {
 	if err != nil {
 		return err
 	}
-	store := state.New(*stateDir)
 	if err := store.SaveEnrollment(result.DeviceID, result.PrivateKey, result.CertPEM, result.CAPEM); err != nil {
 		return err
 	}

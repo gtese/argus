@@ -3,8 +3,10 @@ package delivery
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -51,6 +53,7 @@ var enrolledDevicePattern = regexp.MustCompile(`enrolled device\s+([0-9a-fA-F-]{
 var deployIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 const defaultActivationWait = 60 * time.Second
+const agentStateDir = "/var/lib/argus-agent"
 
 func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, credential Credential, enrollmentToken string) (deviceID string, retErr error) {
 	defer credential.Clear()
@@ -63,13 +66,19 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 	if d.Store == nil {
 		return "", errors.New("deployment store is not configured")
 	}
+	tokenHash := enrollmentTokenHash(enrollmentToken)
 	defer func() {
-		if retErr == nil || deviceID == "" {
+		if retErr == nil {
 			return
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := d.Store.DeleteDevice(cleanupCtx, deviceID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		// The install command can fail after the one-time token has enrolled
+		// a device but before the deployer sees its id. Clean up by token
+		// instead of relying only on parsed stdout. A device that already
+		// submitted evidence is retained.
+		if err := d.Store.DeleteUnobservedEnrollment(cleanupCtx, tokenHash); err != nil &&
+			!errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrConflict) {
 			retErr = errors.Join(retErr, fmt.Errorf("remove failed enrollment: %w", err))
 		}
 	}()
@@ -78,6 +87,7 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 		return "", err
 	}
 	defer client.Close()
+	deploymentStarted := d.now()
 	stopCancellation := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer stopCancellation()
 	stage := "/tmp/argus-deploy-" + job.ID
@@ -121,7 +131,7 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 	deadline := now.Add(wait)
 	for {
 		device, getErr := d.Store.GetDevice(ctx, deviceID)
-		if getErr == nil && device.LastSeenAt != nil {
+		if getErr == nil && deviceReportedSince(device, deploymentStarted, d.Package.Release.Version) {
 			d.cleanupBackup(client, job.ID, credential)
 			return device.ID, nil
 		}
@@ -136,6 +146,18 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+func enrollmentTokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func deviceReportedSince(device store.Device, since time.Time, targetVersion string) bool {
+	if device.LastSeenAt == nil || device.LastSeenAt.Before(since) {
+		return false
+	}
+	return targetVersion == "" || device.AgentVersion == targetVersion
 }
 
 func (d *SSHDeployer) activationWait() time.Duration {
@@ -188,14 +210,17 @@ func (d *SSHDeployer) run(ctx context.Context, client *ssh.Client, command strin
 
 func (d *SSHDeployer) rootInstallScript(jobID, stage string) string {
 	backup := "/var/lib/argus-deploy-backup/" + jobID
-	rollback := rollbackBody(backup)
+	rollback := rollbackScript(backup)
+	prepareState := prepareStateFunction()
 	return `set -Eeuo pipefail
 umask 077
 stage='` + stage + `'
 private="$(mktemp -d /var/tmp/argus-deploy-stage.XXXXXX)"
 backup='` + backup + `'
+state_dir='` + agentStateDir + `'
 success=0
 ` + rollback + `
+` + prepareState + `
 on_exit() {
   status=$?
   rm -rf -- "$private"
@@ -223,6 +248,16 @@ install -d -m 0700 "$backup"
 [ ! -f /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt ] || cp -a /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt "$backup/tri.local_ca.crt"
 systemctl is-active --quiet argus-agent && touch "$backup/was-active" || true
 systemctl is-enabled --quiet argus-agent && touch "$backup/was-enabled" || true
+reuse_installed=0
+existing_device_id=''
+if [ -f "$backup/argus-agent" ] && [ -f "$backup/argus-agent.service" ] && \
+   [ -f "$state_dir/device-id" ] && [ -f "$state_dir/device.key" ] && [ -f "$state_dir/device.crt" ]; then
+  candidate="$(head -c 64 -- "$state_dir/device-id" | tr -d '\r\n')"
+  if printf '%s\n' "$candidate" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+    reuse_installed=1
+    existing_device_id="$candidate"
+  fi
+fi
 install -m 0755 "$private/argus-agent" /usr/local/bin/.argus-agent.new
 chown root:root /usr/local/bin/.argus-agent.new
 mv -f /usr/local/bin/.argus-agent.new /usr/local/bin/argus-agent
@@ -233,10 +268,43 @@ install -d -m 0755 /etc/pki/ca-trust/source/anchors
 install -m 0644 "$private/tri.local_ca.crt" /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt
 update-ca-trust extract
 systemctl daemon-reload
-/usr/local/bin/argus-agent enroll --server https://sec.tri.local --ca-file /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt --token-file "$private/enrollment-token" --state-dir /var/lib/argus-agent
-systemctl enable --now argus-agent
+if [ "$reuse_installed" -eq 1 ]; then
+  printf 'enrolled device %s already installed; retaining local state\n' "$existing_device_id"
+else
+  prepare_state
+  /usr/local/bin/argus-agent enroll --server https://sec.tri.local --ca-file /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt --token-file "$private/enrollment-token" --state-dir "$state_dir"
+fi
+systemctl enable argus-agent
+systemctl restart argus-agent
 success=1
 `
+}
+
+func prepareStateFunction() string {
+	return `prepare_state() {
+  if [ -e "$state_dir" ] || [ -L "$state_dir" ]; then
+    mv -- "$state_dir" "$backup/preexisting-state" || return 1
+  else
+    touch -- "$backup/fresh-state-created" || return 1
+  fi
+}`
+}
+
+func stateRollbackFunction() string {
+	return `rollback_state() {
+  if [ -e "$backup/preexisting-state" ] || [ -L "$backup/preexisting-state" ]; then
+    if [ -e "$state_dir" ] || [ -L "$state_dir" ]; then
+      rm -rf -- "$state_dir" || return
+    fi
+    mv -- "$backup/preexisting-state" "$state_dir" || return
+  elif [ -f "$backup/fresh-state-created" ]; then
+    rm -rf -- "$state_dir" || return
+  fi
+}`
+}
+
+func rollbackScript(backup string) string {
+	return "state_dir='" + agentStateDir + "'\n" + stateRollbackFunction() + "\n" + rollbackBody(backup)
 }
 
 func rollbackBody(backup string) string {
@@ -267,6 +335,7 @@ func rollbackBody(backup string) string {
   else
     systemctl disable --now argus-agent >/dev/null 2>&1
   fi
+  rollback_state
   rm -rf -- "$backup"
   set -e
 }`
@@ -274,7 +343,7 @@ func rollbackBody(backup string) string {
 
 func (d *SSHDeployer) rollback(job store.DeploymentJob, credential Credential) {
 	backup := "/var/lib/argus-deploy-backup/" + job.ID
-	script := "set -Eeuo pipefail\nbackup='" + backup + "'\n" + rollbackBody(backup) +
+	script := "set -Eeuo pipefail\nbackup='" + backup + "'\n" + rollbackScript(backup) +
 		"\n[ ! -d \"$backup\" ] || { [ ! -L \"$backup\" ] && rollback; }"
 	ctx, cancel := context.WithTimeout(context.Background(), d.sessionTimeout())
 	defer cancel()
