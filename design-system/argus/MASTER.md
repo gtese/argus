@@ -14,7 +14,7 @@
 Token files are master-level only; `--page` overrides do not emit tokens.
 **Design Dials:** Variance 4/10 (Balanced / Modern) | Motion 2/10 (Subtle) | Density 8/10 (Dense / Dashboard)
 
-> **Argus runtime refinement:** Argus is a light data-security operations and DLP audit console. The generated blue palette is used as a reference; the production UI uses jade for trusted and verified states, amber for pending states, and coral for active risk. Runtime tokens live in `web/src/argus-light.css`, layered over the shared structure in `web/src/argus-theme.css`. Fonts stay local with system fallbacks instead of public CDN requests.
+> **Argus runtime refinement:** Argus follows a Tailscale-inspired warm paper, ink, and restrained signal-red direction. The production UI uses warm gray-beige canvases, near-black typography and fine ink borders, generous 16px radii, very quiet shadows, Inter-style headings with lighter weight, and monospaced technical labels. Signal red (`#D04841`) is reserved for primary actions, current navigation, focus, and criticality. Runtime tokens live in `web/src/argus-light.css`, layered over the shared structure in `web/src/argus-theme.css`. Fonts stay local with system fallbacks instead of public CDN requests.
 
 ---
 

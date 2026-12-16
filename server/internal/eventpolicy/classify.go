@@ -113,6 +113,9 @@ func Classify(event v1.Event, destinationClass string) Classification {
 	if argus && (event.Kind == v1.EventKindProcessExec || event.Kind == v1.EventKindNetworkConnect) {
 		return Classification{OriginArgus, ActorService, RelevanceOperations}
 	}
+	if actorType != ActorHuman && basename == "" && event.Kind == v1.EventKindProcessExec {
+		return Classification{origin, actorType, RelevanceOperations}
+	}
 	if origin == OriginArgus && knownArgusInventoryCommand(event, basename) {
 		return Classification{OriginArgus, ActorService, RelevanceOperations}
 	}
@@ -197,8 +200,14 @@ func knownArgusInventoryCommand(event v1.Event, basename string) bool {
 	case "ps":
 		return strings.Contains(args, "-axo")
 	case "users", "pgrep", "findmnt", "ss", "rpm", "firewall-cmd", "timedatex",
-		"kmod", "ldconfig", "pmvarrun", "systemd-cgroups-agent":
+		"kmod", "ldconfig", "pmvarrun", "systemd-cgroups-agent", "sleep", "date",
+		"unlink", "rmdir", "krb5_child", "ldap_child", "gpo_child":
 		return true
+	case "sshd":
+		return strings.Contains(args, "-d") || strings.Contains(args, "-ociphers")
+	case "rm":
+		return strings.Contains(args, "/var/lib/argus-agent") ||
+			strings.Contains(args, "/usr/local/bin/.argus-agent")
 	case "platform-python", "platform-python3", "platform-python3.6", "python3", "python":
 		return strings.Contains(args, "/usr/bin/dnf") ||
 			strings.Contains(args, "/usr/bin/rpm") ||
@@ -206,8 +215,6 @@ func knownArgusInventoryCommand(event v1.Event, basename string) bool {
 			strings.Contains(args, "needs-restarting")
 	case "gawk", "awk":
 		return strings.Contains(command, "memfree") || strings.Contains(command, "sum +=")
-	case "sleep":
-		return strings.Contains(args, "sleep 60")
 	case "dnf":
 		return strings.Contains(args, "needs-restarting") || strings.Contains(args, "--setopt=cachedir=/var/lib/argus-agent")
 	case "systemctl":
@@ -222,6 +229,9 @@ func knownArgusInventoryCommand(event v1.Event, basename string) bool {
 	case "bash", "sh", "sh ":
 		return strings.Contains(args, "who | wc") ||
 			strings.Contains(args, "command -v") ||
+			strings.Contains(args, "lsmod") ||
+			strings.Contains(args, "base64 -d") ||
+			strings.Contains(args, "/var/lib/argus-agent") ||
 			strings.Contains(args, "df -t") ||
 			strings.Contains(args, "ip route") ||
 			strings.Contains(args, "ip rule") ||

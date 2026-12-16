@@ -17,9 +17,9 @@ This page overrides the generic master examples with an investigation workflow.
 
 ## Visual hierarchy
 
-- Use white and cool pearl surfaces for normal content.
-- Use jade for healthy, monitored, and actionable controls.
-- Use coral only for critical/high-risk alerts and destructive actions.
+- Use warm paper and soft off-white surfaces for normal content.
+- Use ink black for text and controls, with signal red reserved for primary actions and criticality.
+- Use muted sage for healthy and monitored states.
 - Use amber for pending, medium-risk, and degraded states.
 - Never rely on color alone: every severity and status has a text label.
 - Do not add decorative charts or marketing sections; triage speed is the conversion goal.
@@ -27,7 +27,7 @@ This page overrides the generic master examples with an investigation workflow.
 ## Interaction and accessibility
 
 - Filter controls have visible labels and retain their values during pagination.
-- Buttons and controls expose keyboard focus with a high-contrast jade ring.
+- Buttons and controls expose keyboard focus with a high-contrast signal-red ring.
 - Evidence drawers must trap focus, close on Escape, and restore focus to the opener.
 - Hover only changes color, contrast, or a one-pixel border treatment; it never shifts layout.
 - Motion is limited to short color transitions and loading feedback. Reduced-motion is respected.
