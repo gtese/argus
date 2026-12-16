@@ -61,14 +61,16 @@ type EventRecord struct {
 	Event          v1.Event  `json:"event"`
 	ReceivedAt     time.Time `json:"received_at"`
 	Classification string    `json:"-"`
+	Internal       bool      `json:"-"`
 }
 
 type EventQuery struct {
-	DeviceID string
-	Kind     string
-	BeforeAt time.Time
-	BeforeID string
-	Limit    int
+	DeviceID        string
+	Kind            string
+	BeforeAt        time.Time
+	BeforeID        string
+	Limit           int
+	IncludeInternal bool
 }
 
 type AuditRecord struct {
@@ -88,6 +90,21 @@ type DestinationRule struct {
 	Reason    string    `json:"reason"`
 	CreatedBy string    `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+type ProcessWhitelistEntry struct {
+	ID         string    `json:"id"`
+	Executable string    `json:"executable"`
+	Label      string    `json:"label"`
+	Reason     string    `json:"reason"`
+	Enabled    bool      `json:"enabled"`
+	CreatedBy  string    `json:"created_by"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type ProcessWhitelistDeleteResult struct {
+	Entry        ProcessWhitelistEntry
+	DeleteReason string
 }
 
 type Alert struct {
@@ -199,6 +216,9 @@ type Store interface {
 	ListDestinationRules(context.Context) ([]DestinationRule, error)
 	CreateDestinationRule(context.Context, DestinationRule) (DestinationRule, error)
 	DeleteDestinationRule(context.Context, string, string, string, time.Time) (DestinationRule, error)
+	ListProcessWhitelist(context.Context) ([]ProcessWhitelistEntry, error)
+	CreateProcessWhitelist(context.Context, ProcessWhitelistEntry) (ProcessWhitelistEntry, error)
+	DeleteProcessWhitelist(context.Context, string, string, string, time.Time) (ProcessWhitelistDeleteResult, error)
 	ListAlerts(context.Context, string, int) ([]Alert, error)
 	ListAlertsPage(context.Context, AlertQuery) (AlertPage, error)
 	UpsertAlert(context.Context, Alert, time.Time, time.Duration) (Alert, error)

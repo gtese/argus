@@ -33,6 +33,7 @@ type MemoryStore struct {
 	eventIDs         map[string]struct{}
 	audits           []AuditRecord
 	rules            map[string]DestinationRule
+	processWhitelist map[string]ProcessWhitelistEntry
 	alerts           map[string]Alert
 	alertOrder       []string
 	transitions      []AlertTransition
@@ -47,14 +48,22 @@ type MemoryStore struct {
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		admins:       make(map[string]LocalAdmin),
-		sessions:     make(map[string]Session),
-		tokens:       make(map[string]EnrollmentToken),
-		devices:      make(map[string]Device),
-		batches:      make(map[string]memoryBatch),
-		chains:       make(map[string]memoryChain),
-		eventIDs:     make(map[string]struct{}),
-		rules:        make(map[string]DestinationRule),
+		admins:   make(map[string]LocalAdmin),
+		sessions: make(map[string]Session),
+		tokens:   make(map[string]EnrollmentToken),
+		devices:  make(map[string]Device),
+		batches:  make(map[string]memoryBatch),
+		chains:   make(map[string]memoryChain),
+		eventIDs: make(map[string]struct{}),
+		rules:    make(map[string]DestinationRule),
+		processWhitelist: map[string]ProcessWhitelistEntry{
+			DefaultProcessWhitelistID: {
+				ID: DefaultProcessWhitelistID, Executable: "/usr/sbin/chronyd",
+				Label:   "Chrony time synchronization",
+				Reason:  "System time synchronization client; suppress low-risk external network alerts",
+				Enabled: true, CreatedBy: "system", CreatedAt: time.Unix(0, 0).UTC(),
+			},
+		},
 		alerts:       make(map[string]Alert),
 		baselines:    make(map[string]RuleBaseline),
 		fingerprints: make(map[string]FingerprintBundle),
@@ -221,6 +230,11 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 	for _, rule := range m.rules {
 		rules = append(rules, rule)
 	}
+	processWhitelist := make([]ProcessWhitelistEntry, 0, len(m.processWhitelist))
+	for _, entry := range m.processWhitelist {
+		processWhitelist = append(processWhitelist, entry)
+	}
+	whitelistSet := ProcessWhitelistSet(processWhitelist)
 	for _, event := range batch.Events {
 		classification := ""
 		if event.Flow != nil {
@@ -243,10 +257,19 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		if storedEvent.Flow != nil {
 			classification = ClassifyDestination(storedEvent.Flow, rules)
 		}
-		m.events = append(m.events, EventRecord{Event: storedEvent, ReceivedAt: receivedAt, Classification: classification})
+		internal := storedEvent.Kind == v1.EventKindClientHeartbeat
+		m.events = append(m.events, EventRecord{
+			Event: storedEvent, ReceivedAt: receivedAt, Classification: classification, Internal: internal,
+		})
 		m.eventIDs[event.ID] = struct{}{}
 		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
-			m.observeExternal(storedEvent, alertObservedAt(storedEvent, receivedAt))
+			executable := ""
+			if storedEvent.Process != nil {
+				executable = storedEvent.Process.Executable
+			}
+			if !processAlertSuppressed(executable, whitelistSet) {
+				m.observeExternal(storedEvent, alertObservedAt(storedEvent, receivedAt))
+			}
 		}
 		if storedEvent.Kind == v1.EventKindContentMatch {
 			m.observeContent(storedEvent, alertObservedAt(storedEvent, receivedAt))
@@ -357,6 +380,9 @@ func (m *MemoryStore) ListEventsPage(_ context.Context, query EventQuery) ([]Eve
 	defer m.mu.Unlock()
 	candidates := make([]EventRecord, 0)
 	for _, stored := range m.events {
+		if stored.Internal && !query.IncludeInternal {
+			continue
+		}
 		if query.DeviceID != "" && stored.Event.DeviceID != query.DeviceID {
 			continue
 		}

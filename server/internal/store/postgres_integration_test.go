@@ -123,8 +123,18 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 2 || events[0].Event.ID != event3.ID {
-		t.Fatalf("ListEvents = %#v", events)
+	if len(events) != 0 {
+		t.Fatalf("heartbeats appeared in audit-visible events: %#v", events)
+	}
+	internalEvents, _, err := repository.ListEventsPage(ctx, EventQuery{
+		DeviceID: device.ID, Kind: string(v1.EventKindClientHeartbeat),
+		Limit: 10, IncludeInternal: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(internalEvents) != 2 || internalEvents[0].Event.ID != event3.ID {
+		t.Fatalf("internal heartbeat events = %#v", internalEvents)
 	}
 
 	for _, rule := range []DestinationRule{

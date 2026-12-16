@@ -258,8 +258,29 @@ func TestLoginEnrollIngestAndDashboard(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&dashboard); err != nil {
 		t.Fatal(err)
 	}
-	if dashboard.ManagedDevices != 1 || dashboard.OnlineDevices != 1 || len(dashboard.RecentEvents) != 3 {
+	if dashboard.ManagedDevices != 1 || dashboard.OnlineDevices != 1 || len(dashboard.RecentEvents) != 0 {
 		t.Fatalf("unexpected dashboard: %#v", dashboard)
+	}
+
+	resp = perform(t, env.admin, http.MethodGet, "/api/v1/events", nil, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list events status = %d", resp.StatusCode)
+	}
+	var list struct {
+		Events []store.EventRecord `json:"events"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Events) != 0 {
+		t.Fatalf("heartbeats appeared in searchable audit events: %#v", list.Events)
+	}
+	internalEvents, _, err := env.store.ListEventsPage(t.Context(), store.EventQuery{
+		DeviceID: enrolled.DeviceID, Kind: string(v1.EventKindClientHeartbeat),
+		Limit: 10, IncludeInternal: true,
+	})
+	if err != nil || len(internalEvents) != 3 {
+		t.Fatalf("internal heartbeat telemetry = %d, err=%v", len(internalEvents), err)
 	}
 }
 

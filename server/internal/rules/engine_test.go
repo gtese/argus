@@ -120,6 +120,26 @@ func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
 	}
 }
 
+func TestProcessWhitelistDoesNotSuppressRemoteSessionReturnTraffic(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.135")
+	engine := newUserTransferEngine(h.repo, h.ops)
+	h.add(h.base, v1.EventKindRemoteEgress, map[string]string{
+		"session_id": "chronyd-remote", "protocol": "ssh",
+		"remote_ip": "199.232.161.91", "remote_port": "51515",
+		"program": "sshd", "process": "/usr/sbin/chronyd", "account": "alice",
+		"bytes_out_delta": "2048", "bytes_out_total": "4096",
+		"audit_level": "session_protocol", "content_visibility": "unsupported",
+	})
+	alerts, err := engine.Evaluate(context.Background(), h.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alert, ok := alertKinds(alerts)["remote_session_egress"]; !ok ||
+		alert.Process != "/usr/sbin/chronyd" || alert.DestinationIP != "199.232.161.91" {
+		t.Fatalf("whitelisted process suppressed remote-session alert: %#v", alerts)
+	}
+}
+
 func TestRemoteSessionInternalClientRequiresByteThreshold(t *testing.T) {
 	h := newRuleHarness(t, "172.16.50.135")
 	ctx := context.Background()

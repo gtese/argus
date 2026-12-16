@@ -192,6 +192,12 @@ Inventory change alerts are disabled by default during the user-transfer
 monitoring phase. Inventory events continue to be stored for asset context and
 can be re-enabled without changing collection.
 
+Unchanged periodic inventory is suppressed by the agent before upload; first
+observations and digest changes remain audit-visible. Client heartbeats are
+still signed, validated, checked for sequence continuity and used to update
+device presence and client-health rules, but are marked internal and excluded
+from `/api/v1/events` and dashboard recent events.
+
 Patch state remains display-only and does not generate alerts. Alert evidence
 contains bounded metadata only; saved credential material is never included.
 The background rule engine is monitor-only and does not modify hosts.
@@ -206,6 +212,24 @@ Optional environment settings:
   sudo/firewall/root-account change alerts;
 - `ARGUS_REMOTE_SESSION_ALERT_BYTES` — default `1048576`; return-traffic alert
   threshold for remote clients that match the destination whitelist.
+
+## Process alert whitelist
+
+Administrators manage exact executable-path exceptions through:
+
+- `GET /api/v1/process-whitelist`;
+- `POST /api/v1/process-whitelist` with `executable`, `label`, `reason` and
+  optional `enabled` (defaults to `true`);
+- `DELETE /api/v1/process-whitelist/{id}` with a required `reason`.
+
+The migration seeds `/usr/sbin/chronyd`. Entries must be canonical absolute
+paths; basenames, relative paths, dot segments, wildcards, control characters
+and trailing/leading whitespace are rejected. Matching is exact and
+case-sensitive. An active entry suppresses only `external_destination` alert
+generation for that executable. Raw network events remain stored and
+searchable. Content matches, remote-session return traffic, sudo/account
+changes and credential alerts are never suppressed. Process-whitelist create
+and delete operations are written to the administrator audit log.
 
 ## Alert-center query API
 

@@ -61,6 +61,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{6, "migrations/0006_scan_deploy.sql"},
 		{7, "migrations/0007_release_telemetry.sql"},
 		{8, "migrations/0008_alert_rules.sql"},
+		{9, "migrations/0009_quiet_inventory_process_whitelist.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -323,6 +324,25 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		return AcceptResult{}, err
 	}
 	ruleRows.Close()
+	processRows, err := tx.Query(ctx, `
+		SELECT executable FROM process_whitelist WHERE enabled=true`)
+	if err != nil {
+		return AcceptResult{}, err
+	}
+	whitelistSet := make(map[string]struct{})
+	for processRows.Next() {
+		var executable string
+		if err := processRows.Scan(&executable); err != nil {
+			processRows.Close()
+			return AcceptResult{}, err
+		}
+		whitelistSet[executable] = struct{}{}
+	}
+	if err := processRows.Err(); err != nil {
+		processRows.Close()
+		return AcceptResult{}, err
+	}
+	processRows.Close()
 	last := lastSequence
 	for _, event := range batch.Events {
 		if event.DeviceID != deviceID || event.Sequence <= last {
@@ -358,12 +378,14 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO events(event_id, device_id, batch_id, sequence, kind, collected_at,
-			                   received_at, hostname, host_ip, clock_trust, event_json, classification)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb, $12)
+			                   received_at, hostname, host_ip, clock_trust, event_json, classification,
+			                   internal_only)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb, $12, $13)
 			`,
 			event.ID, deviceID, batch.BatchID, event.Sequence, string(event.Kind),
 			event.CollectedAt, receivedAt, event.Host.Hostname, event.Host.IP,
-			string(event.ClockTrust), encoded, classification)
+			string(event.ClockTrust), encoded, classification,
+			event.Kind == v1.EventKindClientHeartbeat)
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "events_pkey" {
@@ -373,8 +395,14 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		}
 		inserted += int(tag.RowsAffected())
 		if storedEvent.Kind == v1.EventKindNetworkConnect && storedEvent.Flow != nil && classification == "external" {
-			if err := upsertExternalAlertTx(ctx, tx, storedEvent, alertObservedAt(storedEvent, receivedAt)); err != nil {
-				return AcceptResult{}, err
+			executable := ""
+			if storedEvent.Process != nil {
+				executable = storedEvent.Process.Executable
+			}
+			if !processAlertSuppressed(executable, whitelistSet) {
+				if err := upsertExternalAlertTx(ctx, tx, storedEvent, alertObservedAt(storedEvent, receivedAt)); err != nil {
+					return AcceptResult{}, err
+				}
 			}
 		}
 		if storedEvent.Kind == v1.EventKindContentMatch && classification == "external" {
@@ -492,7 +520,7 @@ func (s *Postgres) ListEvents(ctx context.Context, deviceID string, limit int) (
 }
 
 func (s *Postgres) ListEventsPage(ctx context.Context, eventQuery EventQuery) ([]EventRecord, bool, error) {
-	sqlText := `SELECT event_json, received_at, classification FROM events`
+	sqlText := `SELECT event_json, received_at, classification, internal_only FROM events`
 	args := []any{}
 	filters := make([]string, 0, 3)
 	if eventQuery.DeviceID != "" {
@@ -502,6 +530,9 @@ func (s *Postgres) ListEventsPage(ctx context.Context, eventQuery EventQuery) ([
 	if eventQuery.Kind != "" {
 		args = append(args, eventQuery.Kind)
 		filters = append(filters, fmt.Sprintf(`kind=$%d`, len(args)))
+	}
+	if !eventQuery.IncludeInternal {
+		filters = append(filters, `internal_only=false`)
 	}
 	if !eventQuery.BeforeAt.IsZero() && eventQuery.BeforeID != "" {
 		args = append(args, eventQuery.BeforeAt, eventQuery.BeforeID)
@@ -525,7 +556,7 @@ func (s *Postgres) ListEventsPage(ctx context.Context, eventQuery EventQuery) ([
 	for rows.Next() {
 		var raw []byte
 		var record EventRecord
-		if err := rows.Scan(&raw, &record.ReceivedAt, &record.Classification); err != nil {
+		if err := rows.Scan(&raw, &record.ReceivedAt, &record.Classification, &record.Internal); err != nil {
 			return nil, false, err
 		}
 		if err := json.Unmarshal(raw, &record.Event); err != nil {

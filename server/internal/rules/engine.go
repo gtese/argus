@@ -180,6 +180,7 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) ([]store.Alert, er
 func (e *Engine) latestEvent(ctx context.Context, deviceID, kind string) (*v1.Event, error) {
 	events, _, err := e.repo.ListEventsPage(ctx, store.EventQuery{
 		DeviceID: deviceID, Kind: kind, Limit: 1,
+		IncludeInternal: kind == string(v1.EventKindClientHeartbeat),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load latest %s event: %w", kind, err)
