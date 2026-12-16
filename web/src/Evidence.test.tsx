@@ -368,11 +368,11 @@ describe("content evidence and retention views", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "运行态势总览" });
     expect(await screen.findByText("sudo 账号盘点")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "仅内容命中" }));
+    await user.click(screen.getByRole("button", { name: "内容命中" }));
     expect(await screen.findByText(/credential/)).toBeInTheDocument();
     expect(screen.queryByText("sudo 账号盘点")).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/events?limit=500&kind=content.match",
+      "/api/v1/events?limit=500&kind=content.match&scope=all",
       expect.objectContaining({ credentials: "include" })
     );
   });

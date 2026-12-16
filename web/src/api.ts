@@ -109,10 +109,11 @@ export const api = {
 
   devices: () => request<Device[] | { devices?: Device[]; items?: Device[] }>("/api/v1/devices"),
 
-  events: (limit = 100, deviceId?: string, kind?: string) => {
+  events: (limit = 100, deviceId?: string, kind?: string, scope?: "security" | "operations" | "all") => {
     const query = new URLSearchParams({ limit: String(limit) });
     if (deviceId) query.set("device_id", deviceId);
     if (kind) query.set("kind", kind);
+    if (scope) query.set("scope", scope);
     return request<EventRecord[] | { events?: EventRecord[]; items?: EventRecord[] }>(
       `/api/v1/events?${query.toString()}`
     );

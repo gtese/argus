@@ -146,6 +146,9 @@ func runServer() error {
 	}); err != nil {
 		return fmt.Errorf("bootstrap local admin: %w", err)
 	}
+	if err := repository.BackfillEventPolicy(ctx); err != nil {
+		return fmt.Errorf("classify retained events: %w", err)
+	}
 	issuer, err := pki.LoadIssuer(cfg.CACert, cfg.CAKey, cfg.CARootCert)
 	if err != nil {
 		return fmt.Errorf("load device CA: %w", err)

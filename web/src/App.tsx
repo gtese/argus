@@ -27,6 +27,7 @@ import {
 import {
   collection,
   deviceId,
+  eventActorLabel,
   eventKindLabel,
   eventSummary,
   flattenEvents,
@@ -280,6 +281,7 @@ function Console({
 }) {
   const [devices, setDevices] = useState<Device[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
+  const [telemetryEvents, setTelemetryEvents] = useState<EventRecord[]>([]);
   const [contentEvents, setContentEvents] = useState<EventRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -290,7 +292,7 @@ function Console({
   const [page, setPage] = useState<
     "overview" | "accounts" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "fingerprints" | "retention"
   >("overview");
-  const [auditScope, setAuditScope] = useState<"all" | "content">("all");
+  const [auditScope, setAuditScope] = useState<"security" | "operations" | "content">("security");
 
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -299,21 +301,30 @@ function Console({
     try {
       const devicePayload = await api.devices();
       const nextDevices = collection(devicePayload, "devices");
-      const eventPayloads = await Promise.all(
-        nextDevices.map((device) => api.events(100, deviceId(device)))
-      );
-      const deduplicatedEvents = new Map<string, EventRecord>();
-      for (const payload of eventPayloads) {
-        for (const event of flattenEvents(payload)) {
-          const key =
-            event.event_id ||
-            event.id ||
-            `${event.device_id || ""}:${event.kind || ""}:${event.collected_at || ""}`;
-          deduplicatedEvents.set(key, event);
+      const [securityPayloads, operationsPayloads] = await Promise.all([
+        Promise.all(
+          nextDevices.map((device) => api.events(100, deviceId(device), undefined, "security"))
+        ),
+        Promise.all(
+          nextDevices.map((device) => api.events(100, deviceId(device), undefined, "operations"))
+        )
+      ]);
+      const collectEvents = (payloads: Awaited<ReturnType<typeof api.events>>[]) => {
+        const deduplicated = new Map<string, EventRecord>();
+        for (const payload of payloads) {
+          for (const event of flattenEvents(payload)) {
+            const key =
+              event.event_id ||
+              event.id ||
+              `${event.device_id || ""}:${event.kind || ""}:${event.collected_at || ""}`;
+            deduplicated.set(key, event);
+          }
         }
-      }
+        return [...deduplicated.values()];
+      };
       setDevices(nextDevices);
-      setEvents([...deduplicatedEvents.values()]);
+      setEvents(collectEvents(securityPayloads));
+      setTelemetryEvents(collectEvents(operationsPayloads));
       setSelectedId((current) => current || (nextDevices[0] ? deviceId(nextDevices[0]) : null));
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
@@ -336,7 +347,7 @@ function Console({
   useEffect(() => {
     if (auditScope !== "content") return;
     let active = true;
-    void api.events(500, undefined, "content.match")
+    void api.events(500, undefined, "content.match", "all")
       .then((payload) => {
         if (!active) return;
         setContentEvents(
@@ -376,7 +387,12 @@ function Console({
   }).length;
   const visibleEvents = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const source = auditScope === "content" ? contentEvents : events;
+    const source =
+      auditScope === "content"
+        ? contentEvents
+        : auditScope === "operations"
+          ? telemetryEvents
+          : events;
     return source.filter((event) => {
       if (auditScope === "content" && event.kind !== "content.match") return false;
       if (!needle) return true;
@@ -398,7 +414,7 @@ function Console({
         .toLowerCase();
       return haystack.includes(needle);
     });
-  }, [auditScope, contentEvents, events, query]);
+  }, [auditScope, contentEvents, events, query, telemetryEvents]);
 
   async function signOut() {
     try {
@@ -624,24 +640,32 @@ function Console({
         <section className="panel audit-panel" id="audit">
           <div className="panel-heading panel-heading--wrap">
             <div>
-              <span className="panel-kicker">RECENT AUDIT EVENTS</span>
-              <h2>最近访问与盘点事件</h2>
+              <span className="panel-kicker">SECURITY AUDIT EVENTS</span>
+              <h2>安全审计事件</h2>
             </div>
             <div className="audit-controls">
               <div className="filter-tabs" aria-label="事件范围筛选">
                 <button
-                  className={`filter-tab ${auditScope === "all" ? "active" : ""}`}
-                  onClick={() => setAuditScope("all")}
+                  className={`filter-tab ${auditScope === "security" ? "active" : ""}`}
+                  onClick={() => setAuditScope("security")}
                   type="button"
                 >
-                  全部事件
+                  安全相关
+                </button>
+                <button
+                  aria-label={`系统遥测 ${telemetryEvents.length} 条`}
+                  className={`filter-tab ${auditScope === "operations" ? "active" : ""}`}
+                  onClick={() => setAuditScope("operations")}
+                  type="button"
+                >
+                  系统遥测 {telemetryEvents.length}
                 </button>
                 <button
                   className={`filter-tab ${auditScope === "content" ? "active" : ""}`}
                   onClick={() => setAuditScope("content")}
                   type="button"
                 >
-                  仅内容命中
+                  内容命中
                 </button>
               </div>
               <label className="search-box">
@@ -657,7 +681,13 @@ function Console({
           {loading ? (
             <LoadingRows />
           ) : visibleEvents.length === 0 ? (
-            <div className="table-empty">暂无匹配事件。客户端上线后会按采集周期上报心跳和只读盘点。</div>
+            <div className="table-empty">
+              {auditScope === "security"
+                ? "当前没有需要安全运营关注的行为；正常运行遥测已与安全审计分开。"
+                : auditScope === "operations"
+                  ? "当前时间窗口内没有系统遥测记录。"
+                  : "暂无匹配的敏感内容审计事件。"}
+            </div>
           ) : (
             <div className="event-table-wrap">
               <table className="event-table">
@@ -684,7 +714,7 @@ function Console({
                           {eventKindLabel(event.kind)}
                         </span>
                       </td>
-                      <td>{event.actor?.username || "系统"}</td>
+                      <td>{eventActorLabel(event)}</td>
                       <td className="event-summary">{eventSummary(event)}</td>
                     </tr>
                   ))}

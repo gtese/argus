@@ -164,3 +164,32 @@ func TestSessionFocusedFilterDropsDaemonNoiseButKeepsUsersAndTransferTools(t *te
 		}
 	}
 }
+
+func TestSessionFocusedFilterDropsSelfAndExitNoiseButKeepsSystemRisk(t *testing.T) {
+	records := []Record{
+		{Kind: v1.EventKindProcessExit, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{Executable: "kworker/1:2"}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/usr/bin/cat", Cgroup: "/system.slice/argus-agent.service",
+		}},
+		{Kind: v1.EventKindNetworkConnect, Actor: &v1.Actor{UID: 987, Username: "zabbix"}, Process: &v1.Process{
+			Executable: "/usr/sbin/zabbix_agentd", Cgroup: "/system.slice/zabbix-agent.service",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0, Username: "root"}, Process: &v1.Process{
+			Executable: "/usr/sbin/useradd", Args: []string{"useradd", "temporary"},
+			Cgroup: "/user.slice/user-1000.slice/session-42.scope",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 48, Username: "apache"}, Process: &v1.Process{
+			Executable: "/usr/bin/bash", Args: []string{"bash", "-c", "id"},
+			Cgroup: "/system.slice/httpd.service",
+		}},
+	}
+	filtered := filterSessionFocused(records)
+	if len(filtered) != 3 {
+		t.Fatalf("filtered records = %#v, want a network event, human-session command, and unknown-service command", filtered)
+	}
+	if filtered[0].Kind != v1.EventKindNetworkConnect ||
+		filtered[1].Process.Executable != "/usr/sbin/useradd" ||
+		filtered[2].Process.Executable != "/usr/bin/bash" {
+		t.Fatalf("unexpected retained records: %#v", filtered)
+	}
+}

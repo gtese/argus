@@ -148,6 +148,7 @@ func readProcessWithLookup(
 		args = []string{filepath.Base(executable)}
 	}
 	args = v1.RedactArgs(args)
+	cgroup := readProcessCgroup(base)
 	account := resolve(uid)
 	if account.Username == "" {
 		account.Username = usernameFor(nil, uid)
@@ -169,8 +170,41 @@ func readProcessWithLookup(
 			Executable: executable,
 			Args:       args,
 			WorkDir:    cleanValue(workdir),
+			Cgroup:     cgroup,
 		},
 	}, nil
+}
+
+func readProcessCgroup(base string) string {
+	raw, err := readSmallRegular(filepath.Join(base, "cgroup"), 8192)
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, line := range strings.Split(string(raw), "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		path := cleanValue(parts[2])
+		if path == "" {
+			continue
+		}
+		if parts[1] == "name=systemd" {
+			return boundText(path, 512)
+		}
+		if parts[0] == "0" && parts[1] == "" && fallback == "" {
+			fallback = path
+		}
+	}
+	return boundText(fallback, 512)
+}
+
+func boundText(value string, limit int) string {
+	if len(value) > limit {
+		return value[:limit]
+	}
+	return value
 }
 
 func (c *LinuxCollector) readProcess(pid int) (procInfo, error) {

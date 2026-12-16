@@ -202,9 +202,16 @@ export function eventKindLabel(kind?: string): string {
     "inventory.firewall": "防火墙盘点",
     "inventory.patch": "补丁状态盘点",
     "process.exec": "进程执行",
+    "process.exit": "进程退出",
     "network.connect": "网络连接",
     "content.match": "内容命中",
-    "client.degraded": "客户端降级"
+    "client.degraded": "客户端降级",
+    "session.start": "用户登录",
+    "session.end": "用户退出",
+    "auth.failure": "认证失败",
+    "sudo.exec": "sudo 提权",
+    "browser.navigation": "网页访问",
+    "remote.session.egress": "远程会话回传"
   };
   return (kind && labels[kind]) || kind || "未知事件";
 }
@@ -221,13 +228,27 @@ export function eventSummary(event: EventRecord): string {
     return [contentType, rules, maskedHash].filter(Boolean).join(" · ") || "已匹配敏感内容规则，正文未保存";
   }
   if (event.process?.executable) {
+    if (event.kind === "process.exit") return `${event.process.executable} 已退出`;
     return [event.process.executable, ...(event.process.args || []).slice(1, 4)].join(" ");
   }
   if (event.flow?.domain || event.flow?.destination_ip) {
     const destination = event.flow.domain || event.flow.destination_ip;
     return `${destination}${event.flow.destination_port ? `:${event.flow.destination_port}` : ""}`;
   }
-  return "只读配置已更新";
+  if (event.kind === "process.exit") return "进程已退出";
+  if (event.kind?.startsWith("inventory.")) return "只读盘点基线";
+  if (event.kind === "client.heartbeat") return "客户端状态与资源摘要";
+  if (event.kind === "client.degraded") return "部分采集能力降级";
+  return "系统审计事件";
+}
+
+export function eventActorLabel(event: EventRecord): string {
+  if (event.actor_type === "kernel" || event.origin === "kernel") return "内核线程";
+  if (event.origin === "argus-agent") return "Argus 采集器";
+  if (event.origin === "zabbix") return "Zabbix 监控";
+  if (event.actor?.username) return event.actor.username;
+  if (event.actor_type === "system") return "系统服务";
+  return "系统";
 }
 
 export function eventAttributes(event: EventRecord): Record<string, string> {

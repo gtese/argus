@@ -30,6 +30,9 @@ export type EventRecord = {
   kind?: string;
   collected_at?: string;
   received_at?: string;
+  origin?: "argus-agent" | "zabbix" | "kernel" | "human" | "system" | string;
+  actor_type?: "human" | "service" | "kernel" | "system" | string;
+  security_relevance?: "security" | "audit" | "operations" | string;
   actor?: {
     username?: string;
     uid?: number;

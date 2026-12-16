@@ -41,7 +41,7 @@ func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 	case ebpfEventExec:
 		if err == nil {
 			c.processes[info.key] = info
-			c.enqueue([]Record{{
+			c.enqueueRelevant([]Record{{
 				ObservedAt: now,
 				Kind:       v1.EventKindProcessExec,
 				Actor:      cloneActor(info.actor),
@@ -63,7 +63,7 @@ func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 			}
 		}
 		if found {
-			c.enqueue([]Record{{
+			c.enqueueRelevant([]Record{{
 				ObservedAt: now,
 				Kind:       v1.EventKindProcessExit,
 				Actor:      cloneActor(old.actor),
@@ -75,8 +75,15 @@ func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 			c.addStartupReason("ebpf_connect_unresolved")
 			return
 		}
-		c.enqueue(c.networkRecordsForProcess(info, now))
+		c.enqueueRelevant(c.networkRecordsForProcess(info, now))
 	}
+}
+
+func (c *LinuxCollector) enqueueRelevant(records []Record) {
+	if c.opts.SessionFocused {
+		records = filterSessionFocused(records)
+	}
+	c.enqueue(records)
 }
 
 func (c *LinuxCollector) networkRecordsForProcess(info procInfo, now time.Time) []Record {

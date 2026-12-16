@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/gtese/argus/contracts/v1"
+	"github.com/gtese/argus/server/internal/eventpolicy"
 )
 
 //go:embed migrations/*.sql
@@ -65,6 +66,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{10, "migrations/0010_accounts.sql"},
 		{11, "migrations/0011_ip_intelligence.sql"},
 		{12, "migrations/0012_device_inventory.sql"},
+		{13, "migrations/0013_event_policy.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -565,6 +567,7 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		if err := ValidateContentClassification(storedEvent, classification); err != nil {
 			return AcceptResult{}, err
 		}
+		policy := eventpolicy.Classify(storedEvent, classification)
 		encoded, err := json.Marshal(storedEvent)
 		if err != nil {
 			return AcceptResult{}, err
@@ -572,13 +575,15 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO events(event_id, device_id, batch_id, sequence, kind, collected_at,
 			                   received_at, hostname, host_ip, clock_trust, event_json, classification,
-			                   internal_only)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb, $12, $13)
+			                   internal_only, event_origin, actor_type, security_relevance)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb, $12, $13,
+			        $14, $15, $16)
 			`,
 			event.ID, deviceID, batch.BatchID, event.Sequence, string(event.Kind),
 			event.CollectedAt, receivedAt, event.Host.Hostname, event.Host.IP,
 			string(event.ClockTrust), encoded, classification,
-			event.Kind == v1.EventKindClientHeartbeat)
+			event.Kind == v1.EventKindClientHeartbeat,
+			policy.Origin, policy.ActorType, policy.SecurityRelevance)
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "events_pkey" {
@@ -719,7 +724,9 @@ func (s *Postgres) ListEvents(ctx context.Context, deviceID string, limit int) (
 }
 
 func (s *Postgres) ListEventsPage(ctx context.Context, eventQuery EventQuery) ([]EventRecord, bool, error) {
-	sqlText := `SELECT event_json, received_at, classification, internal_only FROM events`
+	sqlText := `SELECT event_json, received_at, classification, internal_only,
+	                   event_origin, actor_type, security_relevance
+	            FROM events`
 	args := []any{}
 	filters := make([]string, 0, 3)
 	if eventQuery.DeviceID != "" {
@@ -732,6 +739,15 @@ func (s *Postgres) ListEventsPage(ctx context.Context, eventQuery EventQuery) ([
 	}
 	if !eventQuery.IncludeInternal {
 		filters = append(filters, `internal_only=false`)
+	}
+	switch eventQuery.Scope {
+	case "", "all":
+	case "security":
+		filters = append(filters, `security_relevance IN ('security','audit','unknown','')`)
+	case "operations":
+		filters = append(filters, `security_relevance='operations'`)
+	default:
+		return nil, false, ErrInvalidEvidence
 	}
 	if !eventQuery.BeforeAt.IsZero() && eventQuery.BeforeID != "" {
 		args = append(args, eventQuery.BeforeAt, eventQuery.BeforeID)
@@ -755,7 +771,8 @@ func (s *Postgres) ListEventsPage(ctx context.Context, eventQuery EventQuery) ([
 	for rows.Next() {
 		var raw []byte
 		var record EventRecord
-		if err := rows.Scan(&raw, &record.ReceivedAt, &record.Classification, &record.Internal); err != nil {
+		if err := rows.Scan(&raw, &record.ReceivedAt, &record.Classification, &record.Internal,
+			&record.Origin, &record.ActorType, &record.SecurityRelevance); err != nil {
 			return nil, false, err
 		}
 		if err := json.Unmarshal(raw, &record.Event); err != nil {

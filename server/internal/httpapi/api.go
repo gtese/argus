@@ -661,7 +661,7 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request, username stri
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load dashboard")
 		return
 	}
-	events, err := s.Store.ListEvents(r.Context(), "", 100)
+	events, _, err := s.Store.ListEventsPage(r.Context(), store.EventQuery{Limit: 100, Scope: "security"})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load dashboard")
 		return
@@ -704,7 +704,15 @@ func (s *server) listEvents(w http.ResponseWriter, r *http.Request, username str
 		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be a valid event kind")
 		return
 	}
-	query := store.EventQuery{DeviceID: deviceID, Kind: kind, Limit: limit}
+	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	if scope == "" {
+		scope = "security"
+	}
+	if scope != "security" && scope != "operations" && scope != "all" {
+		writeError(w, http.StatusBadRequest, "invalid_scope", "scope must be security, operations, or all")
+		return
+	}
+	query := store.EventQuery{DeviceID: deviceID, Kind: kind, Limit: limit, Scope: scope}
 	if rawCursor := strings.TrimSpace(r.URL.Query().Get("cursor")); rawCursor != "" {
 		decoded, err := base64.RawURLEncoding.DecodeString(rawCursor)
 		if err != nil {

@@ -106,10 +106,13 @@ type EnrollmentToken struct {
 }
 
 type EventRecord struct {
-	Event          v1.Event  `json:"event"`
-	ReceivedAt     time.Time `json:"received_at"`
-	Classification string    `json:"-"`
-	Internal       bool      `json:"-"`
+	Event             v1.Event  `json:"event"`
+	ReceivedAt        time.Time `json:"received_at"`
+	Classification    string    `json:"-"`
+	Internal          bool      `json:"-"`
+	Origin            string    `json:"origin,omitempty"`
+	ActorType         string    `json:"actor_type,omitempty"`
+	SecurityRelevance string    `json:"security_relevance,omitempty"`
 }
 
 type EventQuery struct {
@@ -119,6 +122,7 @@ type EventQuery struct {
 	BeforeID        string
 	Limit           int
 	IncludeInternal bool
+	Scope           string
 }
 
 type AuditRecord struct {

@@ -64,6 +64,7 @@ type Process struct {
 	Executable string   `json:"executable"`
 	Args       []string `json:"args,omitempty"`
 	WorkDir    string   `json:"workdir,omitempty"`
+	Cgroup     string   `json:"cgroup,omitempty"`
 }
 
 type Flow struct {

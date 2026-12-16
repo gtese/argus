@@ -75,6 +75,10 @@ func TestLinuxCollectorEmitsBoundedProcessAndProxyNetworkEvents(t *testing.T) {
 	createProc(t, procRoot, 124, 1000, 42, []string{
 		"/usr/bin/curl", "--token=supersecret", "https://gpt.example.com/v1/upload", "--proxy", "http://172.16.10.253:3128",
 	}, "/home/alice", "5555")
+	if err := os.WriteFile(filepath.Join(procRoot, "124", "cgroup"),
+		[]byte("0::/user.slice/user-1000.slice/session-42.scope\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(netRoot, "tcp"), []byte("  sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode\n"+
 		"   0: 6E3210AC:C350 FD0A10AC:0C38 01 00000000:00000000 00:00000000 00000000 1000 0 4444\n"+
 		"   1: 6E3210AC:C351 FD0A10AC:0C38 01 00000000:00000000 00:00000000 00000000 1000 0 5555\n"), 0o600); err != nil {
@@ -95,6 +99,9 @@ func TestLinuxCollectorEmitsBoundedProcessAndProxyNetworkEvents(t *testing.T) {
 	}
 	if execRecord == nil || execRecord.Process == nil || execRecord.Process.PID != 124 {
 		t.Fatalf("missing process.exec record: %+v", records)
+	}
+	if execRecord.Process.Cgroup != "/user.slice/user-1000.slice/session-42.scope" {
+		t.Fatalf("process cgroup = %q", execRecord.Process.Cgroup)
 	}
 	for _, arg := range execRecord.Process.Args {
 		if strings.Contains(arg, "supersecret") {

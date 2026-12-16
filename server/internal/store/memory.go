@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "github.com/gtese/argus/contracts/v1"
+	"github.com/gtese/argus/server/internal/eventpolicy"
 )
 
 type memoryBatch struct {
@@ -358,9 +359,11 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		if storedEvent.Flow != nil {
 			classification = ClassifyDestination(storedEvent.Flow, rules)
 		}
+		policy := eventpolicy.Classify(storedEvent, classification)
 		internal := storedEvent.Kind == v1.EventKindClientHeartbeat
 		m.events = append(m.events, EventRecord{
 			Event: storedEvent, ReceivedAt: receivedAt, Classification: classification, Internal: internal,
+			Origin: policy.Origin, ActorType: policy.ActorType, SecurityRelevance: policy.SecurityRelevance,
 		})
 		m.eventIDs[event.ID] = struct{}{}
 		if key, relevant := inventorySnapshotKey(storedEvent.Kind); relevant {
@@ -495,6 +498,9 @@ func (m *MemoryStore) ListEventsPage(_ context.Context, query EventQuery) ([]Eve
 			continue
 		}
 		if query.Kind != "" && string(stored.Event.Kind) != query.Kind {
+			continue
+		}
+		if !eventpolicy.ScopeIncludes(stored.SecurityRelevance, query.Scope) {
 			continue
 		}
 		record := stored

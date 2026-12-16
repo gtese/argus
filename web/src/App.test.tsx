@@ -165,7 +165,7 @@ describe("Argus administrator console", () => {
     expect(screen.getByText("612")).toBeInTheDocument();
     expect(screen.getByText("sudo 账号盘点")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/events?limit=100&device_id=device-001",
+      "/api/v1/events?limit=100&device_id=device-001&scope=security",
       expect.objectContaining({ credentials: "include" })
     );
   });
