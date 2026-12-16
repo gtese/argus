@@ -34,14 +34,15 @@ type RollbackIntent struct {
 }
 
 type Package struct {
-	Release         Release
-	Agent           []byte
-	Service         []byte
-	CACert          []byte
-	Directory       string
-	Manifest        []byte
-	SignatureBase64 string
-	ArtifactSHA256  map[string]string
+	Release          Release
+	Agent            []byte
+	Service          []byte
+	CACert           []byte
+	ReleasePublicKey []byte
+	Directory        string
+	Manifest         []byte
+	SignatureBase64  string
+	ArtifactSHA256   map[string]string
 }
 
 var releaseVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`)
@@ -86,8 +87,11 @@ func LoadRelease(directory, publicKey string) (*Package, error) {
 	signatureText := strings.TrimSpace(string(sigText))
 	pkg := &Package{
 		Release: release, Directory: directory,
-		Manifest:        append([]byte(nil), manifestBytes...),
-		SignatureBase64: signatureText,
+		// Transfer the configured trust anchor so a freshly deployed host can
+		// verify future signed updates without a separate operator step.
+		ReleasePublicKey: []byte(hex.EncodeToString(key) + "\n"),
+		Manifest:         append([]byte(nil), manifestBytes...),
+		SignatureBase64:  signatureText,
 		ArtifactSHA256: map[string]string{
 			"argus-agent":         release.AgentSHA256,
 			"argus-agent.service": release.ServiceSHA256,

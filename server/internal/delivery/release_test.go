@@ -66,6 +66,13 @@ func TestLoadReleaseVerifiesSignatureAndAllHashes(t *testing.T) {
 	if len(pkg.Manifest) == 0 || pkg.SignatureBase64 == "" {
 		t.Fatal("verified manifest and detached signature were not retained")
 	}
+	publicKey, err := base64.StdEncoding.DecodeString(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pkg.ReleasePublicKey) != hex.EncodeToString(publicKey)+"\n" {
+		t.Fatalf("release trust anchor was not retained in canonical form: %q", pkg.ReleasePublicKey)
+	}
 	if data, ok := pkg.Artifact("argus-agent"); !ok || string(data) != "agent-binary" {
 		t.Fatalf("Artifact(argus-agent) = %q, %v", data, ok)
 	}

@@ -17,6 +17,7 @@ func TestRootInstallScriptCopiesIntoPrivateStorageAndRollsBack(t *testing.T) {
 			ServiceSHA256: strings.Repeat("b", 64),
 			CASHA256:      strings.Repeat("c", 64),
 		},
+		ReleasePublicKey: []byte(strings.Repeat("d", 64) + "\n"),
 	}}
 	const id = "11111111-1111-4111-8111-111111111111"
 	script := d.rootInstallScript(id, "/tmp/argus-deploy-"+id)
@@ -24,6 +25,8 @@ func TestRootInstallScriptCopiesIntoPrivateStorageAndRollsBack(t *testing.T) {
 		`mv -f -- "$stage/$name" "$private/source-$name"`,
 		`cp --reflink=never -- "$private/source-$name" "$private/$name"`,
 		`(cd "$private" && printf '%s  argus-agent\n'`,
+		"release-signing-public.key",
+		"/etc/argus/release-signing-public.key",
 		"on_exit()",
 		"rollback()",
 		"rollback_state",
@@ -97,7 +100,7 @@ rollback_state
 }
 
 func TestDeploymentRejectsUnsafeJobID(t *testing.T) {
-	d := &SSHDeployer{Package: &Package{}}
+	d := &SSHDeployer{Package: &Package{ReleasePublicKey: []byte("release-key")}}
 	if _, err := d.Deploy(context.Background(), store.DeploymentJob{ID: "../../escape"}, Credential{}, "token"); err == nil {
 		t.Fatal("unsafe job ID was accepted")
 	}

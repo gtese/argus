@@ -162,6 +162,7 @@ func TestDeploymentTimeoutCleansEnrollmentAndRetryLeavesOneDevice(t *testing.T) 
 		Package: &Package{
 			Release: Release{Version: "0.4.4"},
 			Agent:   []byte("agent"), Service: []byte("service"), CACert: []byte("ca"),
+			ReleasePublicKey: []byte("release-key"),
 		},
 		Store: wrapped, ConnectTimeout: time.Second, SessionTimeout: time.Second,
 		ActivationWait: 20 * time.Millisecond,
@@ -213,6 +214,7 @@ func TestDeploymentDoesNotTreatHistoricalHeartbeatAsActivation(t *testing.T) {
 		Package: &Package{
 			Release: Release{Version: "0.4.4"},
 			Agent:   []byte("agent"), Service: []byte("service"), CACert: []byte("ca"),
+			ReleasePublicKey: []byte("release-key"),
 		},
 		Store: wrapped, ConnectTimeout: time.Second, SessionTimeout: time.Second,
 		ActivationWait: 30 * time.Millisecond,
@@ -236,6 +238,7 @@ func TestDeploymentDoesNotConfirmOldVersionHeartbeatAsNewActivation(t *testing.T
 		Package: &Package{
 			Release: Release{Version: "0.4.5"},
 			Agent:   []byte("agent"), Service: []byte("service"), CACert: []byte("ca"),
+			ReleasePublicKey: []byte("release-key"),
 		},
 		Store: wrapped, ConnectTimeout: time.Second, SessionTimeout: time.Second,
 		ActivationWait: 30 * time.Millisecond,

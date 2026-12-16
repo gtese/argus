@@ -60,6 +60,9 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 	if d.Package == nil {
 		return "", errors.New("signed agent release is not configured")
 	}
+	if len(d.Package.ReleasePublicKey) == 0 {
+		return "", errors.New("signed agent release trust anchor is not configured")
+	}
 	if !deployIDPattern.MatchString(job.ID) {
 		return "", errors.New("deployment id is invalid")
 	}
@@ -108,6 +111,7 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 		{"argus-agent", d.Package.Agent, "0600"},
 		{"argus-agent.service", d.Package.Service, "0600"},
 		{"tri.local_ca.crt", d.Package.CACert, "0600"},
+		{"release-signing-public.key", d.Package.ReleasePublicKey, "0600"},
 		{"enrollment-token", []byte(enrollmentToken), "0600"},
 	}
 	for _, file := range files {
@@ -212,6 +216,7 @@ func (d *SSHDeployer) rootInstallScript(jobID, stage string) string {
 	backup := "/var/lib/argus-deploy-backup/" + jobID
 	rollback := rollbackScript(backup)
 	prepareState := prepareStateFunction()
+	releasePublicKeyHash := sha256.Sum256(d.Package.ReleasePublicKey)
 	return `set -Eeuo pipefail
 umask 077
 stage='` + stage + `'
@@ -229,7 +234,7 @@ on_exit() {
 }
 trap on_exit EXIT
 [ -d "$stage" ] && [ ! -L "$stage" ]
-for name in argus-agent argus-agent.service tri.local_ca.crt enrollment-token; do
+for name in argus-agent argus-agent.service tri.local_ca.crt release-signing-public.key enrollment-token; do
   mv -f -- "$stage/$name" "$private/source-$name"
   [ -f "$private/source-$name" ] && [ ! -L "$private/source-$name" ]
   cp --reflink=never -- "$private/source-$name" "$private/$name"
@@ -240,12 +245,14 @@ rm -rf -- "$stage"
 (cd "$private" && printf '%s  argus-agent\n' '` + d.Package.Release.AgentSHA256 + `' | sha256sum -c -)
 (cd "$private" && printf '%s  argus-agent.service\n' '` + d.Package.Release.ServiceSHA256 + `' | sha256sum -c -)
 (cd "$private" && printf '%s  tri.local_ca.crt\n' '` + d.Package.Release.CASHA256 + `' | sha256sum -c -)
+(cd "$private" && printf '%s  release-signing-public.key\n' '` + fmt.Sprintf("%x", releasePublicKeyHash) + `' | sha256sum -c -)
 install -d -m 0700 /var/lib/argus-deploy-backup
 rm -rf -- "$backup"
 install -d -m 0700 "$backup"
 [ ! -f /usr/local/bin/argus-agent ] || cp -a /usr/local/bin/argus-agent "$backup/argus-agent"
 [ ! -f /etc/systemd/system/argus-agent.service ] || cp -a /etc/systemd/system/argus-agent.service "$backup/argus-agent.service"
 [ ! -f /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt ] || cp -a /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt "$backup/tri.local_ca.crt"
+[ ! -f /etc/argus/release-signing-public.key ] || cp -a /etc/argus/release-signing-public.key "$backup/release-signing-public.key"
 systemctl is-active --quiet argus-agent && touch "$backup/was-active" || true
 systemctl is-enabled --quiet argus-agent && touch "$backup/was-enabled" || true
 reuse_installed=0
@@ -267,6 +274,10 @@ mv -f /etc/systemd/system/.argus-agent.service.new /etc/systemd/system/argus-age
 install -d -m 0755 /etc/pki/ca-trust/source/anchors
 install -m 0644 "$private/tri.local_ca.crt" /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt
 update-ca-trust extract
+install -d -m 0755 /etc/argus
+install -m 0644 "$private/release-signing-public.key" /etc/argus/.release-signing-public.key.new
+chown root:root /etc/argus/.release-signing-public.key.new
+mv -f /etc/argus/.release-signing-public.key.new /etc/argus/release-signing-public.key
 systemctl daemon-reload
 if [ "$reuse_installed" -eq 1 ]; then
   printf 'enrolled device %s already installed; retaining local state\n' "$existing_device_id"
@@ -326,6 +337,11 @@ func rollbackBody(backup string) string {
     install -m 0644 "$backup/tri.local_ca.crt" /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt
   else
     rm -f /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt
+  fi
+  if [ -f "$backup/release-signing-public.key" ]; then
+    install -m 0644 "$backup/release-signing-public.key" /etc/argus/release-signing-public.key
+  else
+    rm -f /etc/argus/release-signing-public.key /etc/argus/.release-signing-public.key.new
   fi
   update-ca-trust extract >/dev/null 2>&1
   systemctl daemon-reload >/dev/null 2>&1
