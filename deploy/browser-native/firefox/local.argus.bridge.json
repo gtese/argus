@@ -4,6 +4,6 @@
   "path": "/usr/local/libexec/argus-browser-host",
   "type": "stdio",
   "allowed_extensions": [
-    "argus-browser@tri.local"
+    "argus-browser-bridge@tri.local"
   ]
 }

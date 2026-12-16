@@ -21,7 +21,7 @@ sudo ./deploy/scripts/install-browser-host.sh ./argus-browser-host
 ```
 
 Firefox manifests are installed in the system native-messaging directories and
-allow extension ID `argus-browser@tri.local`. Chromium requires the extension's
+allow extension ID `argus-browser-bridge@tri.local`. Chromium requires the extension's
 stable ID; set `CHROME_EXTENSION_ID` when running the installer to create its
 manifest.
 
