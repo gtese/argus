@@ -61,9 +61,10 @@ type LinuxCollector struct {
 	startupMu      sync.Mutex
 	startupReasons []string
 
-	sessionMu     sync.Mutex
-	sessionStates map[string]remoteSessionState
-	sessionUsers  map[string]string
+	sessionMu            sync.Mutex
+	sessionStates        map[string]remoteSessionState
+	sessionUsers         map[string]string
+	sessionTransferHints map[int]sessionTransferHint
 }
 
 func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {

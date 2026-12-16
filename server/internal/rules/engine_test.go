@@ -69,7 +69,8 @@ func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
 		"remote_ip": "203.0.113.20", "remote_port": "51515",
 		"program": "sshd", "process": "/usr/sbin/sshd", "account": "alice",
 		"bytes_out_delta": "2048", "bytes_out_total": "4096",
-		"audit_level": "session_protocol", "content_visibility": "unsupported",
+		"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
+		"audit_level": "file_transfer_confirmed", "content_visibility": "unsupported",
 	})
 	alerts, err := engine.Evaluate(ctx, h.base)
 	if err != nil {
@@ -93,6 +94,7 @@ func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
 		"session_id": "ssh-session-1", "protocol": "ssh",
 		"remote_ip": "203.0.113.20", "remote_port": "51515",
 		"program": "sshd", "bytes_out_delta": "4096", "bytes_out_total": "8192",
+		"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
 	})
 	alerts, err = engine.Evaluate(ctx, h.base.Add(30*time.Second))
 	if err != nil {
@@ -113,10 +115,10 @@ func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rdp := alertKinds(alerts)["remote_session_egress"]
-	if rdp.Evidence["audit_level"] != "session_traffic" || rdp.Evidence["content_visibility"] != "unsupported" ||
-		!strings.Contains(rdp.Title, "RDP") {
-		t.Fatalf("rdp session alert = %#v", rdp)
+	for _, alert := range alerts {
+		if alert.Kind == "remote_session_egress" && alert.DestinationIP == "198.51.100.77" {
+			t.Fatalf("unconfirmed RDP screen traffic produced a file-transfer alert: %#v", alert)
+		}
 	}
 }
 
@@ -128,7 +130,8 @@ func TestProcessWhitelistDoesNotSuppressRemoteSessionReturnTraffic(t *testing.T)
 		"remote_ip": "199.232.161.91", "remote_port": "51515",
 		"program": "sshd", "process": "/usr/sbin/chronyd", "account": "alice",
 		"bytes_out_delta": "2048", "bytes_out_total": "4096",
-		"audit_level": "session_protocol", "content_visibility": "unsupported",
+		"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
+		"audit_level": "file_transfer_confirmed", "content_visibility": "unsupported",
 	})
 	alerts, err := engine.Evaluate(context.Background(), h.base)
 	if err != nil {
@@ -151,8 +154,9 @@ func TestRemoteSessionInternalClientRequiresByteThreshold(t *testing.T) {
 	}
 	engine := newUserTransferEngine(h.repo, h.ops)
 	h.add(h.base, v1.EventKindRemoteEgress, map[string]string{
-		"session_id": "rdp-internal", "protocol": "rdp", "remote_ip": "10.1.1.25", "remote_port": "41000",
-		"program": "xrdp", "bytes_out_delta": "524288",
+		"session_id": "sftp-internal", "protocol": "ssh", "remote_ip": "10.1.1.25", "remote_port": "41000",
+		"program": "sshd", "bytes_out_delta": "524288",
+		"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
 	})
 	alerts, err := engine.Evaluate(ctx, h.base)
 	if err != nil {
@@ -162,8 +166,9 @@ func TestRemoteSessionInternalClientRequiresByteThreshold(t *testing.T) {
 		t.Fatalf("sub-threshold internal traffic alerted: %#v", alerts)
 	}
 	h.add(h.base.Add(30*time.Second), v1.EventKindRemoteEgress, map[string]string{
-		"session_id": "rdp-internal", "protocol": "rdp", "remote_ip": "10.1.1.25", "remote_port": "41000",
-		"program": "xrdp", "bytes_out_delta": "2097152",
+		"session_id": "sftp-internal", "protocol": "ssh", "remote_ip": "10.1.1.25", "remote_port": "41000",
+		"program": "sshd", "bytes_out_delta": "2097152",
+		"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
 	})
 	alerts, err = engine.Evaluate(ctx, h.base.Add(30*time.Second))
 	if err != nil {

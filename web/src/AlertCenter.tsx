@@ -815,6 +815,12 @@ export function AlertsPage({
               <div><dt>账号</dt><dd>{displayAccount(selected)}</dd></div>
               <div><dt>协议 / 端口</dt><dd>{String(selected.evidence?.protocol || selected.kind || "—")} / {selected.destination_port || "—"}</dd></div>
               <div><dt>浏览器</dt><dd>{selected.browser || "—"}</dd></div>
+              {selected.evidence?.file_transfer_confirmed ? (
+                <div>
+                  <dt>文件传输证据</dt>
+                  <dd>已确认 · {String(selected.evidence.transfer_process || "文件传输进程")}</dd>
+                </div>
+              ) : null}
               <div><dt>回传流量</dt><dd>{formatBytes(selected.evidence?.bytes_out_delta || selected.evidence?.bytes_out_total) || "—"}</dd></div>
               <div><dt>审计级别</dt><dd>{String(selected.evidence?.audit_level || "事件级")}</dd></div>
               <div><dt>内容可见性</dt><dd>{String(selected.evidence?.content_visibility || selected.url_visibility || "未知")}</dd></div>

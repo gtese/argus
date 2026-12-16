@@ -83,6 +83,16 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 			PasswdPath: passwd, Now: func() time.Time { return now },
 		}),
 	})
+	collector.processes = map[procKey]procInfo{
+		{pid: 4100, start: 1}: {
+			key:     procKey{pid: 4100, start: 1},
+			process: v1.Process{PID: 4100, PPID: 1, Executable: "/usr/sbin/sshd"},
+		},
+		{pid: 4101, start: 2}: {
+			key:     procKey{pid: 4101, start: 2},
+			process: v1.Process{PID: 4101, PPID: 4100, Executable: "/usr/libexec/openssh/sftp-server"},
+		},
+	}
 	auth := []Record{{
 		Kind:  v1.EventKindSessionStart,
 		Actor: &v1.Actor{Username: "alice"},
@@ -95,8 +105,8 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 	if len(reasons) != 0 {
 		t.Fatalf("unexpected reasons: %v", reasons)
 	}
-	if len(records) != 4 {
-		t.Fatalf("records = %d, want 4 remote service sessions", len(records))
+	if len(records) != 1 {
+		t.Fatalf("records = %d, want only the process-confirmed SSH file-transfer session", len(records))
 	}
 	var ssh *Record
 	for index := range records {
@@ -116,6 +126,11 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 	if ssh.Attributes["bytes_out_delta"] != "1000" || ssh.Attributes["content_visibility"] != "unsupported" {
 		t.Fatalf("SSH attributes = %#v", ssh.Attributes)
 	}
+	if ssh.Attributes["file_transfer_confirmed"] != "true" ||
+		ssh.Attributes["transfer_process"] != "sftp-server" ||
+		ssh.Attributes["audit_level"] != "file_transfer_confirmed" {
+		t.Fatalf("SSH transfer evidence = %#v", ssh.Attributes)
+	}
 	now = now.Add(30 * time.Second)
 	next, _ := collector.pollRemoteSessions(context.Background(), now, nil)
 	var nextSSH *Record
@@ -129,6 +144,48 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 	}
 	if nextSSH.Flow.BytesOut != 800 || nextSSH.Flow.DurationMillis != 30000 {
 		t.Fatalf("second SSH flow = %#v", nextSSH.Flow)
+	}
+}
+
+func TestRemoteSessionRawProtocolTrafficIsNotAuditedWithoutTransferProcess(t *testing.T) {
+	collector := NewLinuxCollector(LinuxOptions{
+		SessionEgress: true,
+		SessionSource: func(context.Context) ([]byte, error) {
+			return []byte(sessionSSFixture), nil
+		},
+	})
+	records, reasons := collector.pollRemoteSessions(context.Background(), time.Now(), nil)
+	if len(reasons) != 0 || len(records) != 0 {
+		t.Fatalf("raw SSH/RDP/VNC traffic produced audit records: records=%#v reasons=%v", records, reasons)
+	}
+}
+
+func TestShortFileTransferLeavesConfirmedProcessHint(t *testing.T) {
+	now := time.Date(2026, 12, 16, 3, 0, 0, 0, time.UTC)
+	sshd := procInfo{
+		key:     procKey{pid: 4100, start: 1},
+		process: v1.Process{PID: 4100, PPID: 1, Executable: "/usr/sbin/sshd"},
+	}
+	scp := procInfo{
+		key:     procKey{pid: 4101, start: 2},
+		process: v1.Process{PID: 4101, PPID: 4100, Executable: "/usr/bin/scp"},
+	}
+	collector := NewLinuxCollector(LinuxOptions{
+		SessionEgress: true,
+		SessionSource: func(context.Context) ([]byte, error) {
+			return []byte(sessionSSFixture), nil
+		},
+		Now: func() time.Time { return now },
+	})
+	collector.processes = map[procKey]procInfo{sshd.key: sshd, scp.key: scp}
+	collector.noteSessionFileTransfer(scp, now)
+	// The short-lived transfer process has exited before the periodic poll.
+	delete(collector.processes, scp.key)
+	records, reasons := collector.pollRemoteSessions(context.Background(), now.Add(30*time.Second), nil)
+	if len(reasons) != 0 || len(records) != 1 ||
+		records[0].Attributes["transfer_process"] != "scp" ||
+		records[0].Attributes["file_transfer_confirmed"] != "true" {
+		t.Fatalf("short transfer hint was not retained: records=%#v reasons=%v", records, reasons)
 	}
 }
 

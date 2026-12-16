@@ -137,6 +137,9 @@ func Classify(event v1.Event, destinationClass string) Classification {
 	if event.Kind == v1.EventKindProcessExec && !highRiskProcess(event, basename) {
 		return Classification{origin, actorType, RelevanceOperations}
 	}
+	if event.Kind == v1.EventKindRemoteEgress && event.Attributes["file_transfer_confirmed"] != "true" {
+		return Classification{origin, actorType, RelevanceOperations}
+	}
 
 	switch event.Kind {
 	case v1.EventKindContentMatch, v1.EventKindRemoteEgress,

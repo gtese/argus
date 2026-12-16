@@ -183,10 +183,10 @@ The background rule engine evaluates every minute by default:
   corrupt spool entries;
 - asset IP mismatches, failed scan/deployment/archive jobs, administrative
   credential failures, host-key mismatches and credential revocation events.
-- remote session return traffic (`remote.session.egress`): alerts when data is
-  returned to a non-whitelisted remote client or a whitelisted client exceeds
-  the configured byte threshold. RDP/VNC are explicitly labelled
-  `audit_level=session_traffic` and `content_visibility=unsupported`.
+- process-confirmed SSH file transfer return (`remote.session.egress`): alerts
+  only when the agent confirms an `sftp-server`, `scp`, `rsync`, or equivalent
+  file-transfer child process. Plain terminal output and RDP/VNC desktop bytes
+  are never classified as file transfer by volume alone.
 
 Inventory change alerts are disabled by default during the user-transfer
 monitoring phase. Inventory events continue to be stored for asset context and

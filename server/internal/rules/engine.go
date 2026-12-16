@@ -400,6 +400,12 @@ func (e *Engine) evaluateRemoteSessionEgress(
 			servicePort = 0
 		}
 		sessionID := firstNonEmpty(attrs["session_id"], attrs["connection_id"], attrs["socket_inode"], attrs["inode"])
+		transferProcess := strings.TrimSpace(attrs["transfer_process"])
+		if attrs["file_transfer_confirmed"] != "true" || transferProcess == "" || protocol != "ssh" {
+			// Byte counts alone describe normal terminal output or desktop
+			// redraw traffic. Only a confirmed file-transfer process is audit evidence.
+			continue
+		}
 		delta := intAttr(attrs, "bytes_out_delta", "bytes_returned_delta", "delta_bytes")
 		if delta <= 0 {
 			continue
@@ -423,11 +429,8 @@ func (e *Engine) evaluateRemoteSessionEgress(
 			eventActor = event.Actor.Username
 		}
 		account := firstNonEmpty(eventActor, attrs["account"], attrs["username"], attrs["peer_username"])
-		auditLevel := firstNonEmpty(attrs["audit_level"])
+		auditLevel := "file_transfer_confirmed"
 		contentVisibility := firstNonEmpty(attrs["content_visibility"])
-		if (protocol == "rdp" || protocol == "vnc") && auditLevel == "" {
-			auditLevel = "session_traffic"
-		}
 		if contentVisibility == "" {
 			contentVisibility = "unsupported"
 		}
@@ -439,14 +442,11 @@ func (e *Engine) evaluateRemoteSessionEgress(
 		if classification != "external" && delta < e.cfg.RemoteSessionBytes*16 {
 			severity = "medium"
 		}
-		title := fmt.Sprintf("Remote %s session returned data to client", strings.ToUpper(protocol))
-		if protocol == "rdp" || protocol == "vnc" {
-			title = fmt.Sprintf("Remote %s session traffic returned to client", strings.ToUpper(protocol))
-		}
+		title := "File transfer returned through remote SSH session"
 		if err := emit(store.Alert{
 			DedupeKey: "remote_session_egress:" + deviceID + ":" + sessionKey + ":" + remoteIP + ":" + protocol,
 			Kind:      "remote_session_egress", Severity: severity, Title: title,
-			Message:  fmt.Sprintf("%s returned %s to %s:%d via service port %d (%s, %s)", strings.ToUpper(protocol), formatByteCount(delta), remoteIP, remotePort, servicePort, classification, auditLevel),
+			Message:  fmt.Sprintf("%s returned data to %s:%d during a transfer confirmed by %s (%s)", formatByteCount(delta), remoteIP, remotePort, transferProcess, classification),
 			DeviceID: deviceID, Actor: account, Process: process, ProgramName: program,
 			DestinationIP: remoteIP, DestinationPort: servicePort, Subject: program, Resource: remoteIP,
 			Evidence: map[string]any{
@@ -455,6 +455,7 @@ func (e *Engine) evaluateRemoteSessionEgress(
 				"bytes_out_delta": delta, "bytes_out_total": total,
 				"classification": classification, "program_name": program, "process": process,
 				"account": account, "audit_level": auditLevel, "content_visibility": contentVisibility,
+				"file_transfer_confirmed": true, "transfer_process": transferProcess,
 				"threshold_bytes": e.cfg.RemoteSessionBytes, "sample_event_id": event.ID,
 			},
 			OccurrenceCount: 0,

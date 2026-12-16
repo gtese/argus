@@ -41,6 +41,7 @@ func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 	case ebpfEventExec:
 		if err == nil {
 			c.processes[info.key] = info
+			c.noteSessionFileTransfer(info, now)
 			c.enqueueRelevant([]Record{{
 				ObservedAt: now,
 				Kind:       v1.EventKindProcessExec,

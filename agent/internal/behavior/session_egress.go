@@ -21,6 +21,7 @@ import (
 const (
 	defaultMaxRemoteSessions = 1024
 	defaultSessionCommandTTL = 5 * time.Second
+	defaultTransferHintTTL   = 5 * time.Minute
 )
 
 var (
@@ -49,6 +50,11 @@ type remoteSessionState struct {
 	LastSent   uint64
 	Protocol   string
 	ProcessPID int
+}
+
+type sessionTransferHint struct {
+	Process string
+	Expires time.Time
 }
 
 func defaultSessionSource(ctx context.Context) ([]byte, error) {
@@ -103,12 +109,23 @@ func (c *LinuxCollector) pollRemoteSessions(ctx context.Context, now time.Time, 
 		if delta == 0 {
 			continue
 		}
-		record := c.remoteSessionRecord(sessionKey(key), sample, protocol, delta, now.Sub(firstSeen), now)
+		transferProcess := c.confirmedFileTransferProcess(sample, protocol, now)
+		if transferProcess == "" {
+			// Raw SSH terminal output, desktop frames, and other protocol
+			// traffic are not evidence that a file was transferred.
+			continue
+		}
+		record := c.remoteSessionRecord(sessionKey(key), sample, protocol, transferProcess, delta, now.Sub(firstSeen), now)
 		records = append(records, record)
 	}
 	for key, state := range c.sessionStates {
 		if _, ok := seen[key]; !ok && now.Sub(state.LastSeen) > 10*time.Minute {
 			delete(c.sessionStates, key)
+		}
+	}
+	for pid, hint := range c.sessionTransferHints {
+		if !now.Before(hint.Expires) {
+			delete(c.sessionTransferHints, pid)
 		}
 	}
 	for len(c.sessionStates) > defaultMaxRemoteSessions {
@@ -128,7 +145,7 @@ func (c *LinuxCollector) pollRemoteSessions(ctx context.Context, now time.Time, 
 	return records, nil
 }
 
-func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgressSample, protocol string, delta uint64, duration time.Duration, now time.Time) Record {
+func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgressSample, protocol, transferProcess string, delta uint64, duration time.Duration, now time.Time) Record {
 	program := sample.ProcessName
 	if program == "" {
 		program = sessionFallbackProgram(protocol)
@@ -178,21 +195,100 @@ func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgr
 		ObservedAt: now, Kind: v1.EventKindRemoteEgress,
 		Actor: actor, Process: process, Flow: flow,
 		Attributes: map[string]string{
-			"session_id":         sessionID,
-			"protocol":           protocol,
-			"audit_level":        "session_traffic",
-			"local_ip":           sample.LocalIP,
-			"local_port":         strconv.Itoa(int(sample.LocalPort)),
-			"remote_ip":          sample.RemoteIP,
-			"remote_port":        strconv.Itoa(int(sample.RemotePort)),
-			"bytes_out_total":    strconv.FormatUint(sample.BytesSent, 10),
-			"bytes_out_delta":    strconv.FormatUint(delta, 10),
-			"bytes_in_total":     strconv.FormatUint(sample.BytesReceived, 10),
-			"program_name":       cleanValue(program),
-			"account_source":     accountSource,
-			"content_visibility": string(v1.VisibilityUnsupported),
-			"session_scope":      "remote_return_traffic",
+			"session_id":              sessionID,
+			"protocol":                protocol,
+			"audit_level":             "file_transfer_confirmed",
+			"file_transfer_confirmed": "true",
+			"transfer_process":        cleanValue(transferProcess),
+			"local_ip":                sample.LocalIP,
+			"local_port":              strconv.Itoa(int(sample.LocalPort)),
+			"remote_ip":               sample.RemoteIP,
+			"remote_port":             strconv.Itoa(int(sample.RemotePort)),
+			"bytes_out_total":         strconv.FormatUint(sample.BytesSent, 10),
+			"bytes_out_delta":         strconv.FormatUint(delta, 10),
+			"bytes_in_total":          strconv.FormatUint(sample.BytesReceived, 10),
+			"program_name":            cleanValue(program),
+			"account_source":          accountSource,
+			"content_visibility":      string(v1.VisibilityUnsupported),
+			"session_scope":           "confirmed_file_transfer_return",
 		},
+	}
+}
+
+func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample, protocol string, now time.Time) string {
+	if protocol != "ssh" || sample.ProcessPID <= 0 {
+		return ""
+	}
+	byPID := make(map[int]procInfo, len(c.processes))
+	for _, info := range c.processes {
+		byPID[info.process.PID] = info
+	}
+	for _, child := range c.processes {
+		if !isFileTransferProcess(child.process.Executable) {
+			continue
+		}
+		parent := child.process.PPID
+		for depth := 0; depth < 32 && parent > 1; depth++ {
+			if parent == sample.ProcessPID {
+				return filepathBase(child.process.Executable)
+			}
+			info, ok := byPID[parent]
+			if !ok || info.process.PPID == parent {
+				break
+			}
+			parent = info.process.PPID
+		}
+	}
+	if hint, ok := c.sessionTransferHints[sample.ProcessPID]; ok && now.Before(hint.Expires) {
+		return hint.Process
+	}
+	return ""
+}
+
+func (c *LinuxCollector) noteSessionFileTransfer(info procInfo, now time.Time) {
+	if !isFileTransferProcess(info.process.Executable) || info.process.PID <= 0 {
+		return
+	}
+	byPID := make(map[int]procInfo, len(c.processes))
+	for _, candidate := range c.processes {
+		byPID[candidate.process.PID] = candidate
+	}
+	parent := info.process.PPID
+	for depth := 0; depth < 32 && parent > 1; depth++ {
+		ancestor, ok := byPID[parent]
+		if !ok {
+			break
+		}
+		if strings.Contains(strings.ToLower(ancestor.process.Executable), "sshd") {
+			c.sessionMu.Lock()
+			if c.sessionTransferHints == nil {
+				c.sessionTransferHints = make(map[int]sessionTransferHint)
+			}
+			for pid, hint := range c.sessionTransferHints {
+				if !now.Before(hint.Expires) {
+					delete(c.sessionTransferHints, pid)
+				}
+			}
+			c.sessionTransferHints[parent] = sessionTransferHint{
+				Process: filepathBase(info.process.Executable),
+				Expires: now.Add(defaultTransferHintTTL),
+			}
+			c.sessionMu.Unlock()
+			return
+		}
+		if ancestor.process.PPID == parent {
+			break
+		}
+		parent = ancestor.process.PPID
+	}
+}
+
+func isFileTransferProcess(executable string) bool {
+	switch strings.ToLower(filepathBase(executable)) {
+	case "sftp-server", "internal-sftp", "scp", "scp-server", "rsync", "rclone", "tar", "zip":
+		return true
+	default:
+		return false
 	}
 }
 

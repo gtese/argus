@@ -14,16 +14,18 @@ tracepoint is installed.
   transfer tools and browsers while filtering daemon process/network noise.
   Authentication, sudo, browser, content and remote-session-return records are
   always retained.
-- `--session-egress` (default true) samples accepted TCP sessions on ports 22
-  (SSH/SFTP/SCP), 21 (FTP), 3389 (RDP), and 5900-5999 (VNC) with read-only
-  `ss -tinp` metadata.
-- `remote.session.egress` records include server account/UID (best effort using
-  the socket process and SSH auth log), program name, remote client IP/port,
-  local listening port, protocol, cumulative bytes, per-poll delta and session
-  age. Raw payloads are never read.
-- RDP/VNC are explicitly session-level and return-traffic audit only
-  (`audit_level=session_traffic`, `content_visibility=unsupported`); they do
-  not claim file-level identification.
+- `--session-egress` (default true) samples accepted SSH TCP sessions with
+  read-only `ss -tinp` metadata. Byte volume alone is never treated as a file
+  transfer.
+- `remote.session.egress` is emitted only when an SSH session has a process-
+  confirmed file transfer descendant such as `sftp-server`, `scp`, or `rsync`.
+  Records include the confirmed transfer process, server account/UID,
+  cumulative session bytes, per-poll delta and session age. Raw payloads are
+  never read.
+- Plain SSH terminal output, RDP/VNC desktop frames, clipboard traffic, and
+  other protocol bytes are not audited as remote file return. Encrypted
+  RDP/VNC transfers require a future endpoint or protocol-aware sensor before
+  they can be claimed as confirmed file transfers.
 - Periodic sudo/firewall/patch/listening-port inventory remains available as
   low-frequency asset context.
 

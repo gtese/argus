@@ -254,6 +254,7 @@ func TestChronydWhitelistSuppressesOnlyMatchingExternalAlerts(t *testing.T) {
 			"session_id": "whitelist-remote", "protocol": "ssh", "remote_ip": "203.0.113.50",
 			"remote_port": "51000", "program": "sshd", "account": "alice",
 			"bytes_out_delta": "2097152", "bytes_out_total": "8388608",
+			"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
 			"content_visibility": "unsupported",
 		},
 	}

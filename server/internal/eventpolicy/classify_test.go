@@ -88,6 +88,16 @@ func TestClassifiesOperationalTelemetryWithoutHidingHumanOrExternalRisk(t *testi
 	if got := Classify(content, "external"); got.SecurityRelevance != RelevanceSecurity {
 		t.Fatalf("content match was hidden: %+v", got)
 	}
+	rawRemote := v1.Event{Kind: v1.EventKindRemoteEgress, Attributes: map[string]string{"bytes_out_delta": "2097152"}}
+	if got := Classify(rawRemote, "internal"); got.SecurityRelevance != RelevanceOperations {
+		t.Fatalf("raw session bytes were treated as file transfer: %+v", got)
+	}
+	confirmedRemote := v1.Event{Kind: v1.EventKindRemoteEgress, Attributes: map[string]string{
+		"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
+	}}
+	if got := Classify(confirmedRemote, "external"); got.SecurityRelevance != RelevanceSecurity {
+		t.Fatalf("confirmed file transfer was hidden: %+v", got)
+	}
 	exit := v1.Event{
 		Kind:    v1.EventKindProcessExit,
 		Process: &v1.Process{Executable: "kworker/1:2", Cgroup: "/"},
