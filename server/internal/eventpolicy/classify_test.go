@@ -58,6 +58,26 @@ func TestClassifiesOperationalTelemetryWithoutHidingHumanOrExternalRisk(t *testi
 	if got := Classify(scp, ""); got.SecurityRelevance != RelevanceAudit || got.ActorType != ActorHuman {
 		t.Fatalf("human transfer classification = %+v", got)
 	}
+	spoofedArgus := v1.Event{
+		Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 1000, Username: "alice"},
+		Process: &v1.Process{
+			Executable: "/tmp/argus-agent-uploader", Args: []string{"argus-agent-uploader"},
+			Cgroup: "/user.slice/user-1000.slice/session-8.scope",
+		},
+	}
+	if got := Classify(spoofedArgus, ""); got.Origin == OriginArgus || got.SecurityRelevance != RelevanceAudit {
+		t.Fatalf("spoofed Argus filename hid user executable: %+v", got)
+	}
+	rootSessionDiagnostic := v1.Event{
+		Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0, Username: "root"},
+		Process: &v1.Process{
+			Executable: "/usr/bin/cat", Args: []string{"cat", "/proc/stat"},
+			Cgroup: "/user.slice/user-1000.slice/session-42.scope",
+		},
+	}
+	if got := Classify(rootSessionDiagnostic, ""); got.SecurityRelevance != RelevanceAudit || got.Origin != OriginHuman {
+		t.Fatalf("interactive root command was hidden by historical inventory template: %+v", got)
+	}
 	eda := v1.Event{
 		Kind:  v1.EventKindProcessExec,
 		Actor: &v1.Actor{UID: 1000, Username: "engineer"},

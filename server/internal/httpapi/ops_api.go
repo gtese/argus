@@ -217,6 +217,49 @@ func (s *server) deleteCredential(w http.ResponseWriter, r *http.Request, userna
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *server) setCredentialReuse(w http.ResponseWriter, r *http.Request, username string) {
+	if s.Ops == nil {
+		writeError(w, http.StatusServiceUnavailable, "deployment_unavailable", "credential management is unavailable")
+		return
+	}
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		writeError(w, http.StatusBadRequest, "invalid_credential_id", "credential id must be a UUID")
+		return
+	}
+	var request struct {
+		Allowed bool   `json:"allowed"`
+		Reason  string `json:"reason"`
+	}
+	if err := readJSON(w, r, 32<<10, &request); err != nil || strings.TrimSpace(request.Reason) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "allowed and a non-empty reason are required")
+		return
+	}
+	current, err := s.Ops.GetCredential(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "credential not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load credential")
+		return
+	}
+	updated, err := s.Ops.SetCredentialReuseAllowed(r.Context(), id, request.Allowed, s.Now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not update credential reuse scope")
+		return
+	}
+	if err := s.writeAudit(r.Context(), username, "credential.reuse_scope", id, "allowed", map[string]any{
+		"host": current.Host, "username": current.Username,
+		"reuse_allowed": request.Allowed, "reason": strings.TrimSpace(request.Reason),
+	}); err != nil {
+		_, _ = s.Ops.SetCredentialReuseAllowed(context.Background(), id, current.ReuseAllowed, s.Now())
+		writeError(w, http.StatusInternalServerError, "audit_unavailable", "credential reuse scope was not changed because the audit record could not be saved")
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
 type credentialMaterial struct {
 	AuthType     string `json:"auth_type"`
 	Password     string `json:"password"`
@@ -306,6 +349,7 @@ func (s *server) createDeployment(w http.ResponseWriter, r *http.Request, userna
 		Label                string `json:"label"`
 		CredentialID         string `json:"credential_id"`
 		AllowCredentialReuse bool   `json:"allow_credential_reuse"`
+		SaveReusable         bool   `json:"save_reusable"`
 	}
 	if err := readJSON(w, r, 192<<10, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
@@ -361,9 +405,12 @@ func (s *server) createDeployment(w http.ResponseWriter, r *http.Request, userna
 			return
 		}
 		sameTarget := saved.Host == job.Host
-		if saved.Port != job.Port || saved.Username != job.Username || (!sameTarget && !request.AllowCredentialReuse) {
+		if saved.Port != job.Port || saved.Username != job.Username ||
+			(!sameTarget && (!saved.ReuseAllowed || !request.AllowCredentialReuse)) {
 			message := "saved credential belongs to another target"
-			if !sameTarget && saved.Port == job.Port && saved.Username == job.Username {
+			if !sameTarget && !saved.ReuseAllowed {
+				message = "saved credential is restricted to its original host; enable reuse scope first"
+			} else if !sameTarget && saved.Port == job.Port && saved.Username == job.Username {
 				message = "saved credential belongs to another host; explicit reuse confirmation is required"
 			}
 			writeError(w, http.StatusBadRequest, "credential_target_mismatch", message)
@@ -435,6 +482,7 @@ func (s *server) createDeployment(w http.ResponseWriter, r *http.Request, userna
 			saved := store.SavedCredential{
 				ID: credentialID, Label: label, Host: job.Host, Port: job.Port, Username: job.Username,
 				AuthType: job.AuthType, SudoMode: job.SudoMode, SecretCiphertext: cipher, SecretNonce: nonce,
+				ReuseAllowed:   request.SaveReusable,
 				SudoCiphertext: sudoCipher, SudoNonce: sudoNonce, CreatedBy: username, CreatedAt: now,
 			}
 			if err := s.Ops.CreateCredential(r.Context(), saved); err != nil {
@@ -465,11 +513,17 @@ func (s *server) createDeployment(w http.ResponseWriter, r *http.Request, userna
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not save deployment")
 		return
 	}
-	s.audit(r.Context(), username, "deployment.create", job.ID, "allowed", map[string]any{
+	if err := s.writeAudit(r.Context(), username, "deployment.create", job.ID, "allowed", map[string]any{
 		"host": job.Host, "port": job.Port, "username": job.Username,
 		"save_credential":   request.SaveCredential || job.SavedCredentialID != "",
 		"credential_reused": credentialReused, "credential_source_host": credentialSourceHost,
-	})
+	}); err != nil {
+		credential.Clear()
+		job.Status, job.Phase, job.Error = "failed", "failed", "deployment audit could not be recorded"
+		_ = s.Ops.UpdateDeployment(context.Background(), job)
+		writeError(w, http.StatusInternalServerError, "audit_unavailable", "deployment was not started because its audit record could not be saved")
+		return
+	}
 	go s.runDeployment(job, credential, rawToken, username)
 	writeJSON(w, http.StatusAccepted, job)
 }

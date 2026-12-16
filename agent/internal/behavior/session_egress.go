@@ -230,6 +230,7 @@ func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample
 		parent := child.process.PPID
 		for depth := 0; depth < 32 && parent > 1; depth++ {
 			if parent == sample.ProcessPID {
+				delete(c.sessionTransferHints, sample.ProcessPID)
 				return filepathBase(child.process.Executable)
 			}
 			info, ok := byPID[parent]
@@ -240,6 +241,9 @@ func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample
 		}
 	}
 	if hint, ok := c.sessionTransferHints[sample.ProcessPID]; ok && now.Before(hint.Expires) {
+		// A short-lived transfer process may have exited before this poll.
+		// Consume the hint so later terminal output is never attributed to it.
+		delete(c.sessionTransferHints, sample.ProcessPID)
 		return hint.Process
 	}
 	return ""

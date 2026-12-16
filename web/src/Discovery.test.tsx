@@ -185,7 +185,8 @@ describe("DiscoveryPage", () => {
       port: 22,
       username: "linyiyao",
       auth_type: "password",
-      sudo_mode: "same_password"
+      sudo_mode: "same_password",
+      reuse_allowed: true
     };
     const managedDevice = {
       id: "device-135",
@@ -222,9 +223,12 @@ describe("DiscoveryPage", () => {
     render(<DiscoveryPage devices={[managedDevice]} onSignedOut={vi.fn()} />);
     expect(await screen.findByText("已纳管 · 在线")).toBeInTheDocument();
     expect(screen.getByText("Agent 0.4.5")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "重新部署" }));
+    const redeploy = screen.getByRole("button", { name: "重新部署" });
+    redeploy.focus();
+    await user.click(redeploy);
 
     const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "关闭部署对话框" })).toHaveFocus();
     expect(within(dialog).getByText(/默认复用所选凭据/)).toBeInTheDocument();
     expect(within(dialog).getByLabelText("选择已保存凭据")).toHaveValue("credential-135");
     expect(within(dialog).getByLabelText("SSH 用户名")).toHaveValue("linyiyao");
@@ -263,7 +267,8 @@ describe("DiscoveryPage", () => {
       port: 22,
       username: "linyiyao",
       auth_type: "password",
-      sudo_mode: "same_password"
+      sudo_mode: "same_password",
+      reuse_allowed: true
     };
     vi.mocked(fetch).mockImplementation((input, init) => {
       const url = String(input);

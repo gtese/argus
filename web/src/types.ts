@@ -384,6 +384,7 @@ export type SavedCredential = {
   hostname?: string;
   address?: string;
   auth_type?: string;
+  reuse_allowed?: boolean;
   created_at?: string;
   rotated_at?: string;
   last_used_at?: string;

@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
 import { CloseIcon, KeyIcon, RefreshIcon, ServerIcon, ShieldIcon } from "./icons";
 import { isOnline } from "./normalize";
+import { useDialogFocus } from "./useDialogFocus";
 import type {
   DeploymentRecord,
   Device,
@@ -279,6 +280,29 @@ export function DiscoveryPage({
     } catch (cause) {
       if (!isSignedOut(cause, onSignedOut)) {
         setError(errorMessage(cause, "删除已保存凭据失败"));
+      }
+    }
+  }
+
+  async function setCredentialReuseScope(credential: SavedCredential) {
+    const allowed = !credential.reuse_allowed;
+    const reason = window.prompt(
+      allowed
+        ? "启用后，该凭据可在管理员逐次确认后用于其他已登记扫描主机。请输入启用原因（必填）："
+        : "请输入取消跨主机复用的原因（必填）："
+    )?.trim();
+    if (!reason) {
+      setError("变更凭据复用范围必须填写原因。");
+      return;
+    }
+    setError("");
+    try {
+      const updated = await api.setCredentialReuse(credential.id, allowed, reason);
+      setCredentials((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setNotice(allowed ? "已允许该凭据在逐次确认后跨主机复用，并写入审计。" : "已取消该凭据的跨主机复用范围。");
+    } catch (cause) {
+      if (!isSignedOut(cause, onSignedOut)) {
+        setError(errorMessage(cause, "更新凭据复用范围失败"));
       }
     }
   }
@@ -646,6 +670,7 @@ export function DiscoveryPage({
                   <th>标签</th>
                   <th>目标 / 用户</th>
                   <th>认证类型</th>
+                  <th>复用范围</th>
                   <th>最近使用</th>
                   <th>创建 / 轮换</th>
                   <th>操作</th>
@@ -653,7 +678,7 @@ export function DiscoveryPage({
               </thead>
               <tbody>
                 {credentials.length === 0 ? (
-                  <tr><td className="table-empty" colSpan={6}>尚无管理员主动保存的凭据。</td></tr>
+                  <tr><td className="table-empty" colSpan={7}>尚无管理员主动保存的凭据。</td></tr>
                 ) : credentials.map((credential) => (
                   <tr key={credential.id}>
                     <td><strong>{credential.label || "未命名凭据"}</strong></td>
@@ -662,12 +687,24 @@ export function DiscoveryPage({
                       <small>{credential.username || "—"} · SSH {credential.port || credential.ssh_port || 22}</small>
                     </td>
                     <td>{credential.auth_type === "private_key" ? "SSH 私钥" : "密码"}</td>
+                    <td>
+                      <span className={`status-pill ${credential.reuse_allowed ? "online" : "neutral"}`}>
+                        {credential.reuse_allowed ? "可显式复用" : "仅原主机"}
+                      </span>
+                    </td>
                     <td>{formatTime(credential.last_used_at)}</td>
                     <td>
                       {formatTime(credential.created_at)}
                       <small>轮换：{formatTime(credential.rotated_at)}</small>
                     </td>
                     <td className="action-cell">
+                      <button
+                        className="secondary-button compact"
+                        onClick={() => void setCredentialReuseScope(credential)}
+                        type="button"
+                      >
+                        {credential.reuse_allowed ? "取消复用" : "允许复用"}
+                      </button>
                       <button
                         className="secondary-button compact"
                         onClick={() => setRotateCredential(credential)}
@@ -746,6 +783,7 @@ function DeployDialog({
     () => credentials.filter((credential) => {
       const credentialHost = credential.host || credential.hostname || credential.address || "";
       return credentialHost !== hostAddress(host) &&
+        credential.reuse_allowed === true &&
         (credential.port || credential.ssh_port || 22) === Number(host.ssh_port || 22) &&
         Boolean(credential.username);
     }),
@@ -772,6 +810,7 @@ function DeployDialog({
   const [fingerprint, setFingerprint] = useState(fingerprintOf(host));
   const [confirmHostKey, setConfirmHostKey] = useState(false);
   const [saveCredential, setSaveCredential] = useState(false);
+  const [saveReusable, setSaveReusable] = useState(false);
   const [credentialLabel, setCredentialLabel] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -782,17 +821,12 @@ function DeployDialog({
     setKeyPassphrase("");
     setSudoPassword("");
   }, []);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) {
-        clearSecrets();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [clearSecrets, onClose, submitting]);
+  const dialogRef = useDialogFocus<HTMLElement>(true, () => {
+    if (!submitting) {
+      clearSecrets();
+      onClose();
+    }
+  });
 
   const expectedFingerprint = fingerprintOf(host);
   const fingerprintMatches =
@@ -840,6 +874,7 @@ function DeployDialog({
         host_key_fingerprint: fingerprint.trim(),
         confirm_host_key: true,
         save_credential: credentialMode === "temporary" && saveCredential,
+        save_reusable: credentialMode === "temporary" && saveCredential && saveReusable,
         label: credentialMode === "temporary" && saveCredential ? credentialLabel.trim() : undefined
       });
       const deployment = "deployment" in result && result.deployment
@@ -863,7 +898,9 @@ function DeployDialog({
         aria-labelledby="deploy-dialog-title"
         aria-modal="true"
         className="modal-card discovery-modal"
+        ref={dialogRef}
         role="dialog"
+        tabIndex={-1}
       >
         <button aria-label="关闭部署对话框" className="modal-close" onClick={() => { clearSecrets(); onClose(); }} type="button">
           <CloseIcon />
@@ -1156,15 +1193,25 @@ function DeployDialog({
               默认只在内存中使用。勾选后，凭据以信封加密保存；界面永不显示或导出，使用、轮换和删除都会写入审计。
             </p>
             {saveCredential ? (
-              <label className="field">
-                <span>凭据标签</span>
-                <input
-                  aria-label="凭据标签"
-                  onChange={(event) => setCredentialLabel(event.target.value)}
-                  placeholder="例如：机房 Rocky 批量部署管理员"
-                  value={credentialLabel}
-                />
-              </label>
+              <>
+                <label className="field">
+                  <span>凭据标签</span>
+                  <input
+                    aria-label="凭据标签"
+                    onChange={(event) => setCredentialLabel(event.target.value)}
+                    placeholder="例如：机房 Rocky 批量部署管理员"
+                    value={credentialLabel}
+                  />
+                </label>
+                <label className="check-row">
+                  <input
+                    checked={saveReusable}
+                    onChange={(event) => setSaveReusable(event.target.checked)}
+                    type="checkbox"
+                  />
+                  <span>允许以后在逐次确认和审计后显式复用到其他已登记主机</span>
+                </label>
+              </>
             ) : null}
           </div> : null}
 
@@ -1217,6 +1264,7 @@ function RotateCredentialDialog({
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const dialogRef = useDialogFocus<HTMLElement>(true, onClose);
 
   const clear = () => {
     setPassword("");
@@ -1258,7 +1306,7 @@ function RotateCredentialDialog({
 
   return (
     <div className="modal-backdrop" role="presentation">
-      <section aria-labelledby="rotate-dialog-title" aria-modal="true" className="modal-card discovery-modal" role="dialog">
+      <section aria-labelledby="rotate-dialog-title" aria-modal="true" className="modal-card discovery-modal" ref={dialogRef} role="dialog" tabIndex={-1}>
         <button aria-label="关闭轮换对话框" className="modal-close" onClick={() => { clear(); onClose(); }} type="button">
           <CloseIcon />
         </button>

@@ -143,6 +143,11 @@ record.
   job's memory and are cleared when the job returns.
 - Saved credentials are bound to credential ID as AES-GCM additional data.
   API responses expose metadata only. Rotation, use, and deletion are audited.
+- Saved credentials default to their original host. Cross-host reuse requires
+  a persistent `reuse_allowed` authorization on the credential, an explicit
+  per-deployment confirmation, the same username and port, a target inside the
+  registered scan scope, and a successful mandatory audit write before the
+  deployment can start.
 - `ARGUS_RELEASE_DIR` must contain `manifest.json`, `manifest.sig`,
   `argus-agent`, `argus-agent.service`, and `tri.local_ca.crt`.
   `ARGUS_RELEASE_PUBLIC_KEY` is the 32-byte Ed25519 key used to verify the

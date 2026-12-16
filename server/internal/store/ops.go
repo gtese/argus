@@ -40,6 +40,7 @@ type SavedCredential struct {
 	Username         string     `json:"username"`
 	AuthType         string     `json:"auth_type"`
 	SudoMode         string     `json:"sudo_mode"`
+	ReuseAllowed     bool       `json:"reuse_allowed"`
 	SecretCiphertext []byte     `json:"-"`
 	SecretNonce      []byte     `json:"-"`
 	SudoCiphertext   []byte     `json:"-"`
@@ -83,6 +84,7 @@ type OpsStore interface {
 	ListCredentials(context.Context, int) ([]SavedCredential, error)
 	RotateCredential(context.Context, SavedCredential) error
 	MarkCredentialUsed(context.Context, string, time.Time) error
+	SetCredentialReuseAllowed(context.Context, string, bool, time.Time) (SavedCredential, error)
 	DeleteCredential(context.Context, string) error
 	CreateDeployment(context.Context, DeploymentJob) error
 	UpdateDeployment(context.Context, DeploymentJob) error
@@ -225,6 +227,18 @@ func (m *MemoryOps) MarkCredentialUsed(_ context.Context, id string, at time.Tim
 	c.LastUsedAt = &at
 	m.credentials[id] = c
 	return nil
+}
+
+func (m *MemoryOps) SetCredentialReuseAllowed(_ context.Context, id string, allowed bool, _ time.Time) (SavedCredential, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.credentials[id]
+	if !ok {
+		return SavedCredential{}, ErrNotFound
+	}
+	c.ReuseAllowed = allowed
+	m.credentials[id] = c
+	return c, nil
 }
 func (m *MemoryOps) DeleteCredential(_ context.Context, id string) error {
 	m.mu.Lock()

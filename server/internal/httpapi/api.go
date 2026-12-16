@@ -108,6 +108,7 @@ func NewAdminHandler(service Service) http.Handler {
 	mux.HandleFunc("GET /api/v1/credentials", s.requireSession(s.listCredentials))
 	mux.HandleFunc("DELETE /api/v1/credentials/{id}", s.requireSession(s.deleteCredential))
 	mux.HandleFunc("POST /api/v1/credentials/{id}/rotate", s.requireSession(s.rotateCredential))
+	mux.HandleFunc("POST /api/v1/credentials/{id}/reuse", s.requireSession(s.setCredentialReuse))
 	mux.HandleFunc("POST /api/v1/deployments", s.requireSession(s.createDeployment))
 	mux.HandleFunc("GET /api/v1/deployments", s.requireSession(s.listDeployments))
 	mux.HandleFunc("GET /api/v1/deployments/{id}", s.requireSession(s.getDeployment))
@@ -189,7 +190,12 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admin, err := s.Store.GetLocalAdmin(r.Context(), strings.TrimSpace(request.Username))
-	if err != nil || !auth.VerifyPassword(admin.PasswordHash, request.Password) {
+	storedHash := auth.DummyPasswordHash
+	if err == nil {
+		storedHash = admin.PasswordHash
+	}
+	passwordOK := auth.VerifyPassword(storedHash, request.Password)
+	if err != nil || !passwordOK {
 		s.limiter.fail(key, s.Now())
 		s.audit(r.Context(), request.Username, "auth.login", "", "denied", nil)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
@@ -1017,6 +1023,10 @@ func randomUUID() (string, error) {
 }
 
 func (s *server) audit(ctx context.Context, actor, action, target, result string, details map[string]any) {
+	_ = s.writeAudit(ctx, actor, action, target, result, details)
+}
+
+func (s *server) writeAudit(ctx context.Context, actor, action, target, result string, details map[string]any) error {
 	merged := make(map[string]any, len(details)+2)
 	for key, value := range details {
 		merged[key] = value
@@ -1027,7 +1037,7 @@ func (s *server) audit(ctx context.Context, actor, action, target, result string
 	if subject, ok := ctx.Value(subjectKey).(string); ok && subject != "" {
 		merged["auth_subject"] = subject
 	}
-	_ = s.Store.WriteAudit(ctx, store.AuditRecord{
+	return s.Store.WriteAudit(ctx, store.AuditRecord{
 		Actor: actor, Action: action, Target: target, Result: result,
 		OccurredAt: s.Now(), Details: merged,
 	})
@@ -1055,7 +1065,14 @@ func readOptionalJSON(w http.ResponseWriter, r *http.Request, limit int64, dst a
 	if errors.Is(err, io.EOF) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("multiple JSON values")
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -1082,13 +1099,15 @@ func clientKey(r *http.Request) string {
 }
 
 type loginLimiter struct {
-	mu      sync.Mutex
-	entries map[string]loginAttempt
+	mu        sync.Mutex
+	entries   map[string]loginAttempt
+	nextPrune time.Time
 }
 
 type loginAttempt struct {
 	failures     int
 	blockedUntil time.Time
+	lastSeen     time.Time
 }
 
 func newLoginLimiter() *loginLimiter {
@@ -1098,6 +1117,7 @@ func newLoginLimiter() *loginLimiter {
 func (l *loginLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.pruneLocked(now)
 	return !l.entries[key].blockedUntil.After(now)
 }
 
@@ -1105,12 +1125,38 @@ func (l *loginLimiter) fail(key string, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry := l.entries[key]
+	entry.lastSeen = now
 	entry.failures++
 	if entry.failures >= 5 {
 		entry.blockedUntil = now.Add(5 * time.Minute)
 		entry.failures = 0
 	}
 	l.entries[key] = entry
+}
+
+func (l *loginLimiter) pruneLocked(now time.Time) {
+	if len(l.entries) < 2048 || (now.Before(l.nextPrune) && len(l.entries) <= 4096) {
+		return
+	}
+	l.nextPrune = now.Add(time.Minute)
+	for key, entry := range l.entries {
+		if now.Sub(entry.lastSeen) > 15*time.Minute && !entry.blockedUntil.After(now) {
+			delete(l.entries, key)
+		}
+	}
+	if len(l.entries) <= 4096 {
+		return
+	}
+	keys := make([]string, 0, len(l.entries))
+	for key := range l.entries {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return l.entries[keys[i]].lastSeen.Before(l.entries[keys[j]].lastSeen)
+	})
+	for _, key := range keys[:len(keys)-4096] {
+		delete(l.entries, key)
+	}
 }
 
 func (l *loginLimiter) succeed(key string) {
@@ -1120,10 +1166,11 @@ func (l *loginLimiter) succeed(key string) {
 }
 
 type windowLimiter struct {
-	mu      sync.Mutex
-	limit   int
-	window  time.Duration
-	entries map[string]windowEntry
+	mu        sync.Mutex
+	limit     int
+	window    time.Duration
+	entries   map[string]windowEntry
+	nextPrune time.Time
 }
 
 type windowEntry struct {
@@ -1138,6 +1185,7 @@ func newWindowLimiter(limit int, window time.Duration) *windowLimiter {
 func (l *windowLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.pruneLocked(now)
 	entry := l.entries[key]
 	if entry.start.IsZero() || now.Sub(entry.start) >= l.window {
 		entry = windowEntry{start: now}
@@ -1148,4 +1196,29 @@ func (l *windowLimiter) allow(key string, now time.Time) bool {
 	entry.count++
 	l.entries[key] = entry
 	return true
+}
+
+func (l *windowLimiter) pruneLocked(now time.Time) {
+	if len(l.entries) < 2048 || (now.Before(l.nextPrune) && len(l.entries) <= 4096) {
+		return
+	}
+	l.nextPrune = now.Add(time.Minute)
+	for key, entry := range l.entries {
+		if now.Sub(entry.start) >= l.window {
+			delete(l.entries, key)
+		}
+	}
+	if len(l.entries) <= 4096 {
+		return
+	}
+	keys := make([]string, 0, len(l.entries))
+	for key := range l.entries {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return l.entries[keys[i]].start.Before(l.entries[keys[j]].start)
+	})
+	for _, key := range keys[:len(keys)-4096] {
+		delete(l.entries, key)
+	}
 }

@@ -115,9 +115,9 @@ func (s *Postgres) LatestScannedHost(ctx context.Context, address string) (ScanH
 
 func (s *Postgres) CreateCredential(ctx context.Context, c SavedCredential) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO saved_credentials
-		(id,label,host,port,username,auth_type,sudo_mode,secret_ciphertext,secret_nonce,sudo_ciphertext,sudo_nonce,created_by,created_at,rotated_at,last_used_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-		c.ID, c.Label, c.Host, c.Port, c.Username, c.AuthType, c.SudoMode, c.SecretCiphertext, c.SecretNonce, c.SudoCiphertext, c.SudoNonce, c.CreatedBy, c.CreatedAt, c.RotatedAt, c.LastUsedAt)
+		(id,label,host,port,username,auth_type,sudo_mode,reuse_allowed,secret_ciphertext,secret_nonce,sudo_ciphertext,sudo_nonce,created_by,created_at,rotated_at,last_used_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+		c.ID, c.Label, c.Host, c.Port, c.Username, c.AuthType, c.SudoMode, c.ReuseAllowed, c.SecretCiphertext, c.SecretNonce, c.SudoCiphertext, c.SudoNonce, c.CreatedBy, c.CreatedAt, c.RotatedAt, c.LastUsedAt)
 	if isUniqueViolation(err) {
 		return ErrConflict
 	}
@@ -126,7 +126,7 @@ func (s *Postgres) CreateCredential(ctx context.Context, c SavedCredential) erro
 
 func credentialScan(row pgx.Row) (SavedCredential, error) {
 	var c SavedCredential
-	err := row.Scan(&c.ID, &c.Label, &c.Host, &c.Port, &c.Username, &c.AuthType, &c.SudoMode, &c.SecretCiphertext, &c.SecretNonce, &c.SudoCiphertext, &c.SudoNonce, &c.CreatedBy, &c.CreatedAt, &c.RotatedAt, &c.LastUsedAt)
+	err := row.Scan(&c.ID, &c.Label, &c.Host, &c.Port, &c.Username, &c.AuthType, &c.SudoMode, &c.ReuseAllowed, &c.SecretCiphertext, &c.SecretNonce, &c.SudoCiphertext, &c.SudoNonce, &c.CreatedBy, &c.CreatedAt, &c.RotatedAt, &c.LastUsedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedCredential{}, ErrNotFound
 	}
@@ -134,11 +134,11 @@ func credentialScan(row pgx.Row) (SavedCredential, error) {
 }
 
 func (s *Postgres) GetCredential(ctx context.Context, id string) (SavedCredential, error) {
-	return credentialScan(s.pool.QueryRow(ctx, `SELECT id::text,label,host(host),port,username,auth_type,sudo_mode,secret_ciphertext,secret_nonce,sudo_ciphertext,sudo_nonce,created_by,created_at,rotated_at,last_used_at FROM saved_credentials WHERE id=$1`, id))
+	return credentialScan(s.pool.QueryRow(ctx, `SELECT id::text,label,host(host),port,username,auth_type,sudo_mode,reuse_allowed,secret_ciphertext,secret_nonce,sudo_ciphertext,sudo_nonce,created_by,created_at,rotated_at,last_used_at FROM saved_credentials WHERE id=$1`, id))
 }
 
 func (s *Postgres) ListCredentials(ctx context.Context, limit int) ([]SavedCredential, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id::text,label,host(host),port,username,auth_type,sudo_mode,secret_ciphertext,secret_nonce,sudo_ciphertext,sudo_nonce,created_by,created_at,rotated_at,last_used_at FROM saved_credentials ORDER BY created_at DESC LIMIT $1`, limit)
+	rows, err := s.pool.Query(ctx, `SELECT id::text,label,host(host),port,username,auth_type,sudo_mode,reuse_allowed,secret_ciphertext,secret_nonce,sudo_ciphertext,sudo_nonce,created_by,created_at,rotated_at,last_used_at FROM saved_credentials ORDER BY created_at DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +175,17 @@ func (s *Postgres) MarkCredentialUsed(ctx context.Context, id string, at time.Ti
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Postgres) SetCredentialReuseAllowed(ctx context.Context, id string, allowed bool, _ time.Time) (SavedCredential, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE saved_credentials SET reuse_allowed=$2 WHERE id=$1`, id, allowed)
+	if err != nil {
+		return SavedCredential{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return SavedCredential{}, ErrNotFound
+	}
+	return s.GetCredential(ctx, id)
 }
 
 func (s *Postgres) DeleteCredential(ctx context.Context, id string) error {

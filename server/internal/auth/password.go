@@ -16,6 +16,9 @@ const (
 	argonTime    = 3
 	argonThreads = 2
 	argonKeyLen  = 32
+	// DummyPasswordHash is a valid Argon2id encoding used to equalize local
+	// login timing when the requested administrator does not exist.
+	DummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=2$c2FsdA$aGFzaA"
 )
 
 func HashPassword(password string) (string, error) {

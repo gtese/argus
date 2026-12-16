@@ -69,8 +69,12 @@ func Classify(event v1.Event, destinationClass string) Classification {
 	}
 
 	kernel := isKernelThread(basename, cgroup)
-	argus := isArgusService(cgroup, basename)
-	zabbix := isZabbixService(cgroup, basename)
+	rawExecutable := ""
+	if event.Process != nil {
+		rawExecutable = strings.TrimSpace(event.Process.Executable)
+	}
+	argus := isArgusService(cgroup, rawExecutable)
+	zabbix := isZabbixService(cgroup, rawExecutable)
 	humanSession := isHumanSessionCgroup(cgroup)
 
 	actorType := ActorHuman
@@ -95,9 +99,6 @@ func Classify(event v1.Event, destinationClass string) Classification {
 		origin = OriginKernel
 	case actorType != ActorHuman:
 		origin = OriginSystem
-	case event.Actor != nil && strings.EqualFold(event.Actor.Username, "zabbix"):
-		origin = OriginZabbix
-		actorType = ActorService
 	}
 
 	// Exit records currently carry no exit code and duplicate process.exec.
@@ -116,9 +117,6 @@ func Classify(event v1.Event, destinationClass string) Classification {
 	if actorType != ActorHuman && basename == "" && event.Kind == v1.EventKindProcessExec {
 		return Classification{origin, actorType, RelevanceOperations}
 	}
-	if origin == OriginArgus && knownArgusInventoryCommand(event, basename) {
-		return Classification{OriginArgus, ActorService, RelevanceOperations}
-	}
 	if zabbix {
 		if event.Kind == v1.EventKindProcessExec {
 			return Classification{OriginZabbix, ActorService, RelevanceOperations}
@@ -128,11 +126,16 @@ func Classify(event v1.Event, destinationClass string) Classification {
 		}
 	}
 	if event.Actor != nil && strings.EqualFold(event.Actor.Username, "zabbix") &&
-		event.Kind == v1.EventKindProcessExec {
+		cgroup == "" && !humanSession && event.Kind == v1.EventKindProcessExec &&
+		knownZabbixCommand(event, basename) {
 		return Classification{OriginZabbix, ActorService, RelevanceOperations}
 	}
-	if knownArgusInventoryCommand(event, basename) && (event.Actor == nil || event.Actor.UID == 0) {
+	if event.Actor != nil && event.Actor.UID == 0 && !humanSession &&
+		historicalOperationalCgroup(cgroup) && knownArgusInventoryCommand(event, basename) {
 		return Classification{OriginArgus, ActorService, RelevanceOperations}
+	}
+	if event.Kind == v1.EventKindProcessExec && humanSession && event.Actor != nil && event.Actor.UID == 0 {
+		return Classification{OriginHuman, ActorHuman, RelevanceAudit}
 	}
 	if event.Kind == v1.EventKindProcessExec && !highRiskProcess(event, basename) {
 		return Classification{origin, actorType, RelevanceOperations}
@@ -159,6 +162,14 @@ func Classify(event v1.Event, destinationClass string) Classification {
 }
 
 func highRiskProcess(event v1.Event, basename string) bool {
+	if event.Process != nil {
+		executable := strings.ToLower(strings.TrimSpace(event.Process.Executable))
+		for _, prefix := range []string{"/tmp/", "/var/tmp/", "/dev/shm/"} {
+			if strings.HasPrefix(executable, prefix) {
+				return true
+			}
+		}
+	}
 	if basename == "git" {
 		if event.Process == nil {
 			return false
@@ -227,14 +238,26 @@ func isKernelThread(name, cgroup string) bool {
 }
 
 func isArgusService(cgroup, executable string) bool {
-	return strings.Contains(cgroup, "argus-agent.service") ||
-		strings.HasPrefix(strings.ToLower(executable), "argus-agent")
+	cgroup = strings.ToLower(strings.TrimSpace(cgroup))
+	if cgroup != "" {
+		return strings.HasSuffix(cgroup, "/argus-agent.service") ||
+			strings.HasSuffix(cgroup, ":argus-agent.service")
+	}
+	return strings.EqualFold(strings.TrimSpace(executable), "/usr/local/bin/argus-agent")
 }
 
 func isZabbixService(cgroup, executable string) bool {
-	return strings.Contains(cgroup, "zabbix-agent") ||
-		strings.Contains(executable, "zabbix_agent") ||
-		strings.Contains(executable, "zabbix-agent")
+	cgroup = strings.ToLower(strings.TrimSpace(cgroup))
+	if cgroup != "" {
+		return strings.Contains(cgroup, "/zabbix-agent") ||
+			strings.Contains(cgroup, ":zabbix-agent")
+	}
+	switch strings.ToLower(strings.TrimSpace(executable)) {
+	case "/usr/sbin/zabbix_agentd", "/usr/sbin/zabbix_agent2", "/usr/bin/zabbix_agentd", "/usr/bin/zabbix_agent2":
+		return true
+	default:
+		return false
+	}
 }
 
 func isHumanSessionCgroup(cgroup string) bool {
@@ -242,6 +265,29 @@ func isHumanSessionCgroup(cgroup string) bool {
 		strings.Contains(cgroup, "/user@") ||
 		strings.Contains(cgroup, "/session-") ||
 		strings.Contains(cgroup, "/init.scope/session-")
+}
+
+func historicalOperationalCgroup(cgroup string) bool {
+	cgroup = strings.ToLower(strings.TrimSpace(cgroup))
+	return cgroup == "" || cgroup == "/" || cgroup == "0::/" ||
+		strings.Contains(cgroup, "/system.slice/") ||
+		strings.Contains(cgroup, ":system.slice/")
+}
+
+func knownZabbixCommand(event v1.Event, basename string) bool {
+	if event.Process == nil {
+		return false
+	}
+	if basename == "zabbix_agentd" || basename == "zabbix_agent2" {
+		return true
+	}
+	if basename != "bash" && basename != "sh" {
+		return false
+	}
+	args := strings.ToLower(strings.Join(event.Process.Args, " "))
+	return strings.Contains(args, "who | wc") ||
+		strings.Contains(args, "zabbix_agent") ||
+		strings.Contains(args, "system.run")
 }
 
 func knownArgusInventoryCommand(event v1.Event, basename string) bool {

@@ -67,6 +67,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{11, "migrations/0011_ip_intelligence.sql"},
 		{12, "migrations/0012_device_inventory.sql"},
 		{13, "migrations/0013_event_policy.sql"},
+		{14, "migrations/0014_review_hardening.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool

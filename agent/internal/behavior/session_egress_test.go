@@ -170,10 +170,15 @@ func TestShortFileTransferLeavesConfirmedProcessHint(t *testing.T) {
 		key:     procKey{pid: 4101, start: 2},
 		process: v1.Process{PID: 4101, PPID: 4100, Executable: "/usr/bin/scp"},
 	}
+	polls := 0
 	collector := NewLinuxCollector(LinuxOptions{
 		SessionEgress: true,
 		SessionSource: func(context.Context) ([]byte, error) {
-			return []byte(sessionSSFixture), nil
+			polls++
+			if polls == 1 {
+				return []byte(sessionSSFixture), nil
+			}
+			return []byte(strings.Replace(sessionSSFixture, "bytes_sent:2529", "bytes_sent:3000", 1)), nil
 		},
 		Now: func() time.Time { return now },
 	})
@@ -186,6 +191,10 @@ func TestShortFileTransferLeavesConfirmedProcessHint(t *testing.T) {
 		records[0].Attributes["transfer_process"] != "scp" ||
 		records[0].Attributes["file_transfer_confirmed"] != "true" {
 		t.Fatalf("short transfer hint was not retained: records=%#v reasons=%v", records, reasons)
+	}
+	after, reasons := collector.pollRemoteSessions(context.Background(), now.Add(time.Minute), nil)
+	if len(reasons) != 0 || len(after) != 0 {
+		t.Fatalf("one-shot transfer hint attributed later terminal traffic: records=%#v reasons=%v", after, reasons)
 	}
 }
 

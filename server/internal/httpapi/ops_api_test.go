@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -22,6 +23,14 @@ type recordingDeployer struct {
 	mu       sync.Mutex
 	captured []byte
 	err      error
+}
+
+type auditFailingStore struct {
+	store.Store
+}
+
+func (auditFailingStore) WriteAudit(context.Context, store.AuditRecord) error {
+	return errors.New("audit storage unavailable")
 }
 
 func (d *recordingDeployer) Deploy(_ context.Context, _ store.DeploymentJob, credential delivery.Credential, _ string) (string, error) {
@@ -198,7 +207,8 @@ func TestDeploymentRequiresExplicitConfirmationToReuseCredentialOnAnotherHost(t 
 		ID: credentialID, Label: "linyiyao", Host: "172.16.50.132", Port: 22,
 		Username: "linyiyao", AuthType: "password", SudoMode: "same_password",
 		SecretCiphertext: ciphertext, SecretNonce: nonce,
-		CreatedBy: "admin", CreatedAt: env.now,
+		ReuseAllowed: true,
+		CreatedBy:    "admin", CreatedAt: env.now,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +257,82 @@ func TestDeploymentRequiresExplicitConfirmationToReuseCredentialOnAnotherHost(t 
 	}
 	if !audited {
 		t.Fatal("cross-host credential reuse was not recorded in administrative audit")
+	}
+}
+
+func TestDeploymentDoesNotStartWhenAuditCannotBeRecorded(t *testing.T) {
+	env, ops, deployer := newOpsTestEnv(t)
+	cookie := env.login(t)
+	host, fingerprint := seedScannedHost(t, ops)
+	credentialID := "0190f5be-6c00-7000-8000-000000000206"
+	ciphertext, nonce, err := env.service.Vault.Encrypt(credentialID, []byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.CreateCredential(context.Background(), store.SavedCredential{
+		ID: credentialID, Host: "172.16.50.132", Port: 22, Username: "linyiyao",
+		AuthType: "password", SudoMode: "same_password", SecretCiphertext: ciphertext, SecretNonce: nonce,
+		ReuseAllowed: true,
+		CreatedAt:    env.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.service.Store = auditFailingStore{Store: env.store}
+	env.admin = NewAdminHandler(env.service)
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/deployments", map[string]any{
+		"host": host, "port": 22, "username": "linyiyao", "sudo_mode": "same_password",
+		"credential_id": credentialID, "allow_credential_reuse": true,
+		"host_key_fingerprint": fingerprint, "confirm_host_key": true, "save_credential": false,
+	}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("audit failure deployment status = %d", resp.StatusCode)
+	}
+	time.Sleep(30 * time.Millisecond)
+	deployer.mu.Lock()
+	captured := len(deployer.captured)
+	deployer.mu.Unlock()
+	if captured != 0 {
+		t.Fatal("deployer started even though the mandatory audit record failed")
+	}
+	jobs, err := ops.ListDeployments(context.Background(), 10)
+	if err != nil || len(jobs) != 1 || jobs[0].Status != "failed" {
+		t.Fatalf("failed deployment record = %#v, %v", jobs, err)
+	}
+}
+
+func TestCredentialReuseScopeRequiresReasonAndIsAudited(t *testing.T) {
+	env, ops, _ := newOpsTestEnv(t)
+	cookie := env.login(t)
+	credentialID := "0190f5be-6c00-7000-8000-000000000207"
+	if err := ops.CreateCredential(context.Background(), store.SavedCredential{
+		ID: credentialID, Host: "172.16.50.132", Port: 22, Username: "linyiyao",
+		AuthType: "password", SudoMode: "same_password", CreatedAt: env.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := perform(t, env.admin, http.MethodPost, "/api/v1/credentials/"+credentialID+"/reuse", map[string]any{
+		"allowed": true,
+	}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("reuse scope without reason status = %d", resp.StatusCode)
+	}
+	resp = perform(t, env.admin, http.MethodPost, "/api/v1/credentials/"+credentialID+"/reuse", map[string]any{
+		"allowed": true, "reason": "approved fleet rollout",
+	}, map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enable reuse scope status = %d", resp.StatusCode)
+	}
+	saved, err := ops.GetCredential(context.Background(), credentialID)
+	if err != nil || !saved.ReuseAllowed {
+		t.Fatalf("credential reuse scope = %#v, %v", saved, err)
+	}
+	var audited bool
+	for _, audit := range env.store.Audits() {
+		audited = audited || audit.Action == "credential.reuse_scope" && audit.Target == credentialID &&
+			audit.Details["reuse_allowed"] == true && audit.Details["reason"] == "approved fleet rollout"
+	}
+	if !audited {
+		t.Fatal("credential reuse scope change was not audited")
 	}
 }
 

@@ -341,6 +341,7 @@ export const api = {
     label?: string;
     credential_id?: string;
     allow_credential_reuse?: boolean;
+    save_reusable?: boolean;
   }) =>
     request<DeploymentRecord | { deployment?: DeploymentRecord }>(
       "/api/v1/deployments",
@@ -376,5 +377,11 @@ export const api = {
     request<SavedCredential>(`/api/v1/credentials/${encodeURIComponent(id)}/rotate`, {
       method: "POST",
       body: JSON.stringify(input)
+    }),
+
+  setCredentialReuse: (id: string, allowed: boolean, reason: string) =>
+    request<SavedCredential>(`/api/v1/credentials/${encodeURIComponent(id)}/reuse`, {
+      method: "POST",
+      body: JSON.stringify({ allowed, reason })
     })
 };

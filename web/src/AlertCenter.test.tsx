@@ -186,4 +186,33 @@ describe("security alert center", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "告警证据" })).not.toBeInTheDocument());
     expect(opener).toHaveFocus();
   });
+
+  it("keeps confirmed file-transfer evidence visible in the alert drawer", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      alerts: [{
+        ...alerts[1],
+        kind: "remote_session_egress",
+        title: "File transfer returned through remote SSH session",
+        message: "2.1 MiB returned during a transfer confirmed by sftp-server",
+        evidence: {
+          protocol: "ssh",
+          session_id: "session-confirmed-1",
+          bytes_out_delta: 2202009,
+          bytes_out_total: 4404019,
+          audit_level: "file_transfer_confirmed",
+          file_transfer_confirmed: true,
+          transfer_process: "sftp-server",
+          content_visibility: "unsupported",
+          raw_body: "MUST-NOT-LEAK"
+        }
+      }]
+    }));
+    const user = userEvent.setup();
+    render(<AlertsPage devices={[device]} onSignedOut={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "查看证据" }));
+    const drawer = screen.getByRole("dialog", { name: "告警证据" });
+    expect(within(drawer).getByText("已确认 · sftp-server")).toBeInTheDocument();
+    expect(within(drawer).getByText("2.1 MiB")).toBeInTheDocument();
+    expect(within(drawer).queryByText("MUST-NOT-LEAK")).not.toBeInTheDocument();
+  });
 });

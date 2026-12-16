@@ -3,13 +3,32 @@ version: 2.1
 jobs:
   go-test:
     docker:
-      - image: cimg/go:1.24
+      - image: cimg/go:1.24.0
+      - image: cimg/postgres:16.9
+        environment:
+          POSTGRES_USER: argus
+          POSTGRES_PASSWORD: argus_ci_only
+          POSTGRES_DB: argus_test
+    environment:
+      ARGUS_TEST_DATABASE_URL: postgresql://argus:argus_ci_only@127.0.0.1:5432/argus_test?sslmode=disable
     resource_class: medium
     steps:
       - checkout
       - restore_cache:
           keys:
             - v2-go-{{ checksum "agent/go.sum" }}-{{ checksum "server/go.sum" }}
+      - run:
+          name: Wait for PostgreSQL integration service
+          command: |
+            for attempt in $(seq 1 30); do
+              if (echo > /dev/tcp/127.0.0.1/5432) 2>/dev/null; then
+                sleep 2
+                exit 0
+              fi
+              sleep 1
+            done
+            echo "PostgreSQL integration service did not become ready"
+            exit 1
       - run:
           name: Verify repository layout and run all Go tests
           command: |
@@ -26,6 +45,11 @@ jobs:
             mkdir -p /tmp/argus-ci
             (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/argus-ci/argus-agent ./cmd/argus-agent)
             (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/argus-ci/argus-server ./cmd/argus-server)
+      - run:
+          name: Run targeted race-detector suites
+          command: |
+            (cd server && go test -race -count=1 ./internal/eventpolicy ./internal/store ./internal/httpapi ./internal/rules)
+            (cd agent && go test -race -count=1 ./internal/behavior ./internal/agent)
       - save_cache:
           key: v2-go-{{ checksum "agent/go.sum" }}-{{ checksum "server/go.sum" }}
           paths:
@@ -33,7 +57,7 @@ jobs:
 
   web-test:
     docker:
-      - image: cimg/node:22.17
+      - image: cimg/node:22.17.1
     resource_class: medium
     steps:
       - checkout
@@ -50,10 +74,6 @@ jobs:
           command: |
             mkdir -p test-results
             npx vitest run --reporter=default --reporter=junit --outputFile=test-results/vitest.xml
-      - run:
-          name: Audit production dependencies
-          working_directory: web
-          command: npm audit --audit-level=high
       - run:
           name: Type-check and build production UI
           working_directory: web

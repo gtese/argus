@@ -69,7 +69,7 @@ func upsertDeviceInventoryTx(
 			attributes=EXCLUDED.attributes,
 			collected_at=EXCLUDED.collected_at,
 			received_at=EXCLUDED.received_at
-		WHERE EXCLUDED.collected_at >= device_inventory.collected_at`,
+		WHERE EXCLUDED.received_at >= device_inventory.received_at`,
 		deviceID, string(event.Kind), string(attributes), event.CollectedAt, receivedAt)
 	return err
 }
