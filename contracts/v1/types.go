@@ -51,10 +51,11 @@ type Host struct {
 }
 
 type Actor struct {
-	UID       uint32 `json:"uid"`
-	EUID      uint32 `json:"euid"`
-	Username  string `json:"username"`
-	SessionID string `json:"session_id,omitempty"`
+	UID           uint32 `json:"uid"`
+	EUID          uint32 `json:"euid"`
+	Username      string `json:"username"`
+	AccountSource string `json:"account_source,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
 }
 
 type Process struct {
