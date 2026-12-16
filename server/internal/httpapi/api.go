@@ -564,6 +564,7 @@ func (s *server) listAlerts(w http.ResponseWriter, r *http.Request, _ string) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not list alerts")
 		return
 	}
+	s.enrichAlertAccounts(r.Context(), page.Alerts)
 	if devices, deviceErr := s.Store.ListDevices(r.Context()); deviceErr == nil {
 		names := make(map[string]string, len(devices))
 		for _, device := range devices {

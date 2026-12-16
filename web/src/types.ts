@@ -173,6 +173,7 @@ export type AlertRecord = {
   hostname?: string;
   account?: string;
   actor?: string;
+  actor_account_source?: "local" | "ad" | "nss" | "unknown" | "";
   process?: string;
   destination?: string;
   destination_ip?: string;

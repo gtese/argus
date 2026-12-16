@@ -95,6 +95,21 @@ func TestAccountDirectoryAPIStoresResolvedLocalAndADAccounts(t *testing.T) {
 		t.Fatalf("local accounts = %#v", listed.Accounts)
 	}
 
+	seedAlertForCenter(t, env, store.Alert{
+		Kind: "external_destination", Severity: "high", Title: "External destination observed",
+		DeviceID: device.deviceID, Actor: "uid:1423602104", DestinationIP: "199.232.161.91",
+	}, env.now)
+	resp = perform(t, env.admin, http.MethodGet, "/api/v1/alerts?status=all", nil,
+		map[string]string{"Cookie": device.cookie})
+	var alerts store.AlertPage
+	if err := json.NewDecoder(resp.Body).Decode(&alerts); err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts.Alerts) != 1 || alerts.Alerts[0].Actor != "linyiyao" ||
+		alerts.Alerts[0].ActorAccountSource != store.AccountSourceAD {
+		t.Fatalf("resolved alert actor = %#v", alerts.Alerts)
+	}
+
 	for _, target := range []string{
 		"/api/v1/accounts?source=domain-controller",
 		"/api/v1/accounts?device_id=not-a-uuid",

@@ -29,6 +29,7 @@ const alerts = [
     message: "firefox connected to 199.232.161.91:443",
     device_id: "device-135",
     actor: "linyiyao",
+    actor_account_source: "ad",
     process: "/usr/lib64/firefox/firefox",
     program_name: "firefox",
     destination_ip: "199.232.161.91",
@@ -101,6 +102,7 @@ describe("security alert center", () => {
     render(<AlertsPage devices={[device]} onSignedOut={vi.fn()} />);
 
     expect(await screen.findByText("External destination observed")).toBeInTheDocument();
+    expect(screen.getByText("账号：linyiyao（AD）")).toBeInTheDocument();
     expect(screen.getByLabelText("告警态势摘要")).toHaveTextContent("未处理告警2");
     expect(screen.getByLabelText("告警态势摘要")).toHaveTextContent("涉及资产2");
     expect(screen.queryByText("RAW-BODY")).not.toBeInTheDocument();

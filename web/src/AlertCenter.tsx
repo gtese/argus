@@ -61,6 +61,17 @@ const statusLabels: Record<AlertStatus, string> = {
   closed: "已关闭"
 };
 
+function displayAccount(alert: AlertRecord) {
+  if (!alert.account) return "—";
+  const sourceLabels: Record<string, string> = {
+    local: "本地",
+    ad: "AD",
+    nss: "NSS"
+  };
+  const source = sourceLabels[alert.actor_account_source || ""];
+  return source ? `${alert.account}（${source}）` : alert.account;
+}
+
 type TimeRange = "all" | "24h" | "7d" | "30d";
 
 function displayTime(value?: string) {
@@ -688,7 +699,7 @@ export function AlertsPage({
                       <p>{alert.summary}</p>
                       <div className="alert-meta">
                         <span>服务器：{alert.hostname || alert.device_id?.slice(0, 8) || "未知"}</span>
-                        <span>账号：{alert.account || "—"}</span>
+                        <span>账号：{displayAccount(alert)}</span>
                         <span>进程：{alert.process || "—"}</span>
                         <span>程序：{alert.program_name || "—"}</span>
                         <span>端口：{alert.destination_port || "—"}</span>
@@ -790,7 +801,7 @@ export function AlertsPage({
               <div><dt>发生时次数</dt><dd>{selected.count || 1}</dd></div>
               <div><dt>目标</dt><dd>{selected.destination || selected.destination_domain || selected.destination_ip || "—"}</dd></div>
               <div><dt>程序 / 进程</dt><dd>{selected.program_name || "—"} · {selected.process || "—"}</dd></div>
-              <div><dt>账号</dt><dd>{selected.account || "—"}</dd></div>
+              <div><dt>账号</dt><dd>{displayAccount(selected)}</dd></div>
               <div><dt>协议 / 端口</dt><dd>{String(selected.evidence?.protocol || selected.kind || "—")} / {selected.destination_port || "—"}</dd></div>
               <div><dt>浏览器</dt><dd>{selected.browser || "—"}</dd></div>
               <div><dt>回传流量</dt><dd>{formatBytes(selected.evidence?.bytes_out_delta || selected.evidence?.bytes_out_total) || "—"}</dd></div>
