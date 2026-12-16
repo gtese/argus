@@ -50,11 +50,27 @@ func readNativeMessage(reader io.Reader) (browserbridge.Message, error) {
 	if _, err := io.ReadFull(reader, payload); err != nil {
 		return browserbridge.Message{}, err
 	}
-	var message browserbridge.Message
+	var native nativeNavigationMessage
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&message); err != nil {
+	if err := decoder.Decode(&native); err != nil {
 		return browserbridge.Message{}, err
+	}
+	message := browserbridge.Message{
+		Version: native.Version, Type: native.Type, URL: native.URL,
+		Title: native.Title, Browser: native.Browser,
+		TabID: native.TabID, WindowID: native.WindowID,
+		Transition: native.TransitionType, Source: native.URLSource,
+		Username: native.UsernameHint,
+	}
+	if native.Kind != "" && native.Kind != "browser.navigation" {
+		return browserbridge.Message{}, errors.New("unsupported browser navigation kind")
+	}
+	if native.Protocol != "" && native.Protocol != "http" && native.Protocol != "https" {
+		return browserbridge.Message{}, errors.New("unsupported browser URL protocol")
+	}
+	if native.FrameID != 0 {
+		return browserbridge.Message{}, errors.New("browser bridge only accepts top-level frames")
 	}
 	if message.Username == "" {
 		message.Username = os.Getenv("USER")
@@ -68,6 +84,30 @@ func readNativeMessage(reader io.Reader) (browserbridge.Message, error) {
 	}
 	message.URL = sanitized
 	return message, nil
+}
+
+// nativeNavigationMessage mirrors the cross-browser WebExtensions core.
+// Mapping it explicitly keeps the extension contract small and prevents
+// arbitrary extension fields from crossing the native boundary.
+type nativeNavigationMessage struct {
+	Version        int    `json:"version"`
+	Type           string `json:"type"`
+	Kind           string `json:"kind,omitempty"`
+	Browser        string `json:"browser"`
+	URL            string `json:"url"`
+	Host           string `json:"host,omitempty"`
+	Port           int    `json:"port,omitempty"`
+	Protocol       string `json:"protocol,omitempty"`
+	URLVisibility  string `json:"urlVisibility,omitempty"`
+	URLSource      string `json:"urlSource,omitempty"`
+	Title          string `json:"title,omitempty"`
+	TabID          int64  `json:"tabId,omitempty"`
+	WindowID       int64  `json:"windowId,omitempty"`
+	FrameID        int64  `json:"frameId,omitempty"`
+	NavigationType string `json:"navigationType,omitempty"`
+	TransitionType string `json:"transitionType,omitempty"`
+	ObservedAt     string `json:"observedAt,omitempty"`
+	UsernameHint   string `json:"username_hint,omitempty"`
 }
 
 func writeNativeMessage(writer interface {

@@ -27,9 +27,13 @@ func frame(t *testing.T, value any) []byte {
 }
 
 func TestNativeMessageFramingAndForwarding(t *testing.T) {
-	input := frame(t, browserbridge.Message{
-		Version: 1, Type: "navigation", URL: "https://example.com/path?token=secret",
-		Browser: "firefox", TabID: 3, Transition: "link", Source: "webNavigation",
+	input := frame(t, map[string]any{
+		"version": 1, "type": "navigation", "kind": "browser.navigation",
+		"url": "https://example.com/path?token=secret", "host": "example.com",
+		"port": 443, "protocol": "https", "urlVisibility": "observed",
+		"urlSource": "browser_extension", "browser": "firefox", "tabId": 3,
+		"windowId": 2, "frameId": 0, "navigationType": "committed",
+		"transitionType": "link", "observedAt": "2026-12-16T02:00:00Z",
 	})
 	reader := bufio.NewReader(bytes.NewReader(input))
 	message, err := readNativeMessage(reader)
