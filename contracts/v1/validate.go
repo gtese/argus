@@ -11,6 +11,7 @@ var validKinds = map[EventKind]struct{}{
 	EventKindSudoExec: {}, EventKindProcessExec: {}, EventKindProcessExit: {},
 	EventKindNetworkConnect: {}, EventKindContentMatch: {}, EventKindInventorySudo: {},
 	EventKindBrowserNavigate: {},
+	EventKindRemoteEgress:    {},
 	EventKindInventoryFW:     {}, EventKindInventoryPatch: {}, EventKindClientHeartbeat: {},
 	EventKindClientDegraded: {},
 }
