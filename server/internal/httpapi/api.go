@@ -473,7 +473,8 @@ func (s *server) deleteWhitelistRule(w http.ResponseWriter, r *http.Request, use
 }
 
 func (s *server) listAlerts(w http.ResponseWriter, r *http.Request, _ string) {
-	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	values := r.URL.Query()
+	status := strings.ToLower(strings.TrimSpace(values.Get("status")))
 	if status == "" {
 		status = "all"
 	}
@@ -483,8 +484,67 @@ func (s *server) listAlerts(w http.ResponseWriter, r *http.Request, _ string) {
 		writeError(w, http.StatusBadRequest, "invalid_status", "status must be all, open, acknowledged, or closed")
 		return
 	}
+	category := strings.ToLower(strings.TrimSpace(values.Get("category")))
+	if category == "" {
+		category = "all"
+	}
+	if category != "all" && !store.IsAlertCategory(category) {
+		writeError(w, http.StatusBadRequest, "invalid_category", "unsupported alert category")
+		return
+	}
+	severity := strings.ToLower(strings.TrimSpace(values.Get("severity")))
+	if severity == "" {
+		severity = "all"
+	}
+	if severity != "all" && !store.IsAlertSeverity(severity) {
+		writeError(w, http.StatusBadRequest, "invalid_severity", "unsupported alert severity")
+		return
+	}
+	deviceID := strings.TrimSpace(values.Get("device_id"))
+	if deviceID != "" && !uuidPattern.MatchString(deviceID) {
+		writeError(w, http.StatusBadRequest, "invalid_device_id", "device_id must be a UUID")
+		return
+	}
+	parseBound := func(name string) (*time.Time, bool) {
+		raw := strings.TrimSpace(values.Get(name))
+		if raw == "" {
+			return nil, true
+		}
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_time", name+" must be RFC3339")
+			return nil, false
+		}
+		return &parsed, true
+	}
+	from, ok := parseBound("from")
+	if !ok {
+		return
+	}
+	to, ok := parseBound("to")
+	if !ok {
+		return
+	}
+	if from != nil && to != nil && from.After(*to) {
+		writeError(w, http.StatusBadRequest, "invalid_time_range", "from must not be after to")
+		return
+	}
+	search := strings.TrimSpace(values.Get("q"))
+	if len(search) > 200 {
+		writeError(w, http.StatusBadRequest, "invalid_search", "q must be at most 200 bytes")
+		return
+	}
+	cursor := strings.TrimSpace(values.Get("cursor"))
+	if len(cursor) > 2048 {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", "invalid alert cursor")
+		return
+	}
+	if _, err := store.DecodeAlertCursor(cursor); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", "invalid alert cursor")
+		return
+	}
 	limit := 100
-	if raw := r.URL.Query().Get("limit"); raw != "" {
+	if raw := values.Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 500 {
 			writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be 1-500")
@@ -492,12 +552,24 @@ func (s *server) listAlerts(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 		limit = parsed
 	}
-	alerts, err := s.Store.ListAlerts(r.Context(), status, limit)
+	page, err := s.Store.ListAlertsPage(r.Context(), store.AlertQuery{
+		Status: status, Category: category, Severity: severity, DeviceID: deviceID,
+		From: from, To: to, Search: search, Limit: limit, Cursor: cursor,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not list alerts")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts})
+	if devices, deviceErr := s.Store.ListDevices(r.Context()); deviceErr == nil {
+		names := make(map[string]string, len(devices))
+		for _, device := range devices {
+			names[device.ID] = device.Hostname
+		}
+		for index := range page.Facets.Devices {
+			page.Facets.Devices[index].Hostname = names[page.Facets.Devices[index].DeviceID]
+		}
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *server) acknowledgeAlert(w http.ResponseWriter, r *http.Request, username string) {

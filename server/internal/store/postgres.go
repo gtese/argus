@@ -611,34 +611,93 @@ func (s *Postgres) DeleteDestinationRule(ctx context.Context, id, actor, reason 
 }
 
 func (s *Postgres) ListAlerts(ctx context.Context, status string, limit int) ([]Alert, error) {
-	query := `
-		SELECT id::text, dedupe_key, kind, severity, status, title, message,
-		       COALESCE(device_id::text, ''), actor, process,
-		       COALESCE(host(destination_ip), ''),
-		       destination_domain, first_seen_at, last_seen_at, occurrence_count,
-		       COALESCE(last_event_id::text, ''), created_at, updated_at,
-		       subject, resource, evidence
-		FROM alerts`
-	args := []any{}
-	if status != "" && status != "all" {
-		query += ` WHERE status=$1`
-		args = append(args, status)
+	page, err := s.ListAlertsPage(ctx, AlertQuery{Status: status, Limit: limit})
+	return page.Alerts, err
+}
+
+func (s *Postgres) ListAlertsPage(ctx context.Context, query AlertQuery) (AlertPage, error) {
+	if query.Status == "" {
+		query.Status = "all"
 	}
-	query += fmt.Sprintf(` ORDER BY last_seen_at DESC LIMIT %d`, limit)
-	rows, err := s.pool.Query(ctx, query, args...)
+	if query.Limit <= 0 {
+		query.Limit = 100
+	}
+	cursor, err := DecodeAlertCursor(query.Cursor)
 	if err != nil {
-		return nil, err
+		return AlertPage{}, err
+	}
+
+	facetSQL, facetArgs := facetCandidateQuery(query)
+	facetRows, err := s.pool.Query(ctx, facetSQL, facetArgs...)
+	if err != nil {
+		return AlertPage{}, err
+	}
+	facetCandidates := make([]Alert, 0)
+	for facetRows.Next() {
+		var alert Alert
+		if err := facetRows.Scan(&alert.Kind, &alert.Severity, &alert.Status, &alert.DeviceID); err != nil {
+			facetRows.Close()
+			return AlertPage{}, err
+		}
+		facetCandidates = append(facetCandidates, alert)
+	}
+	if err := facetRows.Err(); err != nil {
+		facetRows.Close()
+		return AlertPage{}, err
+	}
+	facetRows.Close()
+	// Search/time predicates were already applied by facetCandidateQuery.
+	// Keep only category/severity/device/status facets for in-memory counting.
+	facetQuery := query
+	facetQuery.From, facetQuery.To, facetQuery.Search = nil, nil, ""
+	facets := buildAlertFacetsForQuery(facetCandidates, facetQuery)
+
+	builder := &alertSQLBuilder{}
+	whereClauses := make([]string, 0, 3)
+	if filters := builder.alertFilters(query, true); filters != "" {
+		whereClauses = append(whereClauses, "("+filters+")")
+	}
+	if clause := alertCursorClause(builder, cursor); clause != "" {
+		whereClauses = append(whereClauses, clause)
+	}
+	limitPlaceholder := builder.add(query.Limit + 1)
+	sql := `
+		SELECT a.id::text, a.dedupe_key, a.kind, a.severity, a.status, a.title, a.message,
+		       COALESCE(a.device_id::text, ''), a.actor, a.process,
+		       COALESCE(host(a.destination_ip), ''),
+		       a.destination_domain, a.first_seen_at, a.last_seen_at, a.occurrence_count,
+		       COALESCE(a.last_event_id::text, ''), a.created_at, a.updated_at,
+		       a.subject, a.resource, a.evidence
+		FROM alerts a` + joinAlertWhere(whereClauses) +
+		` ORDER BY ` + alertSeverityRankSQL + ` DESC, a.last_seen_at DESC, a.id DESC
+		LIMIT ` + limitPlaceholder
+	rows, err := s.pool.Query(ctx, sql, builder.args...)
+	if err != nil {
+		return AlertPage{}, err
 	}
 	defer rows.Close()
-	out := make([]Alert, 0)
+	out := make([]Alert, 0, query.Limit)
 	for rows.Next() {
 		alert, err := scanAlert(rows)
 		if err != nil {
-			return nil, err
+			return AlertPage{}, err
 		}
-		out = append(out, alert)
+		out = append(out, normalizeAlert(alert))
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return AlertPage{}, err
+	}
+	page := AlertPage{Alerts: make([]Alert, 0, query.Limit), Facets: facets}
+	if len(out) > query.Limit {
+		page.HasMore = true
+		out = out[:query.Limit]
+		page.NextCursor, err = EncodeAlertCursor(out[len(out)-1])
+		if err != nil {
+			return AlertPage{}, err
+		}
+	}
+	page.Alerts = append(page.Alerts, out...)
+	return page, nil
 }
 
 func (s *Postgres) UpsertAlert(ctx context.Context, candidate Alert, now time.Time, window time.Duration) (Alert, error) {

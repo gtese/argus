@@ -94,6 +94,7 @@ type Alert struct {
 	ID                string         `json:"id"`
 	DedupeKey         string         `json:"-"`
 	Kind              string         `json:"kind"`
+	Category          string         `json:"category"`
 	Severity          string         `json:"severity"`
 	Status            string         `json:"status"`
 	Title             string         `json:"title"`
@@ -122,6 +123,39 @@ type Alert struct {
 	LastEventID       string         `json:"last_event_id"`
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
+}
+
+type AlertQuery struct {
+	Status   string
+	Category string
+	Severity string
+	DeviceID string
+	From     *time.Time
+	To       *time.Time
+	Search   string
+	Limit    int
+	Cursor   string
+}
+
+type AlertDeviceFacet struct {
+	DeviceID string `json:"device_id"`
+	Hostname string `json:"hostname,omitempty"`
+	Count    int    `json:"count"`
+}
+
+type AlertFacets struct {
+	Total      int                `json:"total"`
+	Categories map[string]int     `json:"categories"`
+	Severities map[string]int     `json:"severities"`
+	Statuses   map[string]int     `json:"statuses"`
+	Devices    []AlertDeviceFacet `json:"devices"`
+}
+
+type AlertPage struct {
+	Alerts     []Alert     `json:"alerts"`
+	HasMore    bool        `json:"has_more"`
+	NextCursor string      `json:"next_cursor,omitempty"`
+	Facets     AlertFacets `json:"facets"`
 }
 
 type RuleBaseline struct {
@@ -166,6 +200,7 @@ type Store interface {
 	CreateDestinationRule(context.Context, DestinationRule) (DestinationRule, error)
 	DeleteDestinationRule(context.Context, string, string, string, time.Time) (DestinationRule, error)
 	ListAlerts(context.Context, string, int) ([]Alert, error)
+	ListAlertsPage(context.Context, AlertQuery) (AlertPage, error)
 	UpsertAlert(context.Context, Alert, time.Time, time.Duration) (Alert, error)
 	GetRuleBaseline(context.Context, string, string) (RuleBaseline, error)
 	SaveRuleBaseline(context.Context, RuleBaseline) error

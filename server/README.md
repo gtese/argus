@@ -206,3 +206,12 @@ Optional environment settings:
   sudo/firewall/root-account change alerts;
 - `ARGUS_REMOTE_SESSION_ALERT_BYTES` — default `1048576`; return-traffic alert
   threshold for remote clients that match the destination whitelist.
+
+## Alert-center query API
+
+`GET /api/v1/alerts` accepts `status`, `category`, `severity`, `device_id`,
+`from`, `to`, `q`, `limit` and opaque `cursor`. Categories are `egress`,
+`remote_session`, `content`, `account`, `host_config`, `client`, `operations`
+and `other`. The response contains `alerts`, `has_more`, `next_cursor` and
+facet counts for categories, severities, statuses and devices. Results sort by
+severity and then last-seen time.

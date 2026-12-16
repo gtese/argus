@@ -551,27 +551,60 @@ func cloneEvidence(in map[string]any) map[string]any {
 }
 
 func (m *MemoryStore) ListAlerts(_ context.Context, status string, limit int) ([]Alert, error) {
+	page, err := m.ListAlertsPage(context.Background(), AlertQuery{Status: status, Limit: limit})
+	return page.Alerts, err
+}
+
+func (m *MemoryStore) ListAlertsPage(_ context.Context, query AlertQuery) (AlertPage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]Alert, 0, limit)
-	sorted := append([]string(nil), m.alertOrder...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		left, right := m.alerts[sorted[i]], m.alerts[sorted[j]]
-		if left.LastSeenAt.Equal(right.LastSeenAt) {
-			return left.ID > right.ID
-		}
-		return left.LastSeenAt.After(right.LastSeenAt)
-	})
-	for _, id := range sorted {
-		if len(out) >= limit {
-			break
-		}
-		alert := m.alerts[id]
-		if status == "" || status == "all" || alert.Status == status {
-			out = append(out, alert)
+	if query.Status == "" {
+		query.Status = "all"
+	}
+	if query.Limit <= 0 {
+		query.Limit = 100
+	}
+	all := make([]Alert, 0, len(m.alerts))
+	for _, alert := range m.alerts {
+		all = append(all, normalizeAlert(alert))
+	}
+	facets := buildAlertFacetsForQuery(all, query)
+	filtered := make([]Alert, 0, len(all))
+	for _, alert := range all {
+		if alertMatchesFilters(alert, query) {
+			filtered = append(filtered, alert)
 		}
 	}
-	return out, nil
+	sort.SliceStable(filtered, func(i, j int) bool {
+		return alertSortLess(filtered[i], filtered[j])
+	})
+	cursor, err := DecodeAlertCursor(query.Cursor)
+	if err != nil {
+		return AlertPage{}, err
+	}
+	out := make([]Alert, 0, query.Limit+1)
+	for _, alert := range filtered {
+		if !alertBeforeCursor(alert, cursor) {
+			continue
+		}
+		out = append(out, alert)
+		if len(out) > query.Limit {
+			break
+		}
+	}
+	page := AlertPage{Alerts: make([]Alert, 0, min(len(out), query.Limit)), Facets: facets}
+	if len(out) > query.Limit {
+		page.HasMore = true
+		out = out[:query.Limit]
+		page.Alerts = append(page.Alerts, out...)
+		page.NextCursor, err = EncodeAlertCursor(out[len(out)-1])
+		if err != nil {
+			return AlertPage{}, err
+		}
+	} else {
+		page.Alerts = append(page.Alerts, out...)
+	}
+	return page, nil
 }
 
 func (m *MemoryStore) AcknowledgeAlert(_ context.Context, id, actor, reason string, now time.Time) (Alert, error) {
