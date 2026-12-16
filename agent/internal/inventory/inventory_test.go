@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeRunner struct {
@@ -57,7 +58,7 @@ func TestCollectReadOnlyInventoryFromSyntheticFixtures(t *testing.T) {
 		"findmnt -rn -o TARGET,FSTYPE":                "/ xfs\n/boot ext4\n",
 		"timedatectl show -p NTPSynchronized --value": "yes\n",
 		"rpm -qa": "bash-1\nkernel-4\nopenssl-3\n",
-		"dnf -q --setopt=cachedir=/var/lib/argus-agent/dnf-cache --setopt=logdir=/var/lib/argus-agent --setopt=logfile=/var/lib/argus-agent/dnf.log --setopt=persistdir=/var/lib/argus-agent/dnf-persist --disablerepo=* --enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local check-update": "openssl.x86_64 1:3.0-1.el8 updates\nkernel.x86_64 4.18-2.el8 updates\n",
+		"dnf -q --setopt=cachedir=/var/lib/argus-agent/dnf-cache --setopt=logdir=/var/lib/argus-agent --setopt=logfile=/var/lib/argus-agent/dnf.log --setopt=persistdir=/var/lib/argus-agent/dnf-persist --setopt=timeout=10 --setopt=retries=1 --disablerepo=* --enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local check-update": "openssl.x86_64 1:3.0-1.el8 updates\nkernel.x86_64 4.18-2.el8 updates\n",
 		"dnf needs-restarting -r": "No core libraries or services have been updated.\n",
 	}}
 	collector := &Collector{
@@ -172,5 +173,110 @@ func TestSudoersDigestSkipsSymlinks(t *testing.T) {
 	count, digest := collectSudoersDigest(cfg, context.Background())
 	if count != 1 || len(digest) != 64 {
 		t.Fatalf("summary = count %d digest %q, want only the regular sudoers file", count, digest)
+	}
+}
+
+type blockingDNFRunner struct {
+	args     []string
+	finished chan struct{}
+}
+
+func (r *blockingDNFRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name != "dnf" {
+		return nil, errors.New("command unavailable")
+	}
+	r.args = append([]string(nil), args...)
+	<-ctx.Done()
+	if r.finished != nil {
+		close(r.finished)
+	}
+	return nil, ctx.Err()
+}
+
+func TestUpdateCheckTimesOutThenReportsUnavailable(t *testing.T) {
+	runner := &blockingDNFRunner{finished: make(chan struct{})}
+	collector := &Collector{
+		Runner:             runner,
+		UpdateCheckTimeout: 25 * time.Millisecond,
+	}
+	cfg := collector.withDefaults()
+	started := time.Now()
+	count, status := collector.collectUpdates(context.Background(), cfg)
+	elapsed := time.Since(started)
+	if elapsed > time.Second {
+		t.Fatalf("update check exceeded its bounded timeout: %s", elapsed)
+	}
+	if count != 0 || status != "unavailable" {
+		t.Fatalf("update result = %d/%s, want 0/unavailable", count, status)
+	}
+	select {
+	case <-runner.finished:
+	case <-time.After(time.Second):
+		t.Fatal("DNF command did not receive cancellation")
+	}
+	joined := strings.Join(runner.args, " ")
+	for _, required := range []string{"--setopt=timeout=10", "--setopt=retries=1", "check-update"} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("DNF args missing %q: %s", required, joined)
+		}
+	}
+	if collector.updateStatus != "unavailable" || collector.updateCheckedAt.IsZero() {
+		t.Fatalf("unavailable baseline was not cached: %+v", collector)
+	}
+}
+
+type delayedUpdateRunner struct {
+	finished chan struct{}
+}
+
+func (r *delayedUpdateRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "dnf" && strings.Contains(strings.Join(args, " "), "check-update") {
+		<-ctx.Done()
+		close(r.finished)
+		return nil, ctx.Err()
+	}
+	return nil, errors.New("optional command unavailable")
+}
+
+func TestCollectReturnsHeartbeatSnapshotWhenColdDNFRefreshHangs(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	runner := &delayedUpdateRunner{finished: make(chan struct{})}
+	collector := &Collector{
+		Hostname:                  "trivm134.tri.local",
+		IP:                        "172.16.50.134",
+		OSReleasePath:             write("os-release", "NAME=\"Rocky Linux\"\nVERSION_ID=\"8.10\"\n"),
+		KernelPath:                write("kernel", "4.18.0-test\n"),
+		PasswdPath:                write("passwd", "root:x:0:0::/root:/bin/bash\n"),
+		GroupPath:                 write("group", "root:x:0:\n"),
+		SudoersPath:               write("sudoers", "root ALL=(ALL) ALL\n"),
+		SudoersDir:                root,
+		RebootMarkers:             []string{filepath.Join(root, "missing-reboot-marker")},
+		Runner:                    runner,
+		PrimaryIP:                 func() (string, error) { return "172.16.50.134", nil },
+		UpdateCheckTimeout:        25 * time.Millisecond,
+		OptionalCollectionTimeout: 500 * time.Millisecond,
+	}
+	started := time.Now()
+	snapshot, err := collector.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("snapshot exceeded the deployment window: %s", elapsed)
+	}
+	if snapshot.Hostname != "trivm134.tri.local" || snapshot.IP != "172.16.50.134" || snapshot.UpdateCheck != "unavailable" {
+		t.Fatalf("bounded snapshot = %+v", snapshot)
+	}
+	select {
+	case <-runner.finished:
+	case <-time.After(time.Second):
+		t.Fatal("timed-out DNF refresh did not receive cancellation")
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
@@ -132,11 +133,13 @@ func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgr
 	if program == "" {
 		program = sessionFallbackProgram(protocol)
 	}
-	actor := &v1.Actor{UID: 0, EUID: 0, Username: "unknown", SessionID: sessionID}
+	actor := &v1.Actor{
+		UID: 0, EUID: 0, Username: "unknown", AccountSource: identity.SourceUnknown, SessionID: sessionID,
+	}
 	var process *v1.Process
 	accountSource := "unknown"
 	if sample.ProcessPID > 0 {
-		if info, err := readProcess(c.opts.ProcRoot, sample.ProcessPID, c.users, c.opts.MaxArgs, c.opts.MaxArgBytes); err == nil {
+		if info, err := c.readProcess(sample.ProcessPID); err == nil {
 			actor = cloneActor(info.actor)
 			actor.SessionID = sessionID
 			process = cloneProcess(info.process)
@@ -148,9 +151,18 @@ func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgr
 	}
 	if username := c.sshSessionUser(sample.RemoteIP, sample.RemotePort); username != "" {
 		actor.Username = username
+		actor.AccountSource = identity.SourceUnknown
 		accountSource = "auth_log"
-		if uid, ok := uidForUsername(c.users, username); ok {
-			actor.UID, actor.EUID = uid, uid
+		if c.accounts != nil {
+			account := c.accounts.ResolveUsername(username)
+			actor.AccountSource = account.Source
+			if actor.AccountSource == "" {
+				actor.AccountSource = identity.SourceUnknown
+			}
+			if account.Known {
+				actor.Username = account.Username
+				actor.UID, actor.EUID = account.UID, account.UID
+			}
 		}
 	}
 	if process == nil {
@@ -345,15 +357,6 @@ func (c *LinuxCollector) updateSessionUsers(records []Record) {
 func (c *LinuxCollector) sshSessionUser(remoteIP string, remotePort uint16) string {
 	// Caller holds sessionMu.
 	return c.sessionUsers[remoteIP+":"+strconv.Itoa(int(remotePort))]
-}
-
-func uidForUsername(users map[uint32]string, username string) (uint32, bool) {
-	for uid, name := range users {
-		if name == username {
-			return uid, true
-		}
-	}
-	return 0, false
 }
 
 func filepathBase(value string) string {

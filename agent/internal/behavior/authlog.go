@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
@@ -172,6 +174,51 @@ func parseAuthLine(line string, now time.Time) (Record, bool) {
 		}, true
 	}
 	return Record{}, false
+}
+
+func (c *LinuxCollector) resolveAuthRecords(records []Record) {
+	if c.accounts == nil {
+		return
+	}
+	for index := range records {
+		actor := records[index].Actor
+		if actor == nil {
+			continue
+		}
+		if actor.Username == "" {
+			continue
+		}
+		username := cleanValue(actor.Username)
+		var account identity.Account
+		if uid, ok := numericAccountUID(username); ok {
+			account = c.accounts.ResolveUID(uid)
+		} else {
+			account = c.accounts.ResolveUsername(username)
+		}
+		actor.AccountSource = account.Source
+		if actor.AccountSource == "" {
+			actor.AccountSource = identity.SourceUnknown
+		}
+		if account.Known {
+			actor.Username = account.Username
+			actor.UID = account.UID
+			if actor.EUID == 0 {
+				actor.EUID = account.UID
+			}
+		}
+	}
+}
+
+func numericAccountUID(username string) (uint32, bool) {
+	value, ok := strings.CutPrefix(username, "uid:")
+	if !ok {
+		return 0, false
+	}
+	parsed, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(parsed), true
 }
 
 func cleanValue(value string) string {

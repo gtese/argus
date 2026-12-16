@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	"github.com/gtese/argus/agent/internal/spool"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
@@ -35,6 +36,7 @@ type Options struct {
 	MessagesPerSec  int
 	Burst           int
 	MaxMessageBytes int
+	Accounts        identity.Lookup
 }
 
 type Server struct {
@@ -173,7 +175,7 @@ func (s *Server) handle(connection *net.UnixConn) {
 	}
 	event, err := BuildEvent(message, uid, EventOptions{
 		DeviceID: s.options.DeviceID, Hostname: s.options.Hostname, IP: s.options.IP,
-		Now: s.options.Now, ClockTrust: s.options.ClockTrust,
+		Now: s.options.Now, ClockTrust: s.options.ClockTrust, Accounts: s.options.Accounts,
 	})
 	if err != nil {
 		writeReply(connection, map[string]any{"ok": false, "error": "invalid_message"})
