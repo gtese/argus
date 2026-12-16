@@ -95,12 +95,43 @@ export type DestinationRule = {
 };
 
 export type AlertStatus = "open" | "acknowledged" | "closed";
+export type AlertCategory =
+  | "egress"
+  | "remote_session"
+  | "content"
+  | "account"
+  | "host_config"
+  | "client"
+  | "operations"
+  | "other";
+
+export type AlertSeverity = "critical" | "high" | "medium" | "low" | "info";
+
+export type AlertQuery = {
+  status?: "all" | AlertStatus;
+  category?: AlertCategory;
+  severity?: AlertSeverity;
+  device_id?: string;
+  from?: string;
+  to?: string;
+  q?: string;
+  limit?: number;
+  cursor?: string;
+};
+
+export type AlertFacets = {
+  categories?: Record<string, number>;
+  severities?: Record<string, number>;
+  statuses?: Record<string, number>;
+  devices?: Record<string, number>;
+};
 
 export type AlertRecord = {
   id: string;
   status: AlertStatus;
   kind?: string;
-  severity?: string;
+  severity?: AlertSeverity;
+  category?: AlertCategory;
   title?: string;
   summary?: string;
   message?: string;
@@ -113,6 +144,7 @@ export type AlertRecord = {
   destination_ip?: string;
   destination_domain?: string;
   destination_port?: number;
+  protocol?: string;
   program_name?: string;
   url?: string;
   url_visibility?: string;
@@ -130,6 +162,14 @@ export type AlertRecord = {
   occurrence_count?: number;
   last_event_id?: string;
   evidence?: Record<string, unknown>;
+};
+
+export type AlertListResponse = {
+  alerts?: AlertRecord[];
+  items?: AlertRecord[];
+  has_more?: boolean;
+  next_cursor?: string;
+  facets?: AlertFacets;
 };
 
 export type OidcStatus = {

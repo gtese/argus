@@ -1,5 +1,7 @@
 import type {
   AlertRecord,
+  AlertListResponse,
+  AlertQuery,
   AlertStatus,
   ArchiveSegment,
   ArchiveVerification,
@@ -165,9 +167,25 @@ export const api = {
       body: JSON.stringify({ reason })
     }),
 
-  alerts: (status: "all" | AlertStatus = "all", limit = 200) => {
-    const query = new URLSearchParams({ status, limit: String(limit) });
-    return request<AlertRecord[] | { alerts?: AlertRecord[]; items?: AlertRecord[] }>(
+  alerts: (
+    statusOrQuery: "all" | AlertStatus | AlertQuery = "all",
+    limit = 200
+  ) => {
+    const input: AlertQuery =
+      typeof statusOrQuery === "string"
+        ? { status: statusOrQuery, limit }
+        : statusOrQuery;
+    const query = new URLSearchParams();
+    query.set("status", input.status || "all");
+    query.set("limit", String(input.limit || limit));
+    if (input.category) query.set("category", input.category);
+    if (input.severity) query.set("severity", input.severity);
+    if (input.device_id) query.set("device_id", input.device_id);
+    if (input.from) query.set("from", input.from);
+    if (input.to) query.set("to", input.to);
+    if (input.q?.trim()) query.set("q", input.q.trim());
+    if (input.cursor) query.set("cursor", input.cursor);
+    return request<AlertListResponse | AlertRecord[]>(
       `/api/v1/alerts?${query.toString()}`
     );
   },
