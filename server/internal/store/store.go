@@ -48,6 +48,30 @@ type Device struct {
 	LastSeenAt             *time.Time `json:"last_seen_at"`
 }
 
+type Account struct {
+	DeviceID      string    `json:"device_id"`
+	Hostname      string    `json:"hostname,omitempty"`
+	UID           uint32    `json:"uid"`
+	Username      string    `json:"username"`
+	AccountSource string    `json:"account_source"`
+	FirstSeenAt   time.Time `json:"first_seen_at"`
+	LastSeenAt    time.Time `json:"last_seen_at"`
+}
+
+const (
+	AccountSourceLocal   = "local"
+	AccountSourceAD      = "ad"
+	AccountSourceNSS     = "nss"
+	AccountSourceUnknown = "unknown"
+)
+
+type AccountQuery struct {
+	DeviceID string
+	Source   string
+	Search   string
+	Limit    int
+}
+
 type EnrollmentToken struct {
 	TokenHash string
 	Label     string
@@ -209,6 +233,9 @@ type Store interface {
 	GetDevice(context.Context, string) (Device, error)
 	RenewDeviceCertificate(context.Context, string, string, string, time.Time) (Device, error)
 	ListDevices(context.Context) ([]Device, error)
+	DeleteDevice(context.Context, string) error
+	UpsertAccounts(context.Context, string, []*v1.Actor, time.Time) error
+	ListAccounts(context.Context, AccountQuery) ([]Account, error)
 	AcceptBatch(context.Context, string, v1.Batch, time.Time) (AcceptResult, error)
 	ListEvents(context.Context, string, int) ([]EventRecord, error)
 	ListEventsPage(context.Context, EventQuery) ([]EventRecord, bool, error)

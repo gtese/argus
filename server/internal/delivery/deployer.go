@@ -50,6 +50,8 @@ type SSHDeployer struct {
 var enrolledDevicePattern = regexp.MustCompile(`enrolled device\s+([0-9a-fA-F-]{36})`)
 var deployIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+const defaultActivationWait = 60 * time.Second
+
 func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, credential Credential, enrollmentToken string) (deviceID string, retErr error) {
 	defer credential.Clear()
 	if d.Package == nil {
@@ -61,6 +63,16 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 	if d.Store == nil {
 		return "", errors.New("deployment store is not configured")
 	}
+	defer func() {
+		if retErr == nil || deviceID == "" {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := d.Store.DeleteDevice(cleanupCtx, deviceID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			retErr = errors.Join(retErr, fmt.Errorf("remove failed enrollment: %w", err))
+		}
+	}()
 	client, err := d.connect(ctx, job, credential)
 	if err != nil {
 		return "", err
@@ -105,10 +117,7 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 	}
 	deviceID = match[1]
 	now := d.now()
-	wait := d.ActivationWait
-	if wait <= 0 {
-		wait = 30 * time.Second
-	}
+	wait := d.activationWait()
 	deadline := now.Add(wait)
 	for {
 		device, getErr := d.Store.GetDevice(ctx, deviceID)
@@ -127,6 +136,13 @@ func (d *SSHDeployer) Deploy(ctx context.Context, job store.DeploymentJob, crede
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+func (d *SSHDeployer) activationWait() time.Duration {
+	if d.ActivationWait > 0 {
+		return d.ActivationWait
+	}
+	return defaultActivationWait
 }
 
 func (d *SSHDeployer) now() time.Time {
