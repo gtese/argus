@@ -1,0 +1,9 @@
+{
+  "name": "local.argus.bridge",
+  "description": "Argus browser navigation audit bridge",
+  "path": "/usr/local/libexec/argus-browser-host",
+  "type": "stdio",
+  "allowed_extensions": [
+    "argus-browser@tri.local"
+  ]
+}

@@ -119,6 +119,15 @@ func (d *Detector) Context() Context {
 
 func (d *Detector) Wake() <-chan struct{} { return d.wake }
 
+// Notify wakes the event sender immediately, for example when an interactive
+// browser navigation produces a high-priority browser audit event.
+func (d *Detector) Notify() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (d *Detector) Run(ctx context.Context) {
 	interval := d.config.RefreshInterval
 	if interval <= 0 {
