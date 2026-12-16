@@ -196,8 +196,14 @@ func knownArgusInventoryCommand(event v1.Event, basename string) bool {
 		return strings.Contains(args, "/proc/stat") || strings.Contains(args, "/proc/meminfo")
 	case "ps":
 		return strings.Contains(args, "-axo")
-	case "users", "pgrep", "findmnt", "ss", "rpm", "firewall-cmd", "timedatex":
+	case "users", "pgrep", "findmnt", "ss", "rpm", "firewall-cmd", "timedatex",
+		"kmod", "ldconfig", "pmvarrun", "systemd-cgroups-agent":
 		return true
+	case "platform-python", "platform-python3", "platform-python3.6", "python3", "python":
+		return strings.Contains(args, "/usr/bin/dnf") ||
+			strings.Contains(args, "/usr/bin/rpm") ||
+			strings.Contains(args, "firewall-cmd") ||
+			strings.Contains(args, "needs-restarting")
 	case "gawk", "awk":
 		return strings.Contains(command, "memfree") || strings.Contains(command, "sum +=")
 	case "sleep":
@@ -209,8 +215,8 @@ func knownArgusInventoryCommand(event v1.Event, basename string) bool {
 	case "timedatectl":
 		return strings.Contains(args, "show")
 	case "ip":
-		return strings.Contains(args, "ip route") || strings.Contains(args, "ip rule") ||
-			strings.Contains(args, "ip addr")
+		return strings.Contains(args, "route") || strings.Contains(args, "rule") ||
+			strings.Contains(args, "addr")
 	case "df", "gdbus", "grep":
 		return true
 	case "bash", "sh", "sh ":

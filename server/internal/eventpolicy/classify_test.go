@@ -16,6 +16,17 @@ func TestClassifiesOperationalTelemetryWithoutHidingHumanOrExternalRisk(t *testi
 	if got := Classify(argusInventory, ""); got.SecurityRelevance != RelevanceOperations || got.Origin != OriginArgus {
 		t.Fatalf("Argus inventory classification = %+v", got)
 	}
+	dnfInventory := v1.Event{
+		Kind:  v1.EventKindProcessExec,
+		Actor: &v1.Actor{UID: 0, Username: "root"},
+		Process: &v1.Process{
+			Executable: "/usr/libexec/platform-python3.6",
+			Args:       []string{"python3", "-s", "/usr/bin/dnf", "--quiet", "needs-restarting"},
+		},
+	}
+	if got := Classify(dnfInventory, ""); got.SecurityRelevance != RelevanceOperations {
+		t.Fatalf("legacy DNF inventory classification = %+v", got)
+	}
 	zabbixAgent := v1.Event{
 		Kind:  v1.EventKindProcessExec,
 		Actor: &v1.Actor{UID: 987, Username: "zabbix"},
