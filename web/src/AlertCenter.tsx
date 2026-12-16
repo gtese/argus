@@ -72,6 +72,20 @@ function displayAccount(alert: AlertRecord) {
   return source ? `${alert.account}（${source}）` : alert.account;
 }
 
+function displayIPInfo(alert: AlertRecord) {
+  const info = alert.destination_ip_info;
+  if (!info) return "";
+  if (info.status === "failed") return "IP 情报：查询暂不可用（已缓存）";
+  if (info.status === "not_found") return "IP 情报：数据库未收录（已缓存）";
+  const location = [info.country, info.region, info.city].filter(
+    (part, index, parts) => part && parts.indexOf(part) === index
+  ).join(" · ");
+  const network = [info.asn ? `AS${info.asn}` : "", info.as_org || info.isp || ""]
+    .filter(Boolean)
+    .join(" ");
+  return ["位置：" + (location || "未知"), network].filter(Boolean).join(" · ");
+}
+
 type TimeRange = "all" | "24h" | "7d" | "30d";
 
 function displayTime(value?: string) {
@@ -703,6 +717,7 @@ export function AlertsPage({
                         <span>进程：{alert.process || "—"}</span>
                         <span>程序：{alert.program_name || "—"}</span>
                         <span>端口：{alert.destination_port || "—"}</span>
+                        {displayIPInfo(alert) ? <span>{displayIPInfo(alert)}</span> : null}
                         {alert.browser ? <span>浏览器：{alert.browser}</span> : null}
                         <span>次数：{alert.count || 1}</span>
                       </div>
@@ -800,6 +815,7 @@ export function AlertsPage({
               <div><dt>最近发生</dt><dd>{displayTime(selected.last_seen_at)}</dd></div>
               <div><dt>发生时次数</dt><dd>{selected.count || 1}</dd></div>
               <div><dt>目标</dt><dd>{selected.destination || selected.destination_domain || selected.destination_ip || "—"}</dd></div>
+              {displayIPInfo(selected) ? <div><dt>IP 归属</dt><dd>{displayIPInfo(selected)}</dd></div> : null}
               <div><dt>程序 / 进程</dt><dd>{selected.program_name || "—"} · {selected.process || "—"}</dd></div>
               <div><dt>账号</dt><dd>{displayAccount(selected)}</dd></div>
               <div><dt>协议 / 端口</dt><dd>{String(selected.evidence?.protocol || selected.kind || "—")} / {selected.destination_port || "—"}</dd></div>

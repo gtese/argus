@@ -43,6 +43,7 @@ type Config struct {
 	PlatformIP           string
 	ReleaseDirectory     string
 	ReleasePublicKey     string
+	IPIntelligenceURL    string
 	CredentialMasterKey  string
 	AlertInterval        time.Duration
 	ClientOfflineAfter   time.Duration
@@ -189,6 +190,10 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("ARGUS_REMOTE_SESSION_ALERT_BYTES must be a positive integer")
 		}
 	}
+	ipIntelligenceURL := strings.TrimSpace(getenv("ARGUS_IP_INTEL_URL"))
+	if ipIntelligenceURL == "" {
+		ipIntelligenceURL = "https://ipwho.is"
+	}
 	return Config{
 		ListenAddr: adminAddr, AdminAddr: adminAddr, AgentAddr: agentAddr,
 		DatabaseURL:   strings.TrimSpace(getenv("ARGUS_DATABASE_URL")),
@@ -210,6 +215,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ScanAllowedCIDRs: scanAllowed, ScanExcludedIPs: scanExcluded, PlatformIP: platformIP,
 		ReleaseDirectory:    strings.TrimSpace(getenv("ARGUS_RELEASE_DIR")),
 		ReleasePublicKey:    strings.TrimSpace(getenv("ARGUS_RELEASE_PUBLIC_KEY")),
+		IPIntelligenceURL:   ipIntelligenceURL,
 		CredentialMasterKey: strings.TrimSpace(getenv("ARGUS_CREDENTIAL_MASTER_KEY")),
 		AlertInterval:       alertInterval, ClientOfflineAfter: clientOfflineAfter,
 		CertificateWarning: certificateWarning, QueueWarningPercent: queueWarning,

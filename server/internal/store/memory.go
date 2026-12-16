@@ -28,6 +28,7 @@ type MemoryStore struct {
 	tokens           map[string]EnrollmentToken
 	devices          map[string]Device
 	accounts         map[accountKey]Account
+	ipIntelligence   map[string]IPIntelligence
 	batches          map[string]memoryBatch
 	chains           map[string]memoryChain
 	events           []EventRecord
@@ -49,15 +50,16 @@ type MemoryStore struct {
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		admins:   make(map[string]LocalAdmin),
-		sessions: make(map[string]Session),
-		tokens:   make(map[string]EnrollmentToken),
-		devices:  make(map[string]Device),
-		accounts: make(map[accountKey]Account),
-		batches:  make(map[string]memoryBatch),
-		chains:   make(map[string]memoryChain),
-		eventIDs: make(map[string]struct{}),
-		rules:    make(map[string]DestinationRule),
+		admins:         make(map[string]LocalAdmin),
+		sessions:       make(map[string]Session),
+		tokens:         make(map[string]EnrollmentToken),
+		devices:        make(map[string]Device),
+		accounts:       make(map[accountKey]Account),
+		ipIntelligence: make(map[string]IPIntelligence),
+		batches:        make(map[string]memoryBatch),
+		chains:         make(map[string]memoryChain),
+		eventIDs:       make(map[string]struct{}),
+		rules:          make(map[string]DestinationRule),
 		processWhitelist: map[string]ProcessWhitelistEntry{
 			DefaultProcessWhitelistID: {
 				ID: DefaultProcessWhitelistID, Executable: "/usr/sbin/chronyd",

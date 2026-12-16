@@ -72,6 +72,29 @@ type AccountQuery struct {
 	Limit    int
 }
 
+const (
+	IPIntelStatusResolved = "resolved"
+	IPIntelStatusNotFound = "not_found"
+	IPIntelStatusFailed   = "failed"
+)
+
+// IPIntelligence is a durable, first-query-wins cache of public IP metadata.
+// Private and reserved addresses are never sent to the external provider.
+type IPIntelligence struct {
+	IP          string    `json:"ip"`
+	Status      string    `json:"status"`
+	CountryCode string    `json:"country_code,omitempty"`
+	Country     string    `json:"country,omitempty"`
+	Region      string    `json:"region,omitempty"`
+	City        string    `json:"city,omitempty"`
+	Timezone    string    `json:"timezone,omitempty"`
+	ASN         uint32    `json:"asn,omitempty"`
+	ASOrg       string    `json:"as_org,omitempty"`
+	ISP         string    `json:"isp,omitempty"`
+	Provider    string    `json:"provider,omitempty"`
+	QueriedAt   time.Time `json:"queried_at"`
+}
+
 type EnrollmentToken struct {
 	TokenHash string
 	Label     string
@@ -132,39 +155,40 @@ type ProcessWhitelistDeleteResult struct {
 }
 
 type Alert struct {
-	ID                 string         `json:"id"`
-	DedupeKey          string         `json:"-"`
-	Kind               string         `json:"kind"`
-	Category           string         `json:"category"`
-	Severity           string         `json:"severity"`
-	Status             string         `json:"status"`
-	Title              string         `json:"title"`
-	Message            string         `json:"message"`
-	DeviceID           string         `json:"device_id"`
-	Actor              string         `json:"actor"`
-	ActorAccountSource string         `json:"actor_account_source,omitempty"`
-	Process            string         `json:"process"`
-	Subject            string         `json:"subject,omitempty"`
-	Resource           string         `json:"resource,omitempty"`
-	DestinationIP      string         `json:"destination_ip"`
-	DestinationDomain  string         `json:"destination_domain"`
-	DestinationPort    int            `json:"destination_port,omitempty"`
-	ProgramName        string         `json:"program_name,omitempty"`
-	URL                string         `json:"url,omitempty"`
-	URLVisibility      string         `json:"url_visibility,omitempty"`
-	URLSource          string         `json:"url_source,omitempty"`
-	Browser            string         `json:"browser,omitempty"`
-	PID                int            `json:"pid,omitempty"`
-	TabID              string         `json:"tab_id,omitempty"`
-	WindowID           string         `json:"window_id,omitempty"`
-	PageTitle          string         `json:"page_title,omitempty"`
-	Evidence           map[string]any `json:"evidence,omitempty"`
-	FirstSeenAt        time.Time      `json:"first_seen_at"`
-	LastSeenAt         time.Time      `json:"last_seen_at"`
-	OccurrenceCount    int64          `json:"occurrence_count"`
-	LastEventID        string         `json:"last_event_id"`
-	CreatedAt          time.Time      `json:"created_at"`
-	UpdatedAt          time.Time      `json:"updated_at"`
+	ID                 string          `json:"id"`
+	DedupeKey          string          `json:"-"`
+	Kind               string          `json:"kind"`
+	Category           string          `json:"category"`
+	Severity           string          `json:"severity"`
+	Status             string          `json:"status"`
+	Title              string          `json:"title"`
+	Message            string          `json:"message"`
+	DeviceID           string          `json:"device_id"`
+	Actor              string          `json:"actor"`
+	ActorAccountSource string          `json:"actor_account_source,omitempty"`
+	Process            string          `json:"process"`
+	Subject            string          `json:"subject,omitempty"`
+	Resource           string          `json:"resource,omitempty"`
+	DestinationIP      string          `json:"destination_ip"`
+	DestinationIPInfo  *IPIntelligence `json:"destination_ip_info,omitempty"`
+	DestinationDomain  string          `json:"destination_domain"`
+	DestinationPort    int             `json:"destination_port,omitempty"`
+	ProgramName        string          `json:"program_name,omitempty"`
+	URL                string          `json:"url,omitempty"`
+	URLVisibility      string          `json:"url_visibility,omitempty"`
+	URLSource          string          `json:"url_source,omitempty"`
+	Browser            string          `json:"browser,omitempty"`
+	PID                int             `json:"pid,omitempty"`
+	TabID              string          `json:"tab_id,omitempty"`
+	WindowID           string          `json:"window_id,omitempty"`
+	PageTitle          string          `json:"page_title,omitempty"`
+	Evidence           map[string]any  `json:"evidence,omitempty"`
+	FirstSeenAt        time.Time       `json:"first_seen_at"`
+	LastSeenAt         time.Time       `json:"last_seen_at"`
+	OccurrenceCount    int64           `json:"occurrence_count"`
+	LastEventID        string          `json:"last_event_id"`
+	CreatedAt          time.Time       `json:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at"`
 }
 
 type AlertQuery struct {
@@ -238,6 +262,8 @@ type Store interface {
 	DeleteUnobservedEnrollment(context.Context, string) error
 	UpsertAccounts(context.Context, string, []*v1.Actor, time.Time) error
 	ListAccounts(context.Context, AccountQuery) ([]Account, error)
+	ListIPIntelligence(context.Context, []string) ([]IPIntelligence, error)
+	SaveIPIntelligence(context.Context, IPIntelligence) error
 	AcceptBatch(context.Context, string, v1.Batch, time.Time) (AcceptResult, error)
 	ListEvents(context.Context, string, int) ([]EventRecord, error)
 	ListEventsPage(context.Context, EventQuery) ([]EventRecord, bool, error)

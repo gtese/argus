@@ -177,6 +177,20 @@ export type AlertRecord = {
   process?: string;
   destination?: string;
   destination_ip?: string;
+  destination_ip_info?: {
+    ip: string;
+    status: "resolved" | "not_found" | "failed";
+    country_code?: string;
+    country?: string;
+    region?: string;
+    city?: string;
+    timezone?: string;
+    asn?: number;
+    as_org?: string;
+    isp?: string;
+    provider?: string;
+    queried_at?: string;
+  };
   destination_domain?: string;
   destination_port?: number;
   protocol?: string;

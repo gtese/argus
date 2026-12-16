@@ -33,6 +33,15 @@ const alerts = [
     process: "/usr/lib64/firefox/firefox",
     program_name: "firefox",
     destination_ip: "199.232.161.91",
+    destination_ip_info: {
+      ip: "199.232.161.91",
+      status: "resolved",
+      country: "United States",
+      region: "Missouri",
+      city: "Kansas City",
+      asn: 396982,
+      as_org: "Google LLC"
+    },
     destination_domain: "example.com",
     destination_port: 443,
     occurrence_count: 4,
@@ -103,6 +112,7 @@ describe("security alert center", () => {
 
     expect(await screen.findByText("External destination observed")).toBeInTheDocument();
     expect(screen.getByText("账号：linyiyao（AD）")).toBeInTheDocument();
+    expect(screen.getByText("位置：United States · Missouri · Kansas City · AS396982 Google LLC")).toBeInTheDocument();
     expect(screen.getByLabelText("告警态势摘要")).toHaveTextContent("未处理告警2");
     expect(screen.getByLabelText("告警态势摘要")).toHaveTextContent("涉及资产2");
     expect(screen.queryByText("RAW-BODY")).not.toBeInTheDocument();

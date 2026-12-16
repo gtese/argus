@@ -29,6 +29,7 @@ import (
 	"github.com/gtese/argus/server/internal/delivery"
 	"github.com/gtese/argus/server/internal/discovery"
 	"github.com/gtese/argus/server/internal/fingerprint"
+	"github.com/gtese/argus/server/internal/ipintel"
 	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
 	"github.com/gtese/argus/server/internal/store"
@@ -46,6 +47,7 @@ type Service struct {
 	OIDC              *argusoidc.Manager
 	Fingerprints      *fingerprint.Verifier
 	FingerprintKeyIDs map[string]struct{}
+	IPIntel           *ipintel.Resolver
 	Archive           *archive.Manager
 	Ops               store.OpsStore
 	Vault             *vault.Vault
@@ -565,6 +567,7 @@ func (s *server) listAlerts(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	s.enrichAlertAccounts(r.Context(), page.Alerts)
+	s.enrichAlertIPs(r.Context(), page.Alerts)
 	if devices, deviceErr := s.Store.ListDevices(r.Context()); deviceErr == nil {
 		names := make(map[string]string, len(devices))
 		for _, device := range devices {

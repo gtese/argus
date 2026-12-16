@@ -23,6 +23,7 @@ import (
 	"github.com/gtese/argus/server/internal/discovery"
 	"github.com/gtese/argus/server/internal/fingerprint"
 	"github.com/gtese/argus/server/internal/httpapi"
+	"github.com/gtese/argus/server/internal/ipintel"
 	argusoidc "github.com/gtese/argus/server/internal/oidc"
 	"github.com/gtese/argus/server/internal/pki"
 	"github.com/gtese/argus/server/internal/rules"
@@ -158,6 +159,11 @@ func runServer() error {
 		FingerprintKeyIDs: cfg.FingerprintKeyIDs,
 		Ops:               repository,
 	}
+	intelligence, err := ipintel.New(repository, ipintel.Options{Endpoint: cfg.IPIntelligenceURL})
+	if err != nil {
+		return fmt.Errorf("configure IP intelligence: %w", err)
+	}
+	service.IPIntel = intelligence
 	if err := repository.FailInterruptedOps(ctx, time.Now().UTC()); err != nil {
 		return fmt.Errorf("recover interrupted scan/deployment jobs: %w", err)
 	}
