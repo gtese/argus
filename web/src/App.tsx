@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import { ApiError, api } from "./api";
+import { AccountDirectoryPage } from "./AccountDirectory";
 import { AlertsPage, WhitelistPage } from "./Operations";
 import { ProcessWhitelistPage } from "./ProcessWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
@@ -286,7 +287,7 @@ function Console({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [enrollmentOpen, setEnrollmentOpen] = useState(false);
   const [page, setPage] = useState<
-    "overview" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "fingerprints" | "retention"
+    "overview" | "accounts" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "fingerprints" | "retention"
   >("overview");
   const [auditScope, setAuditScope] = useState<"all" | "content">("all");
 
@@ -422,6 +423,9 @@ function Console({
           <button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")} type="button">
             资产总览
           </button>
+          <button className={page === "accounts" ? "active" : ""} onClick={() => setPage("accounts")} type="button">
+            账号目录
+          </button>
           <button className={page === "whitelist" ? "active" : ""} onClick={() => setPage("whitelist")} type="button">
             外发白名单
           </button>
@@ -471,7 +475,9 @@ function Console({
       </header>
 
       <main className="page">
-        {page === "discovery" ? (
+        {page === "accounts" ? (
+          <AccountDirectoryPage devices={devices} onSignedOut={onSignedOut} />
+        ) : page === "discovery" ? (
           <DiscoveryPage onSignedOut={onSignedOut} />
         ) : page === "whitelist" ? (
           <WhitelistPage onSignedOut={onSignedOut} />

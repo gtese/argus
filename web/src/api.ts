@@ -1,4 +1,7 @@
 import type {
+  AccountDirectoryEntry,
+  AccountDirectoryQuery,
+  AccountDirectoryResponse,
   AlertRecord,
   AlertListResponse,
   AlertQuery,
@@ -176,6 +179,18 @@ export const api = {
         items?: ProcessWhitelistEntry[];
       }
     >("/api/v1/process-whitelist"),
+
+  accounts: (input: AccountDirectoryQuery = {}) => {
+    const query = new URLSearchParams();
+    if (input.source && input.source !== "all") query.set("source", input.source);
+    if (input.device_id) query.set("device_id", input.device_id);
+    if (input.q?.trim()) query.set("q", input.q.trim());
+    if (input.limit) query.set("limit", String(input.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request<AccountDirectoryEntry[] | AccountDirectoryResponse>(
+      `/api/v1/accounts${suffix}`
+    );
+  },
 
   createProcessWhitelistEntry: (input: {
     executable: string;

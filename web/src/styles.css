@@ -1438,6 +1438,70 @@ button {
   background: rgba(126, 140, 158, 0.14);
 }
 
+.directory-filter-row {
+  align-items: end;
+}
+
+.directory-device-filter {
+  min-width: 210px;
+}
+
+.directory-search {
+  margin-left: 0;
+}
+
+.directory-search .secondary-button {
+  flex: 0 0 auto;
+}
+
+.directory-heading-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.directory-table td strong,
+.directory-table td time {
+  color: #c9d9ea;
+  font-size: 12px;
+}
+
+.account-source {
+  display: inline-flex;
+  min-width: 50px;
+  justify-content: center;
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+}
+
+.account-source--local {
+  color: #8be4c0;
+  background: rgba(79, 216, 165, 0.1);
+  border-color: rgba(79, 216, 165, 0.22);
+}
+
+.account-source--ad {
+  color: #91c6ff;
+  background: rgba(90, 156, 255, 0.12);
+  border-color: rgba(90, 156, 255, 0.25);
+}
+
+.account-source--nss {
+  color: #c2afff;
+  background: rgba(159, 140, 255, 0.11);
+  border-color: rgba(159, 140, 255, 0.24);
+}
+
+.account-source--unknown {
+  color: #f0c477;
+  background: rgba(244, 185, 93, 0.1);
+  border-color: rgba(244, 185, 93, 0.22);
+}
+
 .operations-page {
   display: flex;
   flex-direction: column;
@@ -2769,6 +2833,15 @@ button {
 
   .security-search {
     min-width: 0;
+  }
+
+  .directory-search .secondary-button {
+    width: 100%;
+  }
+
+  .directory-heading-meta {
+    width: 100%;
+    justify-content: space-between;
   }
 
   .security-filter-field {
