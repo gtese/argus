@@ -1,0 +1,27 @@
+{
+  "manifest_version": 2,
+  "name": "Argus Browser Audit Bridge",
+  "version": "0.1.0",
+  "description": "Reports top-level browser navigation metadata to the local Argus agent.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "argus-browser-bridge@tri.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "webNavigation",
+    "tabs",
+    "nativeMessaging"
+  ],
+  "background": {
+    "scripts": [
+      "argus-url.js",
+      "argus-navigation.js",
+      "argus-bridge.js",
+      "argus-controller.js",
+      "background.js"
+    ],
+    "persistent": true
+  }
+}

@@ -25,6 +25,7 @@ import (
 
 	"github.com/gtese/argus/agent/internal/agent"
 	"github.com/gtese/argus/agent/internal/behavior"
+	"github.com/gtese/argus/agent/internal/browserbridge"
 	"github.com/gtese/argus/agent/internal/content"
 	"github.com/gtese/argus/agent/internal/enroll"
 	"github.com/gtese/argus/agent/internal/inventory"
@@ -144,6 +145,8 @@ func runAgent(args []string) error {
 	proxyIP := flags.String("proxy-ip", "172.16.10.253", "AI proxy IP used to mark via_proxy connections")
 	contentEnabled := flags.Bool("content-enabled", true, "enabled bounded plaintext DLP capture for supported tools")
 	spoolMaxBytes := flags.Int64("spool-max-bytes", spool.DefaultMaxBytes, "encrypted local spool size limit")
+	browserBridgeEnabled := flags.Bool("browser-bridge", true, "enable local browser native-messaging bridge")
+	browserSocket := flags.String("browser-socket", browserbridge.DefaultSocketPath, "local Unix socket used by the browser native host")
 	libsslPath := flags.String("libssl-path", "", "optional path to OpenSSL libssl used by the content sensor")
 	fingerprintBundle := flags.String("fingerprint-bundle", "", "optional signed digest-only fingerprint bundle")
 	fingerprintPublicKey := flags.String("fingerprint-public-key", "", "Ed25519 public key for the fingerprint bundle")
@@ -372,6 +375,23 @@ func runAgent(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	var bridgeServer *browserbridge.Server
+	if *browserBridgeEnabled {
+		bridgeServer, err = browserbridge.Start(ctx, browserbridge.Options{
+			SocketPath: *browserSocket,
+			Spool:      spoolStore,
+			DeviceID:   enrollment.DeviceID,
+			Hostname:   hostname,
+			IP:         ip,
+			ClockTrust: v1.ClockTrustUnreliable,
+			Wake:       policyDetector.Notify,
+		})
+		if err != nil {
+			log.Printf("argus-agent: browser bridge unavailable, continuing without browser URL telemetry: %v", err)
+		} else {
+			defer bridgeServer.Close()
+		}
+	}
 	go policyDetector.Run(ctx)
 	go runRenewalLoop(ctx, stop, store, *serverCA, *serverURL)
 	if agentUpdater != nil {
