@@ -366,7 +366,10 @@ func unknownUID(uid uint32) Account {
 }
 
 func readLimitedFile(path string, limit int64) ([]byte, error) {
-	info, err := os.Lstat(path)
+	// RHEL family systems commonly manage /etc/nsswitch.conf as a root-owned
+	// symlink into authselect. Follow the configured system file, but reject
+	// devices and FIFOs and verify the opened file is the same regular file.
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
@@ -378,6 +381,13 @@ func readLimitedFile(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("%s changed or is not a regular file", path)
+	}
 	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err

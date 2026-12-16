@@ -139,6 +139,32 @@ func TestResolverAcceptsInlineSSSResultsCriteria(t *testing.T) {
 	}
 }
 
+func TestResolverFollowsManagedNSSwitchSymlink(t *testing.T) {
+	root := t.TempDir()
+	passwd := filepath.Join(root, "passwd")
+	target := filepath.Join(root, "authselect-nsswitch.conf")
+	link := filepath.Join(root, "nsswitch.conf")
+	if err := os.WriteFile(passwd, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("passwd: files sss systemd\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(target), link); err != nil {
+		t.Fatal(err)
+	}
+	runner := &recordingRunner{outputs: map[string]string{
+		"getent passwd 1423602104": "linyiyao:x:1423602104:1423602104::/home/linyiyao:/bin/bash\n",
+	}}
+	resolver := NewResolver(Options{
+		PasswdPath: passwd, NSSwitchPath: link, Runner: runner,
+	})
+	account := resolver.ResolveUID(1423602104)
+	if account.Username != "linyiyao" || account.Source != SourceAD || !account.Known {
+		t.Fatalf("AD account through managed nsswitch symlink = %+v", account)
+	}
+}
+
 func TestResolverNeverPassesOptionLikeUsernamesToGetent(t *testing.T) {
 	runner := &recordingRunner{}
 	resolver := NewResolver(Options{
