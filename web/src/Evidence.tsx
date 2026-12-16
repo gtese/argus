@@ -2,6 +2,7 @@ import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useSta
 import { ApiError, api } from "./api";
 import { CloseIcon, RefreshIcon, ShieldIcon } from "./icons";
 import { eventAttributes, eventKindLabel, flattenEvents } from "./normalize";
+import { useDialogFocus } from "./useDialogFocus";
 import type {
   ArchiveVerification,
   ContentFinding,
@@ -191,6 +192,7 @@ export function ContentFindingsPage({
   const [classFilter, setClassFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<ContentFinding | null>(null);
+  const evidenceRef = useDialogFocus<HTMLElement>(Boolean(selected), () => setSelected(null));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -355,7 +357,14 @@ export function ContentFindingsPage({
         <div className="evidence-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setSelected(null);
         }}>
-          <aside aria-label="内容匹配证据" className="evidence-drawer" role="dialog">
+          <aside
+            aria-label="内容匹配证据"
+            aria-modal="true"
+            className="evidence-drawer"
+            ref={evidenceRef}
+            role="dialog"
+            tabIndex={-1}
+          >
             <div className="evidence-heading">
               <div>
                 <span className="panel-kicker">MASKED CONTENT EVIDENCE</span>

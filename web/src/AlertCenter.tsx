@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import { sanitizeEvidence } from "./Evidence";
+import { useDialogFocus } from "./useDialogFocus";
 import { BellIcon, CloseIcon, RefreshIcon, ShieldIcon } from "./icons";
 import type {
   AlertCategory,
@@ -317,6 +318,7 @@ export function AlertsPage({
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<AlertRecord | null>(null);
   const requestSequence = useRef(0);
+  const evidenceRef = useDialogFocus<HTMLElement>(Boolean(selected), () => setSelected(null));
 
   const fromForRange = useCallback((range: TimeRange) => {
     if (range === "all") return undefined;
@@ -396,15 +398,6 @@ export function AlertsPage({
   useEffect(() => {
     void load(false);
   }, [load]);
-
-  useEffect(() => {
-    if (!selected) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSelected(null);
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [selected]);
 
   const activeFrom = fromForRange(timeRange);
   const visibleAlerts = useMemo(
@@ -785,7 +778,9 @@ export function AlertsPage({
             aria-label="告警证据"
             aria-modal="true"
             className="evidence-drawer"
+            ref={evidenceRef}
             role="dialog"
+            tabIndex={-1}
           >
             <div className="evidence-heading">
               <div>

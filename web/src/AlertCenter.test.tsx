@@ -174,10 +174,16 @@ describe("security alert center", () => {
     const user = userEvent.setup();
     render(<AlertsPage devices={[device]} onSignedOut={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "查看证据" }));
+    const opener = await screen.findByRole("button", { name: "查看证据" });
+    opener.focus();
+    await user.click(opener);
     const drawer = screen.getByRole("dialog", { name: "告警证据" });
+    expect(within(drawer).getByRole("button", { name: "关闭证据" })).toHaveFocus();
     expect(within(drawer).getByText("内容命中")).toBeInTheDocument();
     expect(within(drawer).getByText(/hmac:beef/)).toBeInTheDocument();
     expect(within(drawer).queryByText(/RAW-BODY/)).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "告警证据" })).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
   });
 });

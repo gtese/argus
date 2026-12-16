@@ -12,6 +12,7 @@ import { AlertsPage, WhitelistPage } from "./Operations";
 import { ProcessWhitelistPage } from "./ProcessWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
 import { DiscoveryPage } from "./Discovery";
+import { useDialogFocus } from "./useDialogFocus";
 import {
   ActivityIcon,
   BellIcon,
@@ -409,6 +410,7 @@ function Console({
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">跳到主要内容</a>
       <header className="topbar">
         <div className="topbar-brand">
           <div className="brand-mark brand-mark--small">
@@ -420,35 +422,39 @@ function Console({
           </div>
         </div>
         <nav className="topnav" aria-label="主导航">
-          <button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")} type="button">
+          <span className="nav-section-label">态势</span>
+          <button aria-current={page === "overview" ? "page" : undefined} className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")} type="button">
             资产总览
           </button>
-          <button className={page === "accounts" ? "active" : ""} onClick={() => setPage("accounts")} type="button">
+          <button aria-current={page === "alerts" ? "page" : undefined} className={page === "alerts" ? "active" : ""} onClick={() => setPage("alerts")} type="button">
+            告警中心
+          </button>
+          <button aria-current={page === "content" ? "page" : undefined} className={page === "content" ? "active" : ""} onClick={() => setPage("content")} type="button">
+            内容审计
+          </button>
+          <span className="nav-section-label">资产与策略</span>
+          <button aria-current={page === "accounts" ? "page" : undefined} className={page === "accounts" ? "active" : ""} onClick={() => setPage("accounts")} type="button">
             账号目录
           </button>
-          <button className={page === "whitelist" ? "active" : ""} onClick={() => setPage("whitelist")} type="button">
+          <button aria-current={page === "discovery" ? "page" : undefined} className={page === "discovery" ? "active" : ""} onClick={() => setPage("discovery")} type="button">
+            扫描部署
+          </button>
+          <button aria-current={page === "whitelist" ? "page" : undefined} className={page === "whitelist" ? "active" : ""} onClick={() => setPage("whitelist")} type="button">
             外发白名单
           </button>
           <button
+            aria-current={page === "process-whitelist" ? "page" : undefined}
             className={page === "process-whitelist" ? "active" : ""}
             onClick={() => setPage("process-whitelist")}
             type="button"
           >
             进程白名单
           </button>
-          <button className={page === "discovery" ? "active" : ""} onClick={() => setPage("discovery")} type="button">
-            扫描部署
-          </button>
-          <button className={page === "content" ? "active" : ""} onClick={() => setPage("content")} type="button">
-            内容审计
-          </button>
-          <button className={page === "alerts" ? "active" : ""} onClick={() => setPage("alerts")} type="button">
-            告警中心
-          </button>
-          <button className={page === "fingerprints" ? "active" : ""} onClick={() => setPage("fingerprints")} type="button">
+          <span className="nav-section-label">数据治理</span>
+          <button aria-current={page === "fingerprints" ? "page" : undefined} className={page === "fingerprints" ? "active" : ""} onClick={() => setPage("fingerprints")} type="button">
             指纹库
           </button>
-          <button className={page === "retention" ? "active" : ""} onClick={() => setPage("retention")} type="button">
+          <button aria-current={page === "retention" ? "page" : undefined} className={page === "retention" ? "active" : ""} onClick={() => setPage("retention")} type="button">
             归档保留
           </button>
         </nav>
@@ -474,7 +480,7 @@ function Console({
         </div>
       </header>
 
-      <main className="page">
+      <main className="page" id="main-content" tabIndex={-1}>
         {page === "accounts" ? (
           <AccountDirectoryPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "discovery" ? (
@@ -858,6 +864,7 @@ function EnrollmentDialog({
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
+  const dialogRef = useDialogFocus<HTMLElement>(true, onClose);
 
   const createToken = useCallback(async () => {
     setLoading(true);
@@ -880,14 +887,6 @@ function EnrollmentDialog({
   useEffect(() => {
     void createToken();
   }, [createToken]);
-
-  useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
 
   const command = token
     ? [
@@ -942,7 +941,9 @@ function EnrollmentDialog({
         aria-labelledby="enrollment-title"
         aria-modal="true"
         className="modal-card"
+        ref={dialogRef}
         role="dialog"
+        tabIndex={-1}
       >
         <button aria-label="关闭" className="modal-close" onClick={onClose} type="button">
           <CloseIcon />
