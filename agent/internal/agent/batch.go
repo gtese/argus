@@ -27,6 +27,8 @@ type RunOptions struct {
 	Now                 func() time.Time
 	Update              UpdateStatus
 	Spool               SpoolStatus
+	NetworkContext      string
+	SubmissionInterval  time.Duration
 }
 
 type UpdateStatus struct {
@@ -205,6 +207,16 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 	}
 	if options.CertificateNotAfter != "" {
 		heartbeatAttributes["certificate_not_after"] = options.CertificateNotAfter
+	}
+	if options.NetworkContext != "" {
+		heartbeatAttributes["network_context"] = options.NetworkContext
+	}
+	if options.SubmissionInterval > 0 {
+		seconds := int64(options.SubmissionInterval / time.Second)
+		if seconds < 1 {
+			seconds = 1
+		}
+		heartbeatAttributes["submission_interval_seconds"] = strconv.FormatInt(seconds, 10)
 	}
 	specs := []struct {
 		kind       v1.EventKind

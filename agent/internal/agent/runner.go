@@ -8,6 +8,7 @@ import (
 
 	"github.com/gtese/argus/agent/internal/behavior"
 	"github.com/gtese/argus/agent/internal/inventory"
+	"github.com/gtese/argus/agent/internal/networkpolicy"
 	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
 	v1 "github.com/gtese/argus/contracts/v1"
@@ -34,6 +35,7 @@ type Runner struct {
 	OnHeartbeatSent     func(version string) error
 	UpdateStatus        func() UpdateStatus
 	Spool               *spool.Store
+	NetworkPolicy       *networkpolicy.Detector
 }
 
 type contentVisibilityProvider interface {
@@ -155,7 +157,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r.Spool != nil {
 		return r.runSpool(ctx)
 	}
-	interval := r.Options.Interval
+	interval := r.collectionInterval(r.Options.Interval)
 	if interval <= 0 {
 		interval = time.Minute
 	}
@@ -168,6 +170,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		retryMax = time.Minute
 	}
 	retryDelay := retryMin
+	if r.NetworkPolicy != nil {
+		_, retryMin, retryMax = r.NetworkPolicy.Intervals(false)
+		retryDelay = retryMin
+	}
 	for {
 		cursor, err := r.Store.LoadCursor()
 		if err != nil {
@@ -187,7 +193,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		if err := r.Sender.Send(ctx, batch); err != nil {
 			log.Printf("argus-agent: upload failed, will retry: %v", err)
-			if !sleepContext(ctx, retryDelay) {
+			if !sleepContextWake(ctx, retryDelay, r.contextWake()) {
 				return ctx.Err()
 			}
 			retryDelay *= 2
@@ -216,10 +222,43 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 		retryDelay = retryMin
-		if !sleepContext(ctx, interval) {
+		nextInterval := r.uploadInterval(batch, interval)
+		if !sleepContextWake(ctx, nextInterval, r.contextWake()) {
 			return ctx.Err()
 		}
 	}
+}
+
+func (r *Runner) collectionInterval(base time.Duration) time.Duration {
+	if r.NetworkPolicy != nil {
+		return r.NetworkPolicy.CollectionInterval(base)
+	}
+	return base
+}
+
+func (r *Runner) uploadInterval(batch v1.Batch, fallback time.Duration) time.Duration {
+	if r.NetworkPolicy == nil {
+		return fallback
+	}
+	interval, _, _ := r.NetworkPolicy.Intervals(batchHasHighPriority(batch))
+	return interval
+}
+
+func (r *Runner) contextWake() <-chan struct{} {
+	if r.NetworkPolicy == nil {
+		return nil
+	}
+	return r.NetworkPolicy.Wake()
+}
+
+func batchHasHighPriority(batch v1.Batch) bool {
+	for _, event := range batch.Events {
+		switch event.Kind {
+		case v1.EventKindAuthFailure, v1.EventKindSudoExec, v1.EventKindContentMatch:
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) collectBehavior(ctx context.Context) ([]behavior.Record, behavior.Coverage) {
@@ -283,5 +322,37 @@ func sleepContext(ctx context.Context, delay time.Duration) bool {
 		return false
 	case <-timer.C:
 		return true
+	}
+}
+
+func sleepContextWake(ctx context.Context, delay time.Duration, wake <-chan struct{}) bool {
+	if delay <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-wake:
+		return true
+	case <-timer.C:
+		return true
+	}
+}
+
+func waitContextWake(ctx context.Context, delay time.Duration, wake <-chan struct{}) (woke, ok bool) {
+	if delay <= 0 {
+		return false, ctx.Err() == nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false, false
+	case <-wake:
+		return true, true
+	case <-timer.C:
+		return false, true
 	}
 }

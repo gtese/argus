@@ -207,7 +207,7 @@ The agent stores collected events under `/var/lib/argus-agent/spool`:
 - every queue entry and the pending replay batch are AES-256-GCM encrypted,
   with priority/time-bound additional authenticated data;
 - entries are bounded to 64 events and 1 MiB, and the default total cap is
-  2,048 MiB (`--spool-max-bytes`), including entries, the pending replay
+  1,024 MiB (`--spool-max-bytes`), including entries, the pending replay
   batch, quarantine files and incomplete atomic-write files;
 - high-priority authentication, sudo, inventory, content findings and client
   health are retained ahead of process/network detail; when the cap is reached
@@ -231,6 +231,26 @@ the encrypted pending batch but before deleting the legacy file.
 At the default cap, entries are retained for at least 72 hours when the event
 volume fits. Collection continues while the platform is unreachable, and the
 uploader drains queued entries when connectivity returns.
+
+## Network-context submission policy
+
+The agent classifies its up interfaces before choosing upload timing:
+
+- corporate: `172.16.50.0/24`, `172.16.10.0/24`, `192.168.9.0/24`;
+- VPN: `10.1.1.0/24`; VPN wins when a VPN interface and another matching
+  interface are both present;
+- external: any other non-loopback address or when no approved interface is
+  present.
+
+Defaults are 30-second normal uploads on the corporate network, 60-second
+uploads over VPN, and five-minute retries while external/unreachable, growing
+with bounded backoff to 30 minutes. A change in detected context wakes the
+uploader immediately. Authentication failures, sudo calls and content matches
+use the shorter high-priority interval; ordinary heartbeat, process and
+network detail do not. Collection and encrypted spooling continue on every
+network, so VPN loss or external operation never stops local evidence
+retention. All CIDRs and intervals are configurable with the `--corporate-*`,
+`--vpn-*`, `--external-*` and `--context-refresh-interval` flags.
 
 ## Device certificate renewal
 

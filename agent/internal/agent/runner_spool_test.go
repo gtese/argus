@@ -15,6 +15,7 @@ import (
 
 	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
+	v1 "github.com/gtese/argus/contracts/v1"
 )
 
 func spoolTestRunner(t *testing.T, sender BatchSender) (*Runner, *spool.Store, *state.Store) {
@@ -166,5 +167,44 @@ func TestRunnerSpoolRecoversCrashAfterEncryptedPendingBeforeLegacyCleanup(t *tes
 	}
 	if encrypted.Stats().Entries != 0 {
 		t.Fatalf("entry remains after acknowledgement: %+v", encrypted.Stats())
+	}
+}
+
+func TestUrgentSubmissionKindsExcludeHeartbeatAndProcessDetail(t *testing.T) {
+	normal := v1.Batch{Events: []v1.Event{
+		{Kind: v1.EventKindClientHeartbeat},
+		{Kind: v1.EventKindProcessExec},
+		{Kind: v1.EventKindNetworkConnect},
+	}}
+	if batchHasHighPriority(normal) {
+		t.Fatal("normal heartbeat/process batch was treated as urgent")
+	}
+	for _, kind := range []v1.EventKind{v1.EventKindAuthFailure, v1.EventKindSudoExec, v1.EventKindContentMatch} {
+		if !batchHasHighPriority(v1.Batch{Events: []v1.Event{{Kind: kind}}}) {
+			t.Fatalf("%s was not treated as urgent", kind)
+		}
+	}
+}
+
+func TestWaitContextWakeReturnsImmediatelyOnNetworkChange(t *testing.T) {
+	wake := make(chan struct{}, 1)
+	start := time.Now()
+	done := make(chan bool, 1)
+	go func() {
+		woke, ok := waitContextWake(context.Background(), time.Hour, wake)
+		done <- ok && woke
+	}()
+	time.Sleep(10 * time.Millisecond)
+	wake <- struct{}{}
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("wake did not report context change")
+		}
+		if time.Since(start) > time.Second {
+			t.Fatal("context wake waited for long interval")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("context wake did not interrupt wait")
 	}
 }

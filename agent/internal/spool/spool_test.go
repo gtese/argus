@@ -30,6 +30,12 @@ func fixedRandom() *bytes.Reader {
 	return bytes.NewReader(raw)
 }
 
+func TestDefaultSpoolLimitIsOneGiB(t *testing.T) {
+	if DefaultMaxBytes != int64(1<<30) {
+		t.Fatalf("DefaultMaxBytes = %d, want 1 GiB", DefaultMaxBytes)
+	}
+}
+
 func TestSpoolEncryptsEventsAtRest(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)

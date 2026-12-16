@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	DefaultMaxBytes = int64(2 << 30)
+	DefaultMaxBytes = int64(1 << 30)
 	DefaultMinAge   = 72 * time.Hour
 	MaxEntryBytes   = int64(1 << 20)
 	maxEventsEntry  = 64

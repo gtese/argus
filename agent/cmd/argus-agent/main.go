@@ -28,6 +28,7 @@ import (
 	"github.com/gtese/argus/agent/internal/content"
 	"github.com/gtese/argus/agent/internal/enroll"
 	"github.com/gtese/argus/agent/internal/inventory"
+	"github.com/gtese/argus/agent/internal/networkpolicy"
 	certrenew "github.com/gtese/argus/agent/internal/renew"
 	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
@@ -130,6 +131,16 @@ func runAgent(args []string) error {
 	interval := flags.Duration("interval", time.Minute, "inventory interval")
 	behaviorInterval := flags.Duration("behavior-interval", behavior.DefaultPollInterval, "session/process/network polling interval")
 	behaviorEnabled := flags.Bool("behavior-enabled", true, "enable Linux behavior and network collection")
+	corporateCIDRs := flags.String("corporate-cidrs", "172.16.50.0/24,172.16.10.0/24,192.168.9.0/24", "comma-separated corporate IPv4 CIDRs")
+	vpnCIDRs := flags.String("vpn-cidrs", "10.1.1.0/24", "comma-separated VPN IPv4 CIDRs")
+	corporateInterval := flags.Duration("corporate-interval", networkpolicy.DefaultCorporateInterval, "normal upload interval on the corporate network")
+	corporateHighInterval := flags.Duration("corporate-high-interval", networkpolicy.DefaultCorporateHighInterval, "upload interval after high-priority events on the corporate network")
+	vpnInterval := flags.Duration("vpn-interval", networkpolicy.DefaultVPNInterval, "normal upload interval through VPN")
+	vpnHighInterval := flags.Duration("vpn-high-interval", networkpolicy.DefaultVPNHighInterval, "upload interval after high-priority events through VPN")
+	externalInterval := flags.Duration("external-interval", networkpolicy.DefaultExternalInterval, "normal upload interval while external or unreachable")
+	externalRetryMin := flags.Duration("external-retry-min", networkpolicy.DefaultExternalRetryMin, "initial retry delay while external")
+	externalRetryMax := flags.Duration("external-retry-max", networkpolicy.DefaultExternalRetryMax, "maximum retry delay while external")
+	contextRefresh := flags.Duration("context-refresh-interval", networkpolicy.DefaultContextRefreshInterval, "network context detection interval")
 	proxyIP := flags.String("proxy-ip", "172.16.10.253", "AI proxy IP used to mark via_proxy connections")
 	contentEnabled := flags.Bool("content-enabled", true, "enabled bounded plaintext DLP capture for supported tools")
 	spoolMaxBytes := flags.Int64("spool-max-bytes", spool.DefaultMaxBytes, "encrypted local spool size limit")
@@ -166,6 +177,29 @@ func runAgent(args []string) error {
 	if *spoolMaxBytes < 1024 {
 		return errors.New("--spool-max-bytes must be at least 1024")
 	}
+	corporatePrefixes, err := networkpolicy.ParseCIDRs(*corporateCIDRs)
+	if err != nil {
+		return fmt.Errorf("--corporate-cidrs: %w", err)
+	}
+	vpnPrefixes, err := networkpolicy.ParseCIDRs(*vpnCIDRs)
+	if err != nil {
+		return fmt.Errorf("--vpn-cidrs: %w", err)
+	}
+	if *corporateInterval <= 0 || *corporateHighInterval <= 0 || *vpnInterval <= 0 ||
+		*vpnHighInterval <= 0 || *externalInterval <= 0 ||
+		*externalRetryMin <= 0 || *externalRetryMax < *externalRetryMin || *contextRefresh < time.Second {
+		return errors.New("network intervals must be positive, external retry max must be >= min, and context refresh must be at least 1s")
+	}
+	policyDetector := networkpolicy.NewDetector(networkpolicy.Config{
+		CorporateCIDRs: corporatePrefixes, VPNCIDRs: vpnPrefixes,
+		CorporateInterval: *corporateInterval, CorporateHigh: *corporateHighInterval,
+		VPNInterval: *vpnInterval, VPNHigh: *vpnHighInterval,
+		ExternalInterval: *externalInterval,
+		ExternalRetryMin: *externalRetryMin, ExternalRetryMax: *externalRetryMax,
+		ConnectedRetryMin: networkpolicy.DefaultConnectedRetryMin,
+		ConnectedRetryMax: networkpolicy.DefaultConnectedRetryMax,
+		RefreshInterval:   *contextRefresh,
+	})
 	store := state.New(*stateDir)
 	spoolStore, err := spool.Open(*stateDir, spool.Options{MaxBytes: *spoolMaxBytes})
 	if err != nil {
@@ -309,6 +343,7 @@ func runAgent(args []string) error {
 		Content:             contentCollector,
 		RefreshFingerprints: refreshFingerprints,
 		Sender:              agent.Uploader{ServerURL: *serverURL, Client: httpClient},
+		NetworkPolicy:       policyDetector,
 		Options: agent.RunOptions{
 			DeviceID:            enrollment.DeviceID,
 			AgentVersion:        Version,
@@ -337,6 +372,7 @@ func runAgent(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go policyDetector.Run(ctx)
 	go runRenewalLoop(ctx, stop, store, *serverCA, *serverURL)
 	if agentUpdater != nil {
 		go agentUpdater.Run(ctx)

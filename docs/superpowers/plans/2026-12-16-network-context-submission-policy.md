@@ -13,7 +13,7 @@
 ## Submission policy
 
 - Corporate: 30-second normal batch interval; security-relevant events next batch immediately
-- VPN: 60-second normal batch interval; compressed/rate-conscious uploads and no high-frequency retry storms
+- VPN: 60-second normal batch interval, bounded retry behavior, and no high-frequency retry storms
 - External/unreachable: 5-minute initial retry with bounded exponential backoff to 30 minutes; no data loss, collection continues locally
 - Any network-context change wakes the sender immediately so VPN/internal reconnection replays queued events without waiting for a long backoff
 - Context detection is advisory for scheduling only and never changes what is collected, redacted, or alerted

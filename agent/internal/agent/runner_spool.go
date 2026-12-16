@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/networkpolicy"
 	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
 	v1 "github.com/gtese/argus/contracts/v1"
@@ -68,6 +69,10 @@ func (r *Runner) spoolRunOptions() RunOptions {
 			DroppedLow: stats.DroppedLow, CorruptEntries: stats.CorruptEntries,
 			OldestDroppedAt: stats.OldestDroppedAt, NewestDroppedAt: stats.NewestDroppedAt,
 		}
+	}
+	if r.NetworkPolicy != nil {
+		options.NetworkContext = string(r.NetworkPolicy.Context())
+		options.SubmissionInterval, _, _ = r.NetworkPolicy.Intervals(false)
 	}
 	return options
 }
@@ -219,9 +224,9 @@ func (r *Runner) runSpool(ctx context.Context) error {
 	if err := r.migrateLegacyPending(); err != nil {
 		return err
 	}
-	interval := r.Options.Interval
-	if interval <= 0 {
-		interval = time.Minute
+	baseInterval := r.Options.Interval
+	if baseInterval <= 0 {
+		baseInterval = time.Minute
 	}
 	retryMin := r.RetryMin
 	if retryMin <= 0 {
@@ -231,15 +236,24 @@ func (r *Runner) runSpool(ctx context.Context) error {
 	if retryMax < retryMin {
 		retryMax = time.Minute
 	}
+	if r.NetworkPolicy != nil {
+		_, retryMin, retryMax = r.NetworkPolicy.Intervals(false)
+	}
 	retryDelay := retryMin
 	var nextCollect time.Time
+	var nextAttempt time.Time
+	wake := r.contextWake()
 	for {
 		now := time.Now()
 		if nextCollect.IsZero() || !now.Before(nextCollect) {
 			if err := r.collectIntoSpool(ctx); err != nil {
 				log.Printf("argus-agent: collect into spool failed: %v", err)
+			} else {
+				if nextAttempt.IsZero() {
+					nextAttempt = time.Now()
+				}
 			}
-			nextCollect = time.Now().Add(interval)
+			nextCollect = time.Now().Add(r.collectionInterval(baseInterval))
 		}
 		cursor, err := r.Store.LoadCursor()
 		if err != nil {
@@ -248,46 +262,72 @@ func (r *Runner) runSpool(ctx context.Context) error {
 			}
 			continue
 		}
-		pending, err := r.pendingFromSpool(cursor)
-		if err != nil {
-			log.Printf("argus-agent: prepare spool batch failed: %v", err)
-			if !sleepContext(ctx, retryMin) {
-				return ctx.Err()
-			}
-			continue
-		}
-		if pending != nil {
-			if err := r.Sender.Send(ctx, pending.Batch); err != nil {
-				log.Printf("argus-agent: upload failed, retaining encrypted spool: %v", err)
-				untilCollect := time.Until(nextCollect)
-				wait := retryDelay
-				if untilCollect > 0 && untilCollect < wait {
-					wait = untilCollect
-				}
-				if wait < 200*time.Millisecond {
-					wait = 200 * time.Millisecond
-				}
-				if !sleepContext(ctx, wait) {
+		hasWork := r.Spool.HasEntries()
+		if hasWork && (nextAttempt.IsZero() || !now.Before(nextAttempt)) {
+			pending, err := r.pendingFromSpool(cursor)
+			if err != nil {
+				log.Printf("argus-agent: prepare spool batch failed: %v", err)
+				if !sleepContext(ctx, retryMin) {
 					return ctx.Err()
-				}
-				retryDelay *= 2
-				if retryDelay > retryMax {
-					retryDelay = retryMax
 				}
 				continue
 			}
-			if err := r.acceptPending(cursor, pending); err != nil {
-				return err
+			if pending != nil {
+				if err := r.Sender.Send(ctx, pending.Batch); err != nil {
+					log.Printf("argus-agent: upload failed, retaining encrypted spool: %v", err)
+					nextAttempt = time.Now().Add(retryDelay)
+					retryDelay *= 2
+					if retryDelay > retryMax {
+						retryDelay = retryMax
+					}
+					continue
+				}
+				if err := r.acceptPending(cursor, pending); err != nil {
+					return err
+				}
+				highPriority := batchHasHighPriority(pending.Batch)
+				uploadInterval := r.uploadInterval(pending.Batch, baseInterval)
+				if r.Spool.HasEntries() &&
+					(r.NetworkPolicy == nil || r.NetworkPolicy.Context() != networkpolicy.ContextExternal) &&
+					uploadInterval > time.Second {
+					// Drain a reconnect backlog promptly without creating an
+					// unbounded send loop.
+					uploadInterval = time.Second
+				}
+				if r.NetworkPolicy != nil {
+					_, retryMin, retryMax = r.NetworkPolicy.Intervals(highPriority)
+				}
+				retryDelay = retryMin
+				nextAttempt = time.Now().Add(uploadInterval)
+				if highPriority && time.Until(nextCollect) > uploadInterval {
+					nextCollect = time.Now().Add(uploadInterval)
+				}
+				continue
 			}
-			retryDelay = retryMin
-			continue
 		}
+		now = time.Now()
 		wait := time.Until(nextCollect)
+		hasWork = r.Spool.HasEntries()
+		if hasWork && !nextAttempt.IsZero() {
+			untilAttempt := time.Until(nextAttempt)
+			if wait <= 0 || untilAttempt < wait {
+				wait = untilAttempt
+			}
+		}
 		if wait < 0 {
 			wait = 0
 		}
-		if !sleepContext(ctx, wait) {
+		woke, ok := waitContextWake(ctx, wait, wake)
+		if !ok {
 			return ctx.Err()
+		}
+		if woke {
+			nextCollect = time.Time{}
+			nextAttempt = time.Time{}
+			if r.NetworkPolicy != nil {
+				_, retryMin, retryMax = r.NetworkPolicy.Intervals(false)
+				retryDelay = retryMin
+			}
 		}
 	}
 }
