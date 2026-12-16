@@ -70,6 +70,9 @@ func (r *Runner) SendOnce(ctx context.Context) (v1.Batch, error) {
 	if err := r.Store.ClearPendingBatch(); err != nil {
 		return v1.Batch{}, err
 	}
+	if err := r.updateInventoryDigests(batch); err != nil {
+		log.Printf("argus-agent: persist inventory baseline failed: %v", err)
+	}
 	if r.OnHeartbeatSent != nil {
 		if version := acceptedHeartbeatVersion(batch); version != "" {
 			if err := r.OnHeartbeatSent(version); err != nil {
@@ -128,7 +131,7 @@ func (r *Runner) loadOrBuildPending(ctx context.Context, cursor state.Cursor) (v
 	if r.UpdateStatus != nil {
 		options.Update = r.UpdateStatus()
 	}
-	batch, err := BuildBatchWithBehavior(snapshot, records, coverage, cursor.NextSequence, cursor.PrevHash, options)
+	batch, err := r.buildBatchWithInventoryPolicy(snapshot, records, coverage, cursor.NextSequence, cursor.PrevHash, options)
 	if err != nil {
 		return v1.Batch{}, err
 	}
@@ -208,6 +211,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		if err := r.Store.ClearPendingBatch(); err != nil {
 			return err
+		}
+		if err := r.updateInventoryDigests(batch); err != nil {
+			log.Printf("argus-agent: persist inventory baseline failed: %v", err)
 		}
 		if r.OnHeartbeatSent != nil {
 			if version := acceptedHeartbeatVersion(batch); version != "" {
