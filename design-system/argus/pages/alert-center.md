@@ -2,7 +2,7 @@
 
 > **PROJECT:** Argus
 > **Page Type:** Security operations triage dashboard
-> **Runtime source:** `web/src/AlertCenter.tsx`, `web/src/argus-theme.css`
+> **Runtime source:** `web/src/AlertCenter.tsx`, `web/src/argus-theme.css`, `web/src/argus-light.css`
 
 This page overrides the generic master examples with an investigation workflow.
 
@@ -17,7 +17,7 @@ This page overrides the generic master examples with an investigation workflow.
 
 ## Visual hierarchy
 
-- Use a neutral blue-black surface for normal content.
+- Use white and cool pearl surfaces for normal content.
 - Use jade for healthy, monitored, and actionable controls.
 - Use coral only for critical/high-risk alerts and destructive actions.
 - Use amber for pending, medium-risk, and degraded states.

@@ -1,0 +1,835 @@
+/*
+ * Argus bright workspace.
+ * Product position: data-security operations and DLP audit console for SOC analysts.
+ * Light surfaces improve long-session readability; jade, amber, and coral retain risk semantics.
+ */
+
+:root {
+  --bg: #f2f6fa;
+  --surface: #ffffff;
+  --surface-raised: #f8fafc;
+  --surface-soft: #eef4f8;
+  --panel: #ffffff;
+  --line: rgba(35, 59, 86, 0.13);
+  --line-strong: rgba(35, 59, 86, 0.23);
+  --text: #14253a;
+  --muted: #526a81;
+  --muted-strong: #334b63;
+  --blue: #2567a9;
+  --cyan: #087f8d;
+  --green: #08775c;
+  --amber: #936100;
+  --red: #bd3044;
+  --violet: #6551b8;
+  --security-primary: #0b8769;
+  --security-primary-strong: #086b55;
+  --security-primary-ink: #ffffff;
+  --security-danger: #c7374c;
+  --security-focus: #086e57;
+  --security-grid: rgba(47, 83, 118, 0.045);
+  --shadow-panel: 0 10px 28px rgba(32, 57, 86, 0.075);
+  color: var(--text);
+  background: var(--bg);
+}
+
+html {
+  color-scheme: light;
+  background: var(--bg);
+}
+
+body {
+  color: var(--text);
+  background:
+    radial-gradient(circle at 84% 0%, rgba(45, 183, 151, 0.09), transparent 34rem),
+    radial-gradient(circle at 20% 112%, rgba(66, 139, 196, 0.08), transparent 38rem),
+    var(--bg);
+}
+
+::selection {
+  color: #05251c;
+  background: #a8ead5;
+}
+
+* {
+  scrollbar-color: #b4c4d4 transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #b4c4d4;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+button:not(:disabled),
+a[href] {
+  cursor: pointer;
+}
+
+:where(button, a, input, select, textarea):focus-visible {
+  outline-color: var(--security-focus);
+  box-shadow: 0 0 0 4px rgba(8, 110, 87, 0.13);
+}
+
+/* Brand */
+.brand-mark {
+  color: #ffffff;
+  background: linear-gradient(145deg, #16a486, #087159);
+  border-color: rgba(25, 128, 103, 0.22);
+  box-shadow: 0 8px 20px rgba(11, 135, 105, 0.18);
+}
+
+.brand-caption,
+.topbar-brand span {
+  color: #647a91;
+}
+
+/* Login: a bright product story rather than a dark hero */
+.login-page {
+  background: #f4f7fb;
+}
+
+.login-story {
+  background:
+    linear-gradient(145deg, rgba(247, 252, 250, 0.96), rgba(235, 245, 250, 0.94)),
+    repeating-linear-gradient(90deg, transparent 0 47px, var(--security-grid) 48px),
+    repeating-linear-gradient(0deg, transparent 0 47px, var(--security-grid) 48px);
+  border-color: #d9e4ee;
+}
+
+.story-glow--one {
+  background: radial-gradient(circle, rgba(65, 196, 158, 0.19), transparent 68%);
+}
+
+.story-glow--two {
+  background: radial-gradient(circle, rgba(95, 167, 214, 0.17), transparent 68%);
+}
+
+.eyebrow,
+.login-kicker,
+.eyebrow--dark,
+.panel-kicker {
+  color: #08735a;
+}
+
+.story-copy h1,
+.login-heading h2 {
+  color: #102238;
+}
+
+.story-description,
+.login-heading p {
+  color: #526a81;
+}
+
+.trust-strip {
+  color: #415a72;
+}
+
+.trust-strip .status-dot {
+  color: #0b8769;
+}
+
+.login-panel {
+  background: #ffffff;
+  border-left-color: #dce6ef;
+}
+
+.login-card {
+  background: #ffffff;
+  border-color: #dbe5ef;
+  box-shadow: 0 18px 48px rgba(38, 63, 92, 0.1);
+}
+
+.login-footnote,
+.login-divider {
+  color: #6b7f94;
+}
+
+.sso-button {
+  color: #174f68;
+  background: #eef8fb;
+  border-color: #b8d8e5;
+}
+
+.sso-button:hover {
+  background: #e3f3f8;
+  border-color: #8fc1d4;
+}
+
+/* Bright application shell */
+.topbar {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.99), rgba(247, 250, 253, 0.99)),
+    #ffffff;
+  border-right-color: #d7e2ed;
+  box-shadow: 4px 0 24px rgba(31, 54, 83, 0.045);
+}
+
+.topbar::before {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 39px, rgba(68, 101, 135, 0.035) 40px),
+    linear-gradient(180deg, rgba(35, 164, 132, 0.07), transparent 20rem);
+}
+
+.topbar-brand {
+  border-bottom-color: #dde7f0;
+}
+
+.topbar-brand strong {
+  color: #13263b;
+}
+
+.nav-section-label {
+  color: #71859a;
+}
+
+.topnav button {
+  color: #4d6379;
+}
+
+.topnav button:hover {
+  color: #152b40;
+  background: #eef4f8;
+  border-color: #e0e9f1;
+}
+
+.topnav button.active {
+  color: #075d4a;
+  background: linear-gradient(90deg, #def4ed, #edf8f4);
+  border-color: #bde2d5;
+}
+
+.topnav button::before {
+  background: #0b8769;
+}
+
+.topbar-actions {
+  border-top-color: #dce5ef;
+}
+
+.admin-name {
+  color: #3d5369;
+}
+
+.avatar {
+  color: #ffffff;
+  background: linear-gradient(145deg, #169c7d, #087159);
+}
+
+.icon-button,
+.ghost-button {
+  color: #4f667c;
+}
+
+.icon-button:hover,
+.ghost-button:hover {
+  color: #152b40;
+  background: #eef4f8;
+  border-color: #d7e2ec;
+}
+
+.page::before {
+  background:
+    linear-gradient(90deg, transparent 0 95%, rgba(60, 95, 127, 0.025) 96%),
+    repeating-linear-gradient(0deg, transparent 0 47px, rgba(60, 95, 127, 0.025) 48px);
+}
+
+.hero-row h1,
+.panel-heading h2,
+.detail-heading h2,
+.security-results-heading h2,
+.alert-heading h3 {
+  color: #14263a;
+}
+
+.page-subtitle,
+.detail-heading p,
+.security-results-heading p {
+  color: #5d7389;
+}
+
+/* Controls */
+.primary-button {
+  color: #ffffff;
+  background: linear-gradient(135deg, #0d8d6e, #086d56);
+  border-color: rgba(5, 93, 72, 0.25);
+  box-shadow: 0 8px 18px rgba(8, 107, 85, 0.17);
+}
+
+.secondary-button {
+  color: #263f57;
+  background: #ffffff;
+  border-color: #cbd7e3;
+}
+
+.secondary-button:hover:not(:disabled) {
+  color: #0a5c4b;
+  background: #f0f8f5;
+  border-color: #9bcabc;
+}
+
+.filter-tab {
+  color: #536a80;
+  background: #f8fafc;
+  border-color: #d4dfea;
+}
+
+.filter-tab:hover {
+  color: #1a344c;
+  border-color: #b7c8d8;
+}
+
+.filter-tab.active {
+  color: #075f4c;
+  background: #e5f5ef;
+  border-color: #acd9ca;
+}
+
+.danger-button {
+  color: #a82338;
+  background: #fff0f2;
+  border-color: #f1bcc4;
+}
+
+.danger-outline-button {
+  color: #a9243a;
+  border-color: #e2a6b0;
+}
+
+.field > span {
+  color: #344b62;
+}
+
+.field input,
+.field select,
+.field textarea,
+.search-box input,
+.security-filter-field select,
+.security-search input {
+  color: #182c41;
+  background: #ffffff;
+  border-color: #cbd7e3;
+}
+
+.field input::placeholder,
+.search-box input::placeholder,
+.security-search input::placeholder {
+  color: #5f7388;
+}
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus,
+.search-box input:focus,
+.security-filter-field select:focus,
+.security-search input:focus {
+  background: #ffffff;
+  border-color: #159477;
+  box-shadow: 0 0 0 3px rgba(11, 135, 105, 0.12);
+}
+
+/* Cards and metrics */
+.metric-card,
+.panel {
+  background: #ffffff;
+  border-color: #d9e3ed;
+  box-shadow: var(--shadow-panel);
+}
+
+.metric-card:hover {
+  border-color: #b8cadb;
+}
+
+.metric-card::after {
+  opacity: 0.9;
+}
+
+.metric-icon {
+  background: color-mix(in srgb, var(--tone) 11%, white);
+  border-color: color-mix(in srgb, var(--tone) 22%, white);
+}
+
+.metric-label {
+  color: #556d84;
+}
+
+.metric-card p {
+  color: #687e94;
+}
+
+.panel-heading {
+  background: #fbfcfe;
+  border-bottom-color: #dfe7ef;
+}
+
+.count-badge {
+  color: #405970;
+  background: #f0f4f8;
+  border-color: #d5e0ea;
+}
+
+.device-list-head,
+.event-table th,
+.operations-table th,
+.directory-table th {
+  color: #4f667c;
+  background: #f3f6f9;
+}
+
+.device-row {
+  border-top-color: #e5ebf1;
+}
+
+.device-row:hover {
+  background: #f1f8f5;
+}
+
+.device-row.selected {
+  background: linear-gradient(90deg, #e4f5ef, #f7fbfa);
+  box-shadow: inset 3px 0 #0b8769;
+}
+
+.device-row strong,
+.detail-item strong,
+.inventory-line,
+.directory-table td strong,
+.directory-table td time {
+  color: #1c3349;
+}
+
+.device-row small,
+.detail-item span,
+.inventory-heading > span,
+.muted-copy,
+.table-empty {
+  color: #60778d;
+}
+
+.server-avatar {
+  color: #08775c;
+  background: #e8f6f1;
+  border-color: #c3e2d7;
+}
+
+.detail-item,
+.evidence-facts > div {
+  background: #f7f9fb;
+  border-color: #dce5ee;
+}
+
+.inventory-heading h3 {
+  color: #304960;
+}
+
+.status-pill.online {
+  color: #06624f;
+  background: #e3f5ef;
+  border-color: #b9deD2;
+}
+
+.status-pill.offline {
+  color: #805700;
+  background: #fff5df;
+  border-color: #eedba8;
+}
+
+.account-chip {
+  color: #175b7f;
+  background: #eaf5fb;
+  border-color: #c4deeb;
+}
+
+.rule-chip,
+.mini-state {
+  color: #405970;
+  background: #edf2f7;
+  border-color: #d7e0e9;
+}
+
+.mini-state.positive {
+  color: #07624f;
+  background: #e2f4ee;
+}
+
+/* Tables */
+.event-table td,
+.operations-table td,
+.directory-table td {
+  color: #30485f;
+  border-top-color: #e6ecf2;
+}
+
+.event-table tbody tr:hover,
+.operations-table tbody tr:hover,
+.directory-table tbody tr:hover {
+  background: #f4faf7;
+}
+
+.event-table time,
+.directory-table time,
+.alert-heading time {
+  color: #596f86;
+}
+
+.event-tag--inventory {
+  color: #245f97;
+  background: #e8f2fb;
+}
+
+.event-tag--activity {
+  color: #086d78;
+  background: #e3f5f6;
+}
+
+.event-tag--alert {
+  color: #ab293b;
+  background: #fdebed;
+}
+
+.event-tag--warn {
+  color: #855900;
+  background: #fff3d7;
+}
+
+.loading-rows span {
+  background: linear-gradient(90deg, #e8edf3 20%, #f5f7fa 50%, #e8edf3 80%);
+}
+
+.policy-type {
+  color: #17627a;
+  background: #e8f5f8;
+}
+
+.rule-chip,
+.account-chip {
+  border-color: #d5e0e9;
+}
+
+.process-policy-note {
+  background: linear-gradient(105deg, #ecf7f3, #fafcfd 58%);
+  border-color: #c6ded5;
+}
+
+.process-policy-note ul {
+  color: #405970;
+}
+
+.process-policy-note code,
+.policy-value {
+  color: #174a60;
+}
+
+.policy-type.policy-disabled {
+  color: #5e6e7d;
+  background: #edf0f3;
+}
+
+.account-source--local {
+  color: #07624f;
+  background: #e1f4ed;
+  border-color: #b9dfd2;
+}
+
+.account-source--ad {
+  color: #215f99;
+  background: #e7f1fb;
+  border-color: #bfd7ee;
+}
+
+.account-source--nss {
+  color: #5845a5;
+  background: #efebfa;
+  border-color: #d4caef;
+}
+
+.account-source--unknown {
+  color: #805700;
+  background: #fff3d7;
+  border-color: #eedba8;
+}
+
+/* Alert command center */
+.security-kpi {
+  background:
+    radial-gradient(circle at 95% 8%, rgba(30, 158, 126, 0.055), transparent 45%),
+    #ffffff;
+  border-color: #d8e3ed;
+}
+
+.security-kpi span {
+  color: #516a81;
+}
+
+.security-kpi strong {
+  color: #14273b;
+}
+
+.security-kpi small {
+  color: #667c91;
+}
+
+.security-kpi--open::after { background: #0b8769; }
+.security-kpi--urgent::after { background: #c7374c; }
+.security-kpi--assets::after { background: #327bb8; }
+.security-kpi--events::after { background: #bd7a08; }
+
+.security-filter-panel {
+  background: #ffffff;
+}
+
+.security-category-tabs {
+  background: #fbfcfe;
+  border-bottom-color: #dfe7ef;
+}
+
+.security-category-tab {
+  color: #536b81;
+}
+
+.security-category-tab:hover {
+  color: #172f46;
+}
+
+.security-category-tab strong {
+  color: #48647d;
+  background: #eaf0f5;
+}
+
+.security-category-tab.active {
+  color: #075e4c;
+  border-bottom-color: #0b8769;
+}
+
+.security-category-tab.active strong {
+  color: #075e4c;
+  background: #dff2eb;
+}
+
+.security-filter-row {
+  background: #f8fafc;
+}
+
+.security-filter-field {
+  color: #5d7389;
+}
+
+.security-result-count {
+  color: #5a7188;
+}
+
+.security-alert-group {
+  background: #ffffff;
+  border-color: #d9e3ed;
+  box-shadow: var(--shadow-panel);
+}
+
+.security-group-heading {
+  background: #f5f8fb;
+  border-bottom-color: #dfe7ef;
+}
+
+.security-group-heading > span {
+  color: #5d7388;
+}
+
+.security-alert-card:hover {
+  background: #f4faf7;
+}
+
+.alert-main > p {
+  color: #425b73;
+}
+
+.alert-meta {
+  color: #61778d;
+}
+
+.alert-icon {
+  color: #b42e42;
+  background: #fdecef;
+  border-color: #f0c3cb;
+}
+
+.alert-icon--acknowledged {
+  color: #916000;
+  background: #fff4de;
+}
+
+.alert-icon--closed {
+  color: #08705a;
+  background: #e4f5ef;
+}
+
+.alert-status {
+  color: #ad293b;
+  background: #fdebed;
+}
+
+.alert-status--acknowledged {
+  color: #855900;
+}
+
+.alert-status--closed {
+  color: #07624f;
+}
+
+.alert-main > p.alert-url {
+  color: #2b5d7d;
+}
+
+.alert-url small {
+  color: #62788d;
+}
+
+.severity-badge--critical {
+  color: #a51e33;
+  background: #fde8eb;
+  border-color: #f2bcc5;
+}
+
+.severity-badge--high {
+  color: #9b3e08;
+  background: #fff0e4;
+  border-color: #f2cdb0;
+}
+
+.severity-badge--medium {
+  color: #7d5600;
+  background: #fff4dc;
+  border-color: #ecd7a2;
+}
+
+.severity-badge--low {
+  color: #176183;
+  background: #e7f4fa;
+  border-color: #b9d8e9;
+}
+
+.severity-badge--info {
+  color: #4d6276;
+  background: #edf2f6;
+}
+
+.alert-category-mark--egress { background: #0a8396; box-shadow: 0 0 0 4px #d9f1f5; }
+.alert-category-mark--remote_session { background: #b87809; box-shadow: 0 0 0 4px #fff1d4; }
+.alert-category-mark--content { background: #c7374c; box-shadow: 0 0 0 4px #fbe1e5; }
+.alert-category-mark--account { background: #6551b8; box-shadow: 0 0 0 4px #ece8fa; }
+.alert-category-mark--host_config { background: #0b8769; box-shadow: 0 0 0 4px #def3ec; }
+.alert-category-mark--client { background: #287ba9; box-shadow: 0 0 0 4px #e1f1f9; }
+.alert-category-mark--operations { background: #64798e; box-shadow: 0 0 0 4px #e9eef3; }
+
+/* Drawers, modals and code evidence */
+.evidence-backdrop,
+.modal-backdrop {
+  background: rgba(22, 38, 56, 0.42);
+  backdrop-filter: blur(5px);
+}
+
+.evidence-drawer {
+  background: #ffffff;
+  border-left-color: #cbd8e5;
+  box-shadow: -18px 0 50px rgba(30, 51, 76, 0.18);
+}
+
+.evidence-summary {
+  background: #edf8f4;
+  border-color: #c4e3d8;
+}
+
+.evidence-summary svg {
+  color: #0b8769;
+}
+
+.evidence-facts dt,
+.evidence-summary span,
+.evidence-url span {
+  color: #5d7389;
+}
+
+.evidence-facts dd {
+  color: #20384f;
+}
+
+.evidence-drawer pre,
+.command-card pre {
+  color: #1e4a45;
+  background: #f3f7f6;
+  border-color: #d5e1df;
+}
+
+.evidence-url {
+  background: #f5f8fb;
+}
+
+.evidence-url code,
+.command-card code,
+.hash-text {
+  color: #184c60;
+}
+
+.modal-card,
+.discovery-modal {
+  background: #ffffff;
+  border-color: #cfdbe7;
+  box-shadow: 0 24px 70px rgba(30, 51, 76, 0.24);
+}
+
+.modal-close {
+  color: #4e657b;
+  background: #f1f5f8;
+  border-color: #d7e1eb;
+}
+
+.modal-close:hover {
+  color: #172e44;
+  background: #e7eef4;
+}
+
+.modal-notes {
+  color: #5c7389;
+}
+
+/* Discovery and remaining utility surfaces */
+.discovery-tabs {
+  background: #f4f7fa;
+  border-color: #d8e3ed;
+}
+
+.discovery-tabs button {
+  color: #50687f;
+}
+
+.discovery-tabs button:hover {
+  background: #eaf5f1;
+}
+
+.discovery-tabs button.active {
+  color: #075e4c;
+  background: #e1f4ed;
+  border-color: #b6ddcf;
+}
+
+.scope-icon {
+  color: #08755b;
+  background: #e4f5ef;
+}
+
+.scope-card,
+.token-card {
+  background: #ffffff;
+}
+
+@media (max-width: 960px) {
+  .topbar {
+    background: rgba(255, 255, 255, 0.97);
+    border-bottom-color: #d8e3ed;
+    box-shadow: 0 4px 18px rgba(31, 54, 83, 0.06);
+  }
+}
+
+@media (max-width: 760px) {
+  .evidence-backdrop {
+    background: rgba(22, 38, 56, 0.38);
+  }
+}

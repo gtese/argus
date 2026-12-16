@@ -8,22 +8,22 @@
 
 /* === SEMANTIC === */
 :root {
-  --color-primary: #16A34A;
-  --color-on-primary: #000000;
-  --color-secondary: #22C55E;
-  --color-on-secondary: #0F172A;
-  --color-accent: #DC2626;
-  --color-on-accent: #FFFFFF;
-  --color-background: #0F172A;
-  --color-foreground: #F8FAFC;
-  --color-card: #111827;
-  --color-card-foreground: #F8FAFC;
-  --color-muted: #1E293B;
-  --color-muted-foreground: #CBD5E1;
-  --color-border: #334155;
+  --color-primary: #1E40AF;
+  --color-on-primary: #FFFFFF;
+  --color-secondary: #3B82F6;
+  --color-on-secondary: #000000;
+  --color-accent: #D97706;
+  --color-on-accent: #000000;
+  --color-background: #F8FAFC;
+  --color-foreground: #1E3A8A;
+  --color-card: #FFFFFF;
+  --color-card-foreground: #1E3A8A;
+  --color-muted: #E9EEF6;
+  --color-muted-foreground: #475569;
+  --color-border: #DBEAFE;
   --color-destructive: #DC2626;
   --color-on-destructive: #FFFFFF;
-  --color-ring: #16A34A;
+  --color-ring: #1E40AF;
   --font-heading: "Fira Code", monospace;
   --font-body: "Fira Sans", sans-serif;
   --space-xs: 2px;

@@ -7,14 +7,14 @@
 ---
 
 **Project:** Argus
-**Generated:** 2026-12-16 16:50:47
-**Category:** Status Page / Incident Management
+**Generated:** 2026-12-16 17:08:34
+**Category:** Analytics Dashboard
 **Token files:** `tokens.json` (W3C Design Tokens Community Group JSON).
 **CSS variables:** `tokens.css` (`:root` custom properties).
 Token files are master-level only; `--page` overrides do not emit tokens.
-**Design Dials:** Variance 5/10 (Balanced / Modern) | Motion 3/10 (Subtle) | Density 8/10 (Dense / Dashboard)
+**Design Dials:** Variance 4/10 (Balanced / Modern) | Motion 2/10 (Subtle) | Density 8/10 (Dense / Dashboard)
 
-> **Argus implementation note:** The running product is an internal, dark-only security console. Runtime tokens live in `web/src/argus-theme.css`; it uses locally available font fallbacks instead of downloading fonts from public CDNs. Signal colors always ship with text labels, icons, or severity words.
+> **Argus runtime refinement:** Argus is a light data-security operations and DLP audit console. The generated blue palette is used as a reference; the production UI uses jade for trusted and verified states, amber for pending states, and coral for active risk. Runtime tokens live in `web/src/argus-light.css`, layered over the shared structure in `web/src/argus-theme.css`. Fonts stay local with system fallbacks instead of public CDN requests.
 
 ---
 
@@ -24,24 +24,24 @@ Token files are master-level only; `--page` overrides do not emit tokens.
 
 | Role | Hex | CSS Variable |
 |------|-----|--------------|
-| Primary | `#16A34A` | `--color-primary` |
-| On Primary | `#000000` | `--color-on-primary` |
-| Secondary | `#22C55E` | `--color-secondary` |
-| On Secondary | `#0F172A` | `--color-on-secondary` |
-| Accent/CTA | `#DC2626` | `--color-accent` |
-| On Accent/CTA | `#FFFFFF` | `--color-on-accent` |
-| Background | `#0F172A` | `--color-background` |
-| Foreground | `#F8FAFC` | `--color-foreground` |
-| Card | `#111827` | `--color-card` |
-| Card Foreground | `#F8FAFC` | `--color-card-foreground` |
-| Muted | `#1E293B` | `--color-muted` |
-| Muted Foreground | `#CBD5E1` | `--color-muted-foreground` |
-| Border | `#334155` | `--color-border` |
+| Primary | `#1E40AF` | `--color-primary` |
+| On Primary | `#FFFFFF` | `--color-on-primary` |
+| Secondary | `#3B82F6` | `--color-secondary` |
+| On Secondary | `#000000` | `--color-on-secondary` |
+| Accent/CTA | `#D97706` | `--color-accent` |
+| On Accent/CTA | `#000000` | `--color-on-accent` |
+| Background | `#F8FAFC` | `--color-background` |
+| Foreground | `#1E3A8A` | `--color-foreground` |
+| Card | `#FFFFFF` | `--color-card` |
+| Card Foreground | `#1E3A8A` | `--color-card-foreground` |
+| Muted | `#E9EEF6` | `--color-muted` |
+| Muted Foreground | `#475569` | `--color-muted-foreground` |
+| Border | `#DBEAFE` | `--color-border` |
 | Destructive | `#DC2626` | `--color-destructive` |
 | On Destructive | `#FFFFFF` | `--color-on-destructive` |
-| Ring | `#16A34A` | `--color-ring` |
+| Ring | `#1E40AF` | `--color-ring` |
 
-**Color Notes:** Operational green + incident red + maintenance amber
+**Color Notes:** Blue data + amber highlights [Accent adjusted from #F59E0B]
 
 ### Typography
 
@@ -87,8 +87,8 @@ Token files are master-level only; `--page` overrides do not emit tokens.
 ```css
 /* Primary Button */
 .btn-primary {
-  background: #DC2626;
-  color: #FFFFFF;
+  background: #D97706;
+  color: #000000;
   padding: 12px 24px;
   border-radius: 8px;
   font-weight: 600;
@@ -104,8 +104,8 @@ Token files are master-level only; `--page` overrides do not emit tokens.
 /* Secondary Button */
 .btn-secondary {
   background: transparent;
-  color: #16A34A;
-  border: 2px solid #16A34A;
+  color: #1E40AF;
+  border: 2px solid #1E40AF;
   padding: 12px 24px;
   border-radius: 8px;
   font-weight: 600;
@@ -118,7 +118,7 @@ Token files are master-level only; `--page` overrides do not emit tokens.
 
 ```css
 .card {
-  background: #0F172A;
+  background: #F8FAFC;
   border-radius: 12px;
   padding: 24px;
   box-shadow: var(--shadow-md);
@@ -144,9 +144,9 @@ Token files are master-level only; `--page` overrides do not emit tokens.
 }
 
 .input:focus {
-  border-color: #16A34A;
+  border-color: #1E40AF;
   outline: none;
-  box-shadow: 0 0 0 3px #16A34A20;
+  box-shadow: 0 0 0 3px #1E40AF20;
 }
 ```
 
@@ -172,13 +172,13 @@ Token files are master-level only; `--page` overrides do not emit tokens.
 
 ## Style Guidelines
 
-**Style:** Dark Mode (OLED)
+**Style:** Data-Dense Dashboard
 
-**Keywords:** Dark theme, low light, high contrast, deep black, midnight blue, eye-friendly, OLED, night mode, power efficient
+**Keywords:** Multiple charts/widgets, data tables, KPI cards, minimal padding, grid layout, space-efficient, maximum data visibility
 
-**Best For:** Night-mode apps, coding platforms, entertainment, eye-strain prevention, OLED devices, low-light
+**Best For:** Business intelligence dashboards, financial analytics, enterprise reporting, operational dashboards, data warehousing
 
-**Key Effects:** Minimal glow (text-shadow: 0 0 10px), dark-to-light transitions, low white emission, high readability, visible focus
+**Key Effects:** Hover tooltips, chart zoom on click, row highlighting on hover, smooth filter animations, data loading spinners
 
 ### Page Pattern
 
@@ -208,9 +208,8 @@ gsap.from(el, { opacity: 0, y: 12, duration: 0.35, ease: 'power1.out', scrollTri
 
 ## Anti-Patterns (Do NOT Use)
 
-- ❌ Slow dashboards
-- ❌ decorative charts
-- ❌ hidden error states
+- ❌ Ornate design
+- ❌ No filtering
 
 ### Additional Forbidden Patterns
 

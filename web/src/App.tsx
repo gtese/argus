@@ -184,11 +184,11 @@ function LoginScreen({
             </div>
             <div>
               <strong className="brand-name">Argus</strong>
-              <span className="brand-caption">Security Operations</span>
+              <span className="brand-caption">Data Security Operations</span>
             </div>
           </div>
           <div className="story-copy">
-            <p className="eyebrow">LINUX SECURITY OBSERVABILITY</p>
+            <p className="eyebrow">DATA SECURITY OPERATIONS</p>
             <h1>看清每一次访问。<br />守住每一台服务器。</h1>
             <p className="story-description">
               Argus 持续盘点 Rocky Linux 主机配置，记录用户、进程与外发行为，
@@ -418,7 +418,7 @@ function Console({
           </div>
           <div>
             <strong>ARGUS</strong>
-            <span>Security Operations</span>
+            <span>Data Security Operations</span>
           </div>
         </div>
         <nav className="topnav" aria-label="主导航">
