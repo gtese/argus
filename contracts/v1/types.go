@@ -35,6 +35,7 @@ type Visibility string
 const (
 	VisibilityKnown       Visibility = "known"
 	VisibilityUnknown     Visibility = "unknown"
+	VisibilityObserved    Visibility = "observed"
 	VisibilityScanned     Visibility = "scanned"
 	VisibilityUnsupported Visibility = "unsupported"
 	VisibilityDeferred    Visibility = "deferred"
@@ -72,6 +73,8 @@ type Flow struct {
 	Domain            string     `json:"domain,omitempty"`
 	DomainSource      string     `json:"domain_source,omitempty"`
 	DomainVisibility  Visibility `json:"domain_visibility"`
+	URL               string     `json:"url,omitempty"`
+	URLVisibility     Visibility `json:"url_visibility,omitempty"`
 	ViaProxy          bool       `json:"via_proxy"`
 	BytesOut          uint64     `json:"bytes_out,omitempty"`
 	DurationMillis    uint64     `json:"duration_ms,omitempty"`

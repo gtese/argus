@@ -266,15 +266,36 @@ function normalizeAlertStatus(value: unknown): AlertStatus {
 }
 
 function normalizeAlert(raw: AlertRecord): AlertRecord {
-  const destination = raw.destination || [raw.destination_ip, raw.destination_domain].filter(Boolean).join(" / ");
+  const evidence = raw.evidence || {};
+  const destinationPort = raw.destination_port ?? Number(evidence.destination_port || 0);
+  const destinationDomain = raw.destination_domain || String(evidence.destination_domain || "");
+  const destinationIP = raw.destination_ip || String(evidence.destination_ip || "");
+  const destinationBase =
+    raw.destination ||
+    (destinationDomain && destinationIP && destinationDomain !== destinationIP
+      ? `${destinationDomain} (${destinationIP})`
+      : destinationDomain || destinationIP);
+  const destination = destinationBase && destinationPort
+    ? `${destinationBase}:${destinationPort}`
+    : destinationBase;
+  const programName =
+    raw.program_name ||
+    String(evidence.program_name || raw.process?.split("/").filter(Boolean).pop() || "");
+  const url = raw.url || String(evidence.url || "");
   const contentAlert = /content/i.test(String(raw.kind || ""));
   const safeEvidence = sanitizeEvidence(
     raw.evidence || {
       event_id: raw.last_event_id,
       kind: raw.kind,
       severity: raw.severity,
-      destination_ip: raw.destination_ip,
-      destination_domain: raw.destination_domain,
+      destination_ip: destinationIP,
+      destination_domain: destinationDomain,
+      destination_port: destinationPort || undefined,
+      program_name: programName,
+      url: url || undefined,
+      url_source: raw.url_source || String(evidence.url_source || ""),
+      url_visibility: raw.url_visibility || String(evidence.url_visibility || ""),
+      browser: raw.browser || String(evidence.browser || ""),
       actor: raw.actor,
       process: raw.process
     }
@@ -289,6 +310,9 @@ function normalizeAlert(raw: AlertRecord): AlertRecord {
       : raw.summary || raw.message || destination || "检测到白名单之外的外联行为",
     account: raw.account || raw.actor,
     destination,
+    destination_port: destinationPort || undefined,
+    program_name: programName,
+    url: url || undefined,
     count: raw.count ?? raw.occurrence_count ?? 1,
     created_at: raw.created_at || raw.first_seen_at,
     evidence: safeEvidence
@@ -441,8 +465,17 @@ export function AlertsPage({
                     <span>服务器：{alert.hostname || alert.device_id?.slice(0, 8) || "未知"}</span>
                     <span>账号：{alert.account || "—"}</span>
                     <span>进程：{alert.process || "—"}</span>
+                    <span>程序：{alert.program_name || "—"}</span>
+                    <span>端口：{alert.destination_port || "—"}</span>
+                    {alert.browser ? <span>浏览器：{alert.browser}</span> : null}
                     <span>次数：{alert.count || 1}</span>
                   </div>
+                  {alert.url ? (
+                    <p className="alert-url">
+                      URL：<span>{alert.url}</span>
+                      {alert.url_source ? <small>来源：{alert.url_source}</small> : null}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="alert-actions">
                   <button className="secondary-button compact" onClick={() => setSelected(alert)} type="button">

@@ -105,6 +105,16 @@ type Alert struct {
 	Resource          string         `json:"resource,omitempty"`
 	DestinationIP     string         `json:"destination_ip"`
 	DestinationDomain string         `json:"destination_domain"`
+	DestinationPort   int            `json:"destination_port,omitempty"`
+	ProgramName       string         `json:"program_name,omitempty"`
+	URL               string         `json:"url,omitempty"`
+	URLVisibility     string         `json:"url_visibility,omitempty"`
+	URLSource         string         `json:"url_source,omitempty"`
+	Browser           string         `json:"browser,omitempty"`
+	PID               int            `json:"pid,omitempty"`
+	TabID             string         `json:"tab_id,omitempty"`
+	WindowID          string         `json:"window_id,omitempty"`
+	PageTitle         string         `json:"page_title,omitempty"`
 	Evidence          map[string]any `json:"evidence,omitempty"`
 	FirstSeenAt       time.Time      `json:"first_seen_at"`
 	LastSeenAt        time.Time      `json:"last_seen_at"`

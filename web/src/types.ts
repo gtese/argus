@@ -112,6 +112,16 @@ export type AlertRecord = {
   destination?: string;
   destination_ip?: string;
   destination_domain?: string;
+  destination_port?: number;
+  program_name?: string;
+  url?: string;
+  url_visibility?: string;
+  url_source?: string;
+  browser?: string;
+  pid?: number;
+  tab_id?: string;
+  window_id?: string;
+  page_title?: string;
   first_seen_at?: string;
   created_at?: string;
   updated_at?: string;

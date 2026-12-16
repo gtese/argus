@@ -15,6 +15,8 @@ import type {
 const SAFE_EVIDENCE_KEYS = new Set([
   "account",
   "actor",
+  "browser",
+  "browser_event_id",
   "checked",
   "collected_at",
   "content_class",
@@ -23,6 +25,7 @@ const SAFE_EVIDENCE_KEYS = new Set([
   "destination",
   "destination_domain",
   "destination_ip",
+  "destination_port",
   "device_id",
   "event_id",
   "failed",
@@ -34,11 +37,20 @@ const SAFE_EVIDENCE_KEYS = new Set([
   "masked_hash",
   "match_count",
   "occurrence_count",
+  "page_title",
+  "pid",
   "process",
+  "program_name",
   "rule_ids",
   "severity",
   "source",
   "tool",
+  "tab_id",
+  "url",
+  "url_event_id",
+  "url_source",
+  "url_visibility",
+  "window_id",
   "visibility"
 ]);
 

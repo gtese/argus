@@ -251,6 +251,9 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		if storedEvent.Kind == v1.EventKindContentMatch {
 			m.observeContent(storedEvent, alertObservedAt(storedEvent, receivedAt))
 		}
+		if storedEvent.Kind == v1.EventKindBrowserNavigate {
+			m.observeBrowser(storedEvent, alertObservedAt(storedEvent, receivedAt), rules)
+		}
 	}
 	m.chains[deviceID] = memoryChain{lastHash: batch.BatchHash, lastSequence: last}
 	if hasReleaseDevice {
@@ -279,6 +282,20 @@ func (m *MemoryStore) observeExternal(event v1.Event, now time.Time) {
 			alert.OccurrenceCount++
 			alert.LastEventID = event.ID
 			alert.UpdatedAt = now
+			refreshed := newExternalAlert(alert.ID, alert.DedupeKey, event, actor, process, now)
+			alert.DestinationIP = refreshed.DestinationIP
+			alert.DestinationDomain = refreshed.DestinationDomain
+			alert.DestinationPort = refreshed.DestinationPort
+			alert.ProgramName = refreshed.ProgramName
+			alert.PID = refreshed.PID
+			if alert.URL == "" {
+				alert.URL = refreshed.URL
+				alert.URLVisibility = refreshed.URLVisibility
+				alert.URLSource = refreshed.URLSource
+			}
+			alert.Message = refreshed.Message
+			alert.Evidence = mergeAlertEvidence(alert.Evidence, refreshed.Evidence)
+			storeAlertDetails(&alert)
 			m.alerts[id] = alert
 			return
 		}
@@ -606,16 +623,22 @@ func alertDedupeKey(deviceID, actor, process, destinationIP, domain string) stri
 }
 
 func newExternalAlert(id, key string, event v1.Event, actor, process string, now time.Time) Alert {
-	destination := event.Flow.DestinationIP
-	if event.Flow.Domain != "" {
-		destination = event.Flow.Domain + " (" + destination + ")"
-	}
-	return Alert{
+	alert := Alert{
 		ID: id, DedupeKey: key, Kind: "external_destination", Severity: "high", Status: "open",
-		Title: "External destination observed", Message: destination,
+		Title:    "External destination observed",
 		DeviceID: event.DeviceID, Actor: actor, Process: process,
 		DestinationIP: event.Flow.DestinationIP, DestinationDomain: event.Flow.Domain,
 		FirstSeenAt: now, LastSeenAt: now, OccurrenceCount: 1,
 		LastEventID: event.ID, CreatedAt: now, UpdatedAt: now,
 	}
+	populateNetworkAlertDetails(&alert, event)
+	alert.Message = alertDestinationDisplay(alert.DestinationIP, alert.DestinationDomain, alert.DestinationPort)
+	if alert.ProgramName != "" {
+		if alert.Message != "" {
+			alert.Message += " · " + alert.ProgramName
+		} else {
+			alert.Message = alert.ProgramName
+		}
+	}
+	return alert
 }

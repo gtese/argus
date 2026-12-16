@@ -382,6 +382,11 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 				return AcceptResult{}, err
 			}
 		}
+		if storedEvent.Kind == v1.EventKindBrowserNavigate {
+			if err := upsertBrowserAlertTx(ctx, tx, storedEvent, alertObservedAt(storedEvent, receivedAt), rules); err != nil {
+				return AcceptResult{}, err
+			}
+		}
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE device_chain_state SET last_hash=$2, last_sequence=$3 WHERE device_id=$1::uuid`,
@@ -433,11 +438,21 @@ func upsertExternalAlertTx(ctx context.Context, tx pgx.Tx, event v1.Event, now t
 		ORDER BY last_seen_at DESC LIMIT 1 FOR UPDATE`,
 		key, now.Add(-5*time.Minute)).Scan(&existingID)
 	if err == nil {
+		updated := newExternalAlert(existingID, key, event, actor, process, now)
+		evidence, marshalErr := json.Marshal(updated.Evidence)
+		if marshalErr != nil {
+			return marshalErr
+		}
 		_, err = tx.Exec(ctx, `
 			UPDATE alerts
 			SET last_seen_at=$2, occurrence_count=occurrence_count+1,
-			    last_event_id=$3::uuid, updated_at=$2
-			WHERE id=$1::uuid`, existingID, now, event.ID)
+			    last_event_id=$3::uuid, updated_at=$2, message=$4,
+			    evidence=evidence || $5::jsonb,
+			    destination_domain=CASE WHEN destination_domain='' THEN $6 ELSE destination_domain END,
+			    destination_ip=CASE WHEN destination_ip IS NULL THEN NULLIF($7,'')::inet ELSE destination_ip END
+			WHERE id=$1::uuid`,
+			existingID, now, event.ID, updated.Message, evidence,
+			updated.DestinationDomain, updated.DestinationIP)
 		return err
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -448,20 +463,26 @@ func upsertExternalAlertTx(ctx context.Context, tx pgx.Tx, event v1.Event, now t
 		return err
 	}
 	alert := newExternalAlert(id, key, event, actor, process, now)
+	evidence, err := json.Marshal(alert.Evidence)
+	if err != nil {
+		return err
+	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO alerts(
 			id, dedupe_key, kind, severity, status, title, message, device_id,
 			actor, process, destination_ip, destination_domain, first_seen_at,
-			last_seen_at, occurrence_count, last_event_id, created_at, updated_at
+			last_seen_at, occurrence_count, last_event_id, created_at, updated_at,
+			evidence
 		) VALUES (
 			$1::uuid, $2, $3, $4, $5, $6, $7, $8::uuid,
-			$9, $10, $11::inet, $12, $13, $14, $15, $16::uuid, $17, $18
+			$9, $10, $11::inet, $12, $13, $14, $15, $16::uuid, $17, $18,
+			$19::jsonb
 		)`,
 		alert.ID, alert.DedupeKey, alert.Kind, alert.Severity, alert.Status,
 		alert.Title, alert.Message, alert.DeviceID, alert.Actor, alert.Process,
 		alert.DestinationIP, alert.DestinationDomain, alert.FirstSeenAt,
 		alert.LastSeenAt, alert.OccurrenceCount, alert.LastEventID,
-		alert.CreatedAt, alert.UpdatedAt)
+		alert.CreatedAt, alert.UpdatedAt, evidence)
 	return err
 }
 
@@ -624,6 +645,7 @@ func (s *Postgres) UpsertAlert(ctx context.Context, candidate Alert, now time.Ti
 	if candidate.DedupeKey == "" || candidate.Kind == "" {
 		return Alert{}, ErrInvalidEvidence
 	}
+	storeAlertDetails(&candidate)
 	evidence, err := json.Marshal(candidate.Evidence)
 	if err != nil {
 		return Alert{}, err
@@ -848,6 +870,9 @@ func scanAlert(row alertScanner) (Alert, error) {
 	)
 	if err == nil && len(evidenceRaw) > 0 {
 		err = json.Unmarshal(evidenceRaw, &alert.Evidence)
+	}
+	if err == nil {
+		hydrateAlertDetails(&alert)
 	}
 	return alert, err
 }

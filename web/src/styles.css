@@ -1605,6 +1605,16 @@ button {
   font-size: 10px;
 }
 
+.alert-main > p.alert-url {
+  color: #b8d4ee;
+  word-break: break-all;
+}
+
+.alert-url small {
+  margin-left: 10px;
+  color: #7288a0;
+}
+
 .alert-actions {
   display: flex;
   flex-wrap: wrap;

@@ -356,8 +356,13 @@ describe("Argus administrator console", () => {
         device_id: "device-001",
         actor: "user",
         process: "/usr/bin/curl",
+        program_name: "curl",
         destination_ip: "203.0.113.9",
         destination_domain: "unknown.example",
+        destination_port: 443,
+        url: "https://unknown.example/report?token=%5BREDACTED%5D&file=42",
+        url_source: "browser_extension",
+        browser: "firefox",
         occurrence_count: 3,
         created_at: new Date().toISOString(),
         last_seen_at: new Date().toISOString(),
@@ -389,6 +394,10 @@ describe("Argus administrator console", () => {
 
     expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
     expect(screen.getByText("次数：3")).toBeInTheDocument();
+    expect(screen.getByText("程序：curl")).toBeInTheDocument();
+    expect(screen.getByText("端口：443")).toBeInTheDocument();
+    expect(screen.getByText("浏览器：firefox")).toBeInTheDocument();
+    expect(screen.getByText("https://unknown.example/report?token=%5BREDACTED%5D&file=42")).toBeInTheDocument();
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/v1/alerts?status=all&limit=200",
