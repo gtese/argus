@@ -63,6 +63,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{8, "migrations/0008_alert_rules.sql"},
 		{9, "migrations/0009_quiet_inventory_process_whitelist.sql"},
 		{10, "migrations/0010_accounts.sql"},
+		{11, "migrations/0011_ip_intelligence.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
