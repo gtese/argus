@@ -94,6 +94,16 @@ export type DestinationRule = {
   created_at?: string;
 };
 
+export type ProcessWhitelistEntry = {
+  id: string;
+  executable: string;
+  label?: string;
+  reason: string;
+  enabled?: boolean;
+  created_by?: string;
+  created_at?: string;
+};
+
 export type AlertStatus = "open" | "acknowledged" | "closed";
 export type AlertCategory =
   | "egress"

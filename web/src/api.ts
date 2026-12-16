@@ -13,6 +13,7 @@ import type {
   FingerprintBundle,
   FingerprintImport,
   OidcStatus,
+  ProcessWhitelistEntry,
   DeploymentRecord,
   RetentionStatus,
   SavedCredential,
@@ -163,6 +164,31 @@ export const api = {
 
   deleteWhitelistRule: (id: string, reason: string) =>
     request<void>(`/api/v1/whitelist/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      body: JSON.stringify({ reason })
+    }),
+
+  processWhitelist: () =>
+    request<
+      ProcessWhitelistEntry[] | {
+        entries?: ProcessWhitelistEntry[];
+        rules?: ProcessWhitelistEntry[];
+        items?: ProcessWhitelistEntry[];
+      }
+    >("/api/v1/process-whitelist"),
+
+  createProcessWhitelistEntry: (input: {
+    executable: string;
+    label?: string;
+    reason: string;
+  }) =>
+    request<ProcessWhitelistEntry>("/api/v1/process-whitelist", {
+      method: "POST",
+      body: JSON.stringify(input)
+    }),
+
+  deleteProcessWhitelistEntry: (id: string, reason: string) =>
+    request<void>(`/api/v1/process-whitelist/${encodeURIComponent(id)}`, {
       method: "DELETE",
       body: JSON.stringify({ reason })
     }),
