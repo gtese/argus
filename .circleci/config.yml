@@ -1,0 +1,72 @@
+version: 2.1
+
+jobs:
+  go-test:
+    docker:
+      - image: cimg/go:1.24
+    resource_class: medium
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - v2-go-{{ checksum "agent/go.sum" }}-{{ checksum "server/go.sum" }}
+      - run:
+          name: Verify repository layout and run all Go tests
+          command: |
+            make check
+            make test
+      - run:
+          name: Run Go vet
+          command: |
+            (cd agent && go vet ./...)
+            (cd server && go vet ./...)
+      - run:
+          name: Cross-compile Linux release binaries
+          command: |
+            mkdir -p /tmp/argus-ci
+            (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/argus-ci/argus-agent ./cmd/argus-agent)
+            (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/argus-ci/argus-server ./cmd/argus-server)
+      - save_cache:
+          key: v2-go-{{ checksum "agent/go.sum" }}-{{ checksum "server/go.sum" }}
+          paths:
+            - /go/pkg/mod
+
+  web-test:
+    docker:
+      - image: cimg/node:22.17
+    resource_class: medium
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - v2-npm-{{ checksum "web/package-lock.json" }}
+      - run:
+          name: Install locked frontend dependencies
+          working_directory: web
+          command: npm ci --no-audit --no-fund
+      - run:
+          name: Run frontend tests with JUnit output
+          working_directory: web
+          command: |
+            mkdir -p test-results
+            npx vitest run --reporter=default --reporter=junit --outputFile=test-results/vitest.xml
+      - run:
+          name: Audit production dependencies
+          working_directory: web
+          command: npm audit --audit-level=high
+      - run:
+          name: Type-check and build production UI
+          working_directory: web
+          command: npm run build
+      - store_test_results:
+          path: web/test-results
+      - save_cache:
+          key: v2-npm-{{ checksum "web/package-lock.json" }}
+          paths:
+            - ~/.npm
+
+workflows:
+  verify:
+    jobs:
+      - go-test
+      - web-test

@@ -5,6 +5,7 @@
 bin/
 dist/
 coverage/
+test-results/
 *.test
 *.out
 node_modules/
