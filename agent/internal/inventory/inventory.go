@@ -18,7 +18,11 @@ import (
 	"time"
 )
 
-const maxCommandOutput = 512 * 1024
+const (
+	maxCommandOutput                 = 512 * 1024
+	DefaultUpdateCheckTimeout        = 15 * time.Second
+	DefaultOptionalCollectionTimeout = 20 * time.Second
+)
 
 type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -110,6 +114,9 @@ type Collector struct {
 	PrimaryIP     func() (string, error)
 	LookPath      func(string) (string, error)
 
+	UpdateCheckTimeout        time.Duration
+	OptionalCollectionTimeout time.Duration
+
 	updateCheckedAt time.Time
 	updateCount     int
 	updateStatus    string
@@ -117,19 +124,21 @@ type Collector struct {
 
 func NewCollector() *Collector {
 	return &Collector{
-		OSReleasePath: "/etc/os-release",
-		KernelPath:    "/proc/sys/kernel/osrelease",
-		PasswdPath:    "/etc/passwd",
-		GroupPath:     "/etc/group",
-		SudoersPath:   "/etc/sudoers",
-		SudoersDir:    "/etc/sudoers.d",
-		RebootMarkers: []string{"/run/reboot-required", "/var/run/reboot-required"},
-		Runner:        ExecRunner{},
-		ReadFile:      os.ReadFile,
-		Lstat:         os.Lstat,
-		Glob:          filepath.Glob,
-		PrimaryIP:     PrimaryIP,
-		LookPath:      exec.LookPath,
+		OSReleasePath:             "/etc/os-release",
+		KernelPath:                "/proc/sys/kernel/osrelease",
+		PasswdPath:                "/etc/passwd",
+		GroupPath:                 "/etc/group",
+		SudoersPath:               "/etc/sudoers",
+		SudoersDir:                "/etc/sudoers.d",
+		RebootMarkers:             []string{"/run/reboot-required", "/var/run/reboot-required"},
+		Runner:                    ExecRunner{},
+		ReadFile:                  os.ReadFile,
+		Lstat:                     os.Lstat,
+		Glob:                      filepath.Glob,
+		PrimaryIP:                 PrimaryIP,
+		LookPath:                  exec.LookPath,
+		UpdateCheckTimeout:        DefaultUpdateCheckTimeout,
+		OptionalCollectionTimeout: DefaultOptionalCollectionTimeout,
 	}
 }
 
@@ -177,6 +186,12 @@ func (c *Collector) withDefaults() Collector {
 	}
 	if len(out.RebootMarkers) == 0 {
 		out.RebootMarkers = defaults.RebootMarkers
+	}
+	if out.UpdateCheckTimeout <= 0 {
+		out.UpdateCheckTimeout = defaults.UpdateCheckTimeout
+	}
+	if out.OptionalCollectionTimeout <= 0 {
+		out.OptionalCollectionTimeout = defaults.OptionalCollectionTimeout
 	}
 	return out
 }
@@ -247,7 +262,9 @@ func (c *Collector) Collect(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("read group: %w", err)
 	}
 	uidZero, sudoMembers := parseAccounts(passwdBytes, groupBytes)
-	sudoersFiles, sudoersDigest := collectSudoersDigest(cfg, ctx)
+	optionalCtx, cancelOptional := context.WithTimeout(ctx, cfg.OptionalCollectionTimeout)
+	defer cancelOptional()
+	sudoersFiles, sudoersDigest := collectSudoersDigest(cfg, optionalCtx)
 	snapshot := Snapshot{
 		Hostname:        hostname,
 		IP:              ip,
@@ -258,13 +275,13 @@ func (c *Collector) Collect(ctx context.Context) (Snapshot, error) {
 		SudoMembers:     sudoMembers,
 		SudoersFiles:    sudoersFiles,
 		SudoersDigest:   sudoersDigest,
-		Firewall:        collectFirewall(ctx, cfg),
-		Mounts:          collectMounts(ctx, cfg),
-		NTPSynchronized: collectNTP(ctx, cfg),
 	}
-	snapshot.InstalledPackages = collectPackageCount(ctx, cfg)
-	snapshot.AvailableUpdates, snapshot.UpdateCheck = c.collectUpdates(ctx, cfg)
-	snapshot.RebootRequired = collectRebootRequired(ctx, cfg)
+	snapshot.Firewall = collectFirewall(optionalCtx, cfg)
+	snapshot.Mounts = collectMounts(optionalCtx, cfg)
+	snapshot.NTPSynchronized = collectNTP(optionalCtx, cfg)
+	snapshot.InstalledPackages = collectPackageCount(optionalCtx, cfg)
+	snapshot.AvailableUpdates, snapshot.UpdateCheck = c.collectUpdates(optionalCtx, cfg)
+	snapshot.RebootRequired = collectRebootRequired(optionalCtx, cfg)
 	return snapshot, nil
 }
 
@@ -614,12 +631,16 @@ func (c *Collector) collectUpdates(ctx context.Context, cfg Collector) (int, str
 			return c.updateCount, c.updateStatus
 		}
 	}
+	checkCtx, cancel := context.WithTimeout(ctx, cfg.UpdateCheckTimeout)
+	defer cancel()
 	out, err := cfg.Runner.Run(
-		ctx, "dnf", "-q",
+		checkCtx, "dnf", "-q",
 		"--setopt=cachedir=/var/lib/argus-agent/dnf-cache",
 		"--setopt=logdir=/var/lib/argus-agent",
 		"--setopt=logfile=/var/lib/argus-agent/dnf.log",
 		"--setopt=persistdir=/var/lib/argus-agent/dnf-persist",
+		"--setopt=timeout=10",
+		"--setopt=retries=1",
 		"--disablerepo=*",
 		"--enablerepo=baseos-local,appstream-local,extras-local,powertools-local,plus-local,epel-local",
 		"check-update",

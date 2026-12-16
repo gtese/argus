@@ -104,6 +104,30 @@ export type ProcessWhitelistEntry = {
   created_at?: string;
 };
 
+export type AccountSource = "local" | "ad" | "nss" | "unknown";
+
+export type AccountDirectoryEntry = {
+  device_id: string;
+  hostname?: string;
+  uid: number;
+  username: string;
+  account_source: AccountSource;
+  first_seen_at: string;
+  last_seen_at: string;
+};
+
+export type AccountDirectoryQuery = {
+  source?: AccountSource | "all";
+  device_id?: string;
+  q?: string;
+  limit?: number;
+};
+
+export type AccountDirectoryResponse = {
+  accounts?: AccountDirectoryEntry[];
+  items?: AccountDirectoryEntry[];
+};
+
 export type AlertStatus = "open" | "acknowledged" | "closed";
 export type AlertCategory =
   | "egress"

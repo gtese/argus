@@ -2,10 +2,13 @@ package behavior
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
@@ -63,6 +66,10 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 	first := strings.Replace(sessionSSFixture, "bytes_sent:2529", "bytes_sent:1000", 1)
 	second := strings.Replace(sessionSSFixture, "bytes_sent:2529", "bytes_sent:1800", 1)
 	outputs := [][]byte{[]byte(first), []byte(second)}
+	passwd := filepath.Join(t.TempDir(), "passwd")
+	if err := os.WriteFile(passwd, []byte("alice:x:1000:1000::/home/alice:/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	collector := NewLinuxCollector(LinuxOptions{
 		SessionEgress: true,
 		SessionSource: func(context.Context) ([]byte, error) {
@@ -72,6 +79,9 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 		},
 		Now:              func() time.Time { return now },
 		ReadExistingAuth: false,
+		Accounts: identity.NewLocalResolver(identity.Options{
+			PasswdPath: passwd, Now: func() time.Time { return now },
+		}),
 	})
 	auth := []Record{{
 		Kind:  v1.EventKindSessionStart,
@@ -99,6 +109,9 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 	}
 	if ssh.Actor.Username != "alice" || ssh.Attributes["account_source"] != "auth_log" {
 		t.Fatalf("SSH attribution = %#v / %#v", ssh.Actor, ssh.Attributes)
+	}
+	if ssh.Actor.AccountSource != identity.SourceLocal || ssh.Actor.UID != 1000 {
+		t.Fatalf("SSH account identity = %+v", ssh.Actor)
 	}
 	if ssh.Attributes["bytes_out_delta"] != "1000" || ssh.Attributes["content_visibility"] != "unsupported" {
 		t.Fatalf("SSH attributes = %#v", ssh.Attributes)

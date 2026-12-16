@@ -2,6 +2,7 @@ package behavior
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,8 +10,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
+
+type fixtureDirectoryRunner struct {
+	outputs map[string]string
+}
+
+func (r fixtureDirectoryRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	key := name
+	for _, arg := range args {
+		key += " " + arg
+	}
+	if output, ok := r.outputs[key]; ok {
+		return []byte(output), nil
+	}
+	return nil, errors.New("account not found")
+}
 
 func TestLinuxCollectorEmitsBoundedProcessAndProxyNetworkEvents(t *testing.T) {
 	root := t.TempDir()
@@ -222,10 +239,61 @@ func TestLinuxCollectorRefreshesAccountNames(t *testing.T) {
 			if record.Actor == nil || record.Actor.Username != "bob" {
 				t.Fatalf("actor = %+v, want bob", record.Actor)
 			}
+			if record.Actor.AccountSource != identity.SourceLocal {
+				t.Fatalf("account source = %q, want local", record.Actor.AccountSource)
+			}
 			return
 		}
 	}
 	t.Fatalf("missing process.exec record: %+v", records)
+}
+
+func TestLinuxCollectorResolvesADProcessUIDWithAccountSource(t *testing.T) {
+	root := t.TempDir()
+	procRoot := filepath.Join(root, "proc")
+	if err := os.MkdirAll(filepath.Join(procRoot, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	passwd := filepath.Join(root, "passwd")
+	if err := os.WriteFile(passwd, []byte("root:x:0:0::/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nsswitch := filepath.Join(root, "nsswitch.conf")
+	if err := os.WriteFile(nsswitch, []byte("passwd: files sss\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(root, "secure")
+	if err := os.WriteFile(authPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	accounts := identity.NewResolver(identity.Options{
+		PasswdPath:   passwd,
+		NSSwitchPath: nsswitch,
+		Runner: fixtureDirectoryRunner{outputs: map[string]string{
+			"getent passwd 1423602104": "linyiyao:x:1423602104:1423602104::/home/linyiyao:/bin/bash\n",
+		}},
+	})
+	collector := NewLinuxCollector(LinuxOptions{
+		ProcRoot: procRoot, AuthLogPath: authPath, PasswdPath: passwd, Accounts: accounts,
+	})
+	if _, _, err := collector.PollOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	createProc(t, procRoot, 777, 1423602104, 1, []string{"curl", "https://example.com/upload"}, "/home/linyiyao", "")
+	records, _, err := collector.PollOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records {
+		if record.Kind == v1.EventKindProcessExec && record.Process != nil && record.Process.PID == 777 {
+			if record.Actor == nil || record.Actor.Username != "linyiyao" ||
+				record.Actor.AccountSource != identity.SourceAD || record.Actor.UID != 1423602104 {
+				t.Fatalf("resolved AD actor = %+v", record.Actor)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing resolved process.exec record: %+v", records)
 }
 
 func createProc(t *testing.T, procRoot string, pid, uid, ppid int, args []string, cwd, inode string) {

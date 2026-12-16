@@ -1,7 +1,6 @@
 package behavior
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/hex"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
@@ -61,28 +61,36 @@ type flowState struct {
 	socket    socketInfo
 }
 
-func loadUsers(path string) map[uint32]string {
-	users := make(map[uint32]string)
-	file, err := os.Open(path)
-	if err != nil {
-		return users
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(io.LimitReader(file, DefaultMaxFileBytes))
-	for scanner.Scan() {
-		fields := strings.Split(scanner.Text(), ":")
-		if len(fields) < 3 {
-			continue
+func readProcess(procRoot string, pid int, users map[uint32]string, maxArgs, maxArgBytes int) (procInfo, error) {
+	return readProcessWithLookup(procRoot, pid, maxArgs, maxArgBytes, func(uid uint32) identity.Account {
+		if name := users[uid]; name != "" {
+			return identity.Account{UID: uid, Username: name, Source: identity.SourceLocal, Known: true}
 		}
-		uid, err := strconv.ParseUint(fields[2], 10, 32)
-		if err == nil {
-			users[uint32(uid)] = cleanValue(fields[0])
-		}
-	}
-	return users
+		return identity.Account{UID: uid, Username: usernameFor(users, uid), Source: identity.SourceUnknown}
+	})
 }
 
-func readProcess(procRoot string, pid int, users map[uint32]string, maxArgs, maxArgBytes int) (procInfo, error) {
+func readProcessWithAccounts(procRoot string, pid int, accounts identity.Lookup, maxArgs, maxArgBytes int) (procInfo, error) {
+	return readProcessWithLookup(procRoot, pid, maxArgs, maxArgBytes, func(uid uint32) identity.Account {
+		if accounts == nil {
+			return identity.Account{UID: uid, Username: usernameFor(nil, uid), Source: identity.SourceUnknown}
+		}
+		account := accounts.ResolveUID(uid)
+		if account.Username == "" {
+			account.UID = uid
+			account.Username = usernameFor(nil, uid)
+			account.Source = identity.SourceUnknown
+		}
+		return account
+	})
+}
+
+func readProcessWithLookup(
+	procRoot string,
+	pid int,
+	maxArgs, maxArgBytes int,
+	resolve func(uint32) identity.Account,
+) (procInfo, error) {
 	base := filepath.Join(procRoot, strconv.Itoa(pid))
 	statRaw, err := readSmallRegular(filepath.Join(base, "stat"), 8192)
 	if err != nil {
@@ -140,13 +148,20 @@ func readProcess(procRoot string, pid int, users map[uint32]string, maxArgs, max
 		args = []string{filepath.Base(executable)}
 	}
 	args = v1.RedactArgs(args)
-	username := usernameFor(users, uid)
+	account := resolve(uid)
+	if account.Username == "" {
+		account.Username = usernameFor(nil, uid)
+	}
+	if account.Source == "" {
+		account.Source = identity.SourceUnknown
+	}
 	return procInfo{
 		key: procKey{pid: pid, start: start},
 		actor: v1.Actor{
-			UID:      uid,
-			EUID:     euid,
-			Username: username,
+			UID:           uid,
+			EUID:          euid,
+			Username:      account.Username,
+			AccountSource: account.Source,
 		},
 		process: v1.Process{
 			PID:        pid,
@@ -156,6 +171,10 @@ func readProcess(procRoot string, pid int, users map[uint32]string, maxArgs, max
 			WorkDir:    cleanValue(workdir),
 		},
 	}, nil
+}
+
+func (c *LinuxCollector) readProcess(pid int) (procInfo, error) {
+	return readProcessWithAccounts(c.opts.ProcRoot, pid, c.accounts, c.opts.MaxArgs, c.opts.MaxArgBytes)
 }
 
 func readArguments(path string, maxArgs, maxBytes int) []string {
@@ -398,7 +417,6 @@ func (c *LinuxCollector) pollProcesses(ctx interface{ Done() <-chan struct{} }, 
 	var records []Record
 	var reasons []string
 	selfPID := os.Getpid()
-	c.refreshUsers(now)
 	for _, entry := range entries {
 		if len(current) >= c.opts.MaxProcesses {
 			reasons = append(reasons, "process_table_truncated")
@@ -408,7 +426,7 @@ func (c *LinuxCollector) pollProcesses(ctx interface{ Done() <-chan struct{} }, 
 		if err != nil || pid <= 0 || pid == selfPID {
 			continue
 		}
-		info, err := readProcess(c.opts.ProcRoot, pid, c.users, c.opts.MaxArgs, c.opts.MaxArgBytes)
+		info, err := c.readProcess(pid)
 		if err != nil {
 			continue
 		}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
@@ -45,6 +46,7 @@ type EventOptions struct {
 	IP         string
 	Now        func() time.Time
 	ClockTrust v1.ClockTrust
+	Accounts   identity.Lookup
 }
 
 func (m Message) Validate() error {
@@ -210,7 +212,19 @@ func BuildEvent(message Message, peerUID uint32, options EventOptions) (v1.Event
 		}, title)
 	}
 	username := fmt.Sprintf("uid:%d", peerUID)
-	if hint := strings.TrimSpace(message.Username); usernamePattern.MatchString(hint) {
+	accountSource := identity.SourceUnknown
+	if options.Accounts != nil {
+		account := options.Accounts.ResolveUID(peerUID)
+		if account.Username != "" {
+			username = account.Username
+		}
+		if account.Source != "" {
+			accountSource = account.Source
+		}
+	} else if hint := strings.TrimSpace(message.Username); usernamePattern.MatchString(hint) {
+		// Preserve the historical hint path for embedders that have no account
+		// resolver. The production server always supplies a resolver so the
+		// kernel-observed peer UID is authoritative.
 		username = hint
 		attributes["username_hint"] = hint
 	}
@@ -223,8 +237,10 @@ func BuildEvent(message Message, peerUID uint32, options EventOptions) (v1.Event
 		ClockTrust:    trust,
 		Kind:          v1.EventKindBrowserNavigate,
 		Host:          v1.Host{Hostname: options.Hostname, IP: options.IP},
-		Actor:         &v1.Actor{UID: peerUID, EUID: peerUID, Username: username},
-		Attributes:    attributes,
+		Actor: &v1.Actor{
+			UID: peerUID, EUID: peerUID, Username: username, AccountSource: accountSource,
+		},
+		Attributes: attributes,
 	}
 	if err := event.Validate(); err != nil {
 		return v1.Event{}, err

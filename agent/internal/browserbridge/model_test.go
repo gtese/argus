@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/identity"
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
@@ -66,6 +67,42 @@ func TestBuildEventUsesKernelPeerUIDAndSafeEvidence(t *testing.T) {
 	}
 	if event.Attributes["peer_uid"] != "4242" || strings.Contains(event.Attributes["url"], "secret") {
 		t.Fatalf("unsafe attributes: %#v", event.Attributes)
+	}
+}
+
+type fixedAccountLookup struct {
+	account identity.Account
+}
+
+func (f fixedAccountLookup) ResolveUID(uint32) identity.Account {
+	return f.account
+}
+
+func (f fixedAccountLookup) ResolveUsername(string) identity.Account {
+	return f.account
+}
+
+func TestBuildEventResolvesKernelUIDInsteadOfTrustingUsernameHint(t *testing.T) {
+	now := time.Date(2026, 12, 16, 2, 0, 0, 0, time.UTC)
+	event, err := BuildEvent(Message{
+		Version: ProtocolVersion, Type: "navigation",
+		URL: "https://example.com/upload", Browser: "Chrome",
+		Username: "spoofed",
+	}, 1423602104, EventOptions{
+		DeviceID: "device-1", Hostname: "host-1", IP: "172.16.50.135",
+		Now: func() time.Time { return now }, ClockTrust: v1.ClockTrustReliable,
+		Accounts: fixedAccountLookup{account: identity.Account{
+			UID: 1423602104, Username: "linyiyao", Source: identity.SourceAD, Known: true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.Actor.Username != "linyiyao" || event.Actor.AccountSource != identity.SourceAD {
+		t.Fatalf("resolved actor = %+v", event.Actor)
+	}
+	if _, leaked := event.Attributes["username_hint"]; leaked {
+		t.Fatal("untrusted extension username hint was retained as account evidence")
 	}
 }
 

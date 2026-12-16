@@ -26,6 +26,11 @@ func TestRootInstallScriptCopiesIntoPrivateStorageAndRollsBack(t *testing.T) {
 		`(cd "$private" && printf '%s  argus-agent\n'`,
 		"on_exit()",
 		"rollback()",
+		"rollback_state",
+		"prepare_state",
+		`reuse_installed=1`,
+		`printf 'enrolled device %s already installed; retaining local state\n'`,
+		"systemctl restart argus-agent",
 		"was-active",
 		"was-enabled",
 	} {
@@ -37,6 +42,58 @@ func TestRootInstallScriptCopiesIntoPrivateStorageAndRollsBack(t *testing.T) {
 		t.Fatal("script still verifies files in user-writable staging directory")
 	}
 	assertShellSyntax(t, script)
+}
+
+func TestDeploymentRestoresStaleStateAfterFailedRetry(t *testing.T) {
+	backup := t.TempDir() + "/backup"
+	state := t.TempDir() + "/state"
+	if err := os.MkdirAll(backup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(state+"/original", []byte("from failed first install"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "set -Eeuo pipefail\nbackup=" + shellQuote(backup) + "\nstate_dir=" + shellQuote(state) + "\n" +
+		prepareStateFunction() + "\n" + stateRollbackFunction() + `
+prepare_state
+mkdir -p "$state_dir"
+printf 'new enrollment\n' > "$state_dir/new-key"
+rollback_state
+`
+	if output, err := exec.Command("bash", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("state restore failed: %v: %s", err, output)
+	}
+	raw, err := os.ReadFile(state + "/original")
+	if err != nil || string(raw) != "from failed first install" {
+		t.Fatalf("restored state = %q, %v", raw, err)
+	}
+	if _, err := os.Stat(backup + "/preexisting-state"); !os.IsNotExist(err) {
+		t.Fatalf("state backup remained after restore: %v", err)
+	}
+}
+
+func TestDeploymentRemovesFreshStateAfterFailedFirstInstall(t *testing.T) {
+	backup := t.TempDir() + "/backup"
+	state := t.TempDir() + "/state"
+	if err := os.MkdirAll(backup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "set -Eeuo pipefail\nbackup=" + shellQuote(backup) + "\nstate_dir=" + shellQuote(state) + "\n" +
+		prepareStateFunction() + "\n" + stateRollbackFunction() + `
+prepare_state
+mkdir -p "$state_dir"
+printf 'new enrollment\n' > "$state_dir/new-key"
+rollback_state
+`
+	if output, err := exec.Command("bash", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("state cleanup failed: %v: %s", err, output)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("fresh state remained after rollback: %v", err)
+	}
 }
 
 func TestDeploymentRejectsUnsafeJobID(t *testing.T) {

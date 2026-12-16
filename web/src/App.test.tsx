@@ -344,6 +344,60 @@ describe("Argus administrator console", () => {
     expect(screen.queryByText("10.20.0.0/16")).not.toBeInTheDocument();
   });
 
+  it("opens the account directory from the main navigation", async () => {
+    const fetchMock = vi.mocked(fetch);
+    const now = new Date().toISOString();
+    fetchMock.mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
+      if (url === "/api/v1/devices") {
+        return jsonResponse({
+          devices: [
+            {
+              id: "device-135",
+              hostname: "trivm135.tri.local",
+              ip: "172.16.50.135"
+            }
+          ]
+        });
+      }
+      if (url.startsWith("/api/v1/events")) return jsonResponse([]);
+      if (url === "/api/v1/accounts") {
+        return jsonResponse({
+          accounts: [
+            {
+              device_id: "device-135",
+              uid: 1423602104,
+              username: "linyiyao",
+              account_source: "ad",
+              first_seen_at: now,
+              last_seen_at: now
+            }
+          ]
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "运行态势总览" });
+    await user.click(screen.getByRole("button", { name: "账号目录" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "账号目录" })
+    ).toBeInTheDocument();
+    expect(await screen.findByText("linyiyao")).toBeInTheDocument();
+    const row = screen.getByText("linyiyao").closest("tr");
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByText("AD")).toBeInTheDocument();
+    expect(within(row as HTMLElement).getByText("1423602104")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/accounts",
+      expect.objectContaining({ credentials: "include" })
+    );
+  });
+
   it("filters alerts, opens evidence, and acknowledges then closes an alert", async () => {
     const fetchMock = vi.mocked(fetch);
     const alerts = [

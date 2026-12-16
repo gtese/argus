@@ -27,6 +27,7 @@ type MemoryStore struct {
 	sessions         map[string]Session
 	tokens           map[string]EnrollmentToken
 	devices          map[string]Device
+	accounts         map[accountKey]Account
 	batches          map[string]memoryBatch
 	chains           map[string]memoryChain
 	events           []EventRecord
@@ -52,6 +53,7 @@ func NewMemoryStore() *MemoryStore {
 		sessions: make(map[string]Session),
 		tokens:   make(map[string]EnrollmentToken),
 		devices:  make(map[string]Device),
+		accounts: make(map[accountKey]Account),
 		batches:  make(map[string]memoryBatch),
 		chains:   make(map[string]memoryChain),
 		eventIDs: make(map[string]struct{}),
@@ -192,6 +194,99 @@ func (m *MemoryStore) ListDevices(context.Context) ([]Device, error) {
 	return out, nil
 }
 
+func (m *MemoryStore) DeleteDevice(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.devices[id]; !ok {
+		return ErrNotFound
+	}
+	return m.deleteDeviceLocked(id)
+}
+
+func (m *MemoryStore) DeleteUnobservedEnrollment(_ context.Context, tokenHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	token, ok := m.tokens[tokenHash]
+	if !ok || token.DeviceID == nil {
+		return nil
+	}
+	if _, exists := m.devices[*token.DeviceID]; !exists {
+		token.DeviceID = nil
+		m.tokens[tokenHash] = token
+		return nil
+	}
+	return m.deleteDeviceLocked(*token.DeviceID)
+}
+
+func (m *MemoryStore) deleteDeviceLocked(id string) error {
+	for _, batch := range m.batches {
+		if batch.deviceID == id {
+			return ErrConflict
+		}
+	}
+	delete(m.devices, id)
+	delete(m.chains, id)
+	for key := range m.accounts {
+		if key.deviceID == id {
+			delete(m.accounts, key)
+		}
+	}
+	for hash, token := range m.tokens {
+		if token.DeviceID != nil && *token.DeviceID == id {
+			token.DeviceID = nil
+			m.tokens[hash] = token
+		}
+	}
+	return nil
+}
+
+func (m *MemoryStore) UpsertAccounts(_ context.Context, deviceID string, actors []*v1.Actor, at time.Time) error {
+	accounts := mergeAccountActors(deviceID, "", actors, at)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.upsertAccountsLocked(deviceID, accounts)
+	return nil
+}
+
+func (m *MemoryStore) upsertAccountsLocked(deviceID string, accounts []Account) {
+	hostname := m.devices[deviceID].Hostname
+	for _, account := range accounts {
+		if hostname != "" {
+			account.Hostname = hostname
+		}
+		key := accountKey{deviceID: account.DeviceID, uid: account.UID}
+		merged := mergeAccount(m.accounts[key], account)
+		if hostname != "" {
+			merged.Hostname = hostname
+		}
+		m.accounts[key] = merged
+	}
+}
+
+func (m *MemoryStore) ListAccounts(_ context.Context, query AccountQuery) ([]Account, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	limit := query.Limit
+	if limit < 1 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	out := make([]Account, 0)
+	for _, account := range m.accounts {
+		if !accountMatchesFilter(account, query) {
+			continue
+		}
+		out = append(out, account)
+	}
+	sortAccounts(out)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.Batch, receivedAt time.Time) (AcceptResult, error) {
 	for _, event := range batch.Events {
 		if err := ValidateContentMatch(event); err != nil {
@@ -279,6 +374,7 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		}
 	}
 	m.chains[deviceID] = memoryChain{lastHash: batch.BatchHash, lastSequence: last}
+	m.upsertAccountsLocked(deviceID, mergeAccountEvents(deviceID, batch.Events, receivedAt))
 	if hasReleaseDevice {
 		t := receivedAt
 		releaseDevice.LastSeenAt = &t

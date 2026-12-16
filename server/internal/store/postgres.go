@@ -62,6 +62,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{7, "migrations/0007_release_telemetry.sql"},
 		{8, "migrations/0008_alert_rules.sql"},
 		{9, "migrations/0009_quiet_inventory_process_whitelist.sql"},
+		{10, "migrations/0010_accounts.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -254,6 +255,189 @@ func (s *Postgres) ListDevices(ctx context.Context) ([]Device, error) {
 	return out, rows.Err()
 }
 
+func (s *Postgres) DeleteDevice(ctx context.Context, id string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var lockedID string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM devices WHERE id=$1::uuid FOR UPDATE`, id).Scan(&lockedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var batchCount int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM event_batches WHERE device_id=$1::uuid`, id).Scan(&batchCount); err != nil {
+		return err
+	}
+	if batchCount != 0 {
+		return ErrConflict
+	}
+	if _, err := tx.Exec(ctx, `UPDATE enrollment_tokens SET device_id=NULL WHERE device_id=$1::uuid`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1::uuid`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// DeleteUnobservedEnrollment removes only the device bound to a specific
+// one-time enrollment token when it has never submitted evidence. A device
+// that already reported data is retained, preserving the audit trail.
+func (s *Postgres) DeleteUnobservedEnrollment(ctx context.Context, tokenHash string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var deviceID *string
+	err = tx.QueryRow(ctx, `
+		SELECT device_id::text
+		FROM enrollment_tokens
+		WHERE token_hash=$1`, tokenHash).Scan(&deviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if deviceID == nil {
+		return nil
+	}
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM devices WHERE id=$1::uuid FOR UPDATE`, *deviceID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	var batchCount int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM event_batches WHERE device_id=$1::uuid`, *deviceID).Scan(&batchCount); err != nil {
+		return err
+	}
+	if batchCount != 0 {
+		return ErrConflict
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE enrollment_tokens SET device_id=NULL
+		WHERE token_hash=$1 AND device_id=$2::uuid`, tokenHash, *deviceID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1::uuid`, *deviceID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Postgres) UpsertAccounts(ctx context.Context, deviceID string, actors []*v1.Actor, at time.Time) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := upsertAccountsTx(ctx, tx, deviceID, mergeAccountActors(deviceID, "", actors, at)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Postgres) ListAccounts(ctx context.Context, query AccountQuery) ([]Account, error) {
+	limit := query.Limit
+	if limit < 1 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	conditions := make([]string, 0, 3)
+	args := make([]any, 0, 4)
+	addArg := func(value any) string {
+		args = append(args, value)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	if query.DeviceID != "" {
+		conditions = append(conditions, "a.device_id="+addArg(query.DeviceID)+"::uuid")
+	}
+	if query.Source != "" {
+		conditions = append(conditions, "a.account_source="+addArg(query.Source))
+	}
+	if query.Search != "" {
+		searchArg := addArg(query.Search)
+		uidQuery := strings.TrimPrefix(strings.ToLower(query.Search), "uid:")
+		uidArg := addArg(uidQuery)
+		conditions = append(conditions, "(position(lower("+searchArg+") in lower(a.username)) > 0 OR "+
+			"position(lower("+searchArg+") in lower(d.hostname)) > 0 OR a.uid::text="+uidArg+")")
+	}
+	where := ""
+	if len(conditions) > 0 {
+		where = " WHERE " + strings.Join(conditions, " AND ")
+	}
+	limitArg := addArg(limit)
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.device_id::text, d.hostname, a.uid, a.username, a.account_source,
+		       a.first_seen_at, a.last_seen_at
+		FROM accounts a
+		JOIN devices d ON d.id=a.device_id`+where+`
+		ORDER BY lower(a.username), a.uid, d.hostname, a.device_id
+		LIMIT `+limitArg, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Account, 0)
+	for rows.Next() {
+		var account Account
+		var uid int64
+		if err := rows.Scan(&account.DeviceID, &account.Hostname, &uid, &account.Username,
+			&account.AccountSource, &account.FirstSeenAt, &account.LastSeenAt); err != nil {
+			return nil, err
+		}
+		if uid < 0 || uid > int64(^uint32(0)) {
+			return nil, fmt.Errorf("account uid out of range: %d", uid)
+		}
+		account.UID = uint32(uid)
+		out = append(out, account)
+	}
+	return out, rows.Err()
+}
+
+func upsertAccountsTx(ctx context.Context, tx pgx.Tx, deviceID string, accounts []Account) error {
+	for _, account := range accounts {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO accounts(
+				device_id, uid, username, account_source, first_seen_at, last_seen_at
+			) VALUES ($1::uuid, $2, $3, $4, $5, $6)
+			ON CONFLICT (device_id, uid) DO UPDATE SET
+				username=CASE
+					WHEN accounts.account_source='unknown' AND EXCLUDED.account_source<>'unknown' THEN EXCLUDED.username
+					WHEN EXCLUDED.account_source='unknown' AND accounts.account_source<>'unknown' THEN accounts.username
+					WHEN EXCLUDED.last_seen_at >= accounts.last_seen_at THEN EXCLUDED.username
+					ELSE accounts.username
+				END,
+				account_source=CASE
+					WHEN accounts.account_source='unknown' AND EXCLUDED.account_source<>'unknown' THEN EXCLUDED.account_source
+					WHEN EXCLUDED.account_source='unknown' AND accounts.account_source<>'unknown' THEN accounts.account_source
+					WHEN EXCLUDED.last_seen_at >= accounts.last_seen_at THEN EXCLUDED.account_source
+					ELSE accounts.account_source
+				END,
+				first_seen_at=LEAST(accounts.first_seen_at, EXCLUDED.first_seen_at),
+				last_seen_at=GREATEST(accounts.last_seen_at, EXCLUDED.last_seen_at)`,
+			deviceID, int64(account.UID), account.Username, account.AccountSource,
+			account.FirstSeenAt, account.LastSeenAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Batch, receivedAt time.Time) (AcceptResult, error) {
 	for _, event := range batch.Events {
 		if err := ValidateContentMatch(event); err != nil {
@@ -419,6 +603,9 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 	if _, err := tx.Exec(ctx, `
 		UPDATE device_chain_state SET last_hash=$2, last_sequence=$3 WHERE device_id=$1::uuid`,
 		deviceID, batch.BatchHash, last); err != nil {
+		return AcceptResult{}, err
+	}
+	if err := upsertAccountsTx(ctx, tx, deviceID, mergeAccountEvents(deviceID, batch.Events, receivedAt)); err != nil {
 		return AcceptResult{}, err
 	}
 	if _, err := tx.Exec(ctx, `

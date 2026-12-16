@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gtese/argus/agent/internal/identity"
 )
 
 type LinuxOptions struct {
@@ -30,11 +32,12 @@ type LinuxOptions struct {
 	SessionFocused   bool
 	SessionEgress    bool
 	SessionSource    func(context.Context) ([]byte, error)
+	Accounts         identity.Lookup
 }
 
 type LinuxCollector struct {
 	opts     LinuxOptions
-	users    map[uint32]string
+	accounts identity.Lookup
 	auth     *authTailer
 	pollMu   sync.Mutex
 	mu       sync.Mutex
@@ -49,7 +52,6 @@ type LinuxCollector struct {
 	ebpfCh          chan ebpfObservation
 	procInitialized bool
 	netInitialized  bool
-	usersLoaded     time.Time
 
 	startOnce      sync.Once
 	started        atomic.Bool
@@ -101,10 +103,15 @@ func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.Accounts == nil {
+		opts.Accounts = identity.NewLocalResolver(identity.Options{
+			PasswdPath: opts.PasswdPath,
+			Now:        opts.Now,
+		})
+	}
 	collector := &LinuxCollector{
 		opts:        opts,
-		users:       loadUsers(opts.PasswdPath),
-		usersLoaded: opts.Now().UTC(),
+		accounts:    opts.Accounts,
 		auth:        newAuthTailer(opts.AuthLogPath, opts.ReadExistingAuth),
 		coverage:    DefaultCoverage(),
 		processes:   make(map[procKey]procInfo),
@@ -258,6 +265,7 @@ func (c *LinuxCollector) PollOnce(ctx context.Context) ([]Record, Coverage, erro
 		addReason(&coverage.Reasons, "auth_log_unavailable")
 	} else {
 		authRecords = raw
+		c.resolveAuthRecords(authRecords)
 		if c.auth.truncated {
 			addReason(&coverage.Reasons, "auth_log_line_truncated")
 			c.auth.truncated = false
@@ -298,13 +306,6 @@ func (c *LinuxCollector) addStartupReason(reason string) {
 	c.startupMu.Lock()
 	defer c.startupMu.Unlock()
 	addReason(&c.startupReasons, reason)
-}
-
-func (c *LinuxCollector) refreshUsers(now time.Time) {
-	if c.usersLoaded.IsZero() || now.Sub(c.usersLoaded) >= time.Minute {
-		c.users = loadUsers(c.opts.PasswdPath)
-		c.usersLoaded = now
-	}
 }
 
 func usernameFor(users map[uint32]string, uid uint32) string {
