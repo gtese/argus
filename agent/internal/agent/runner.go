@@ -254,7 +254,8 @@ func (r *Runner) contextWake() <-chan struct{} {
 func batchHasHighPriority(batch v1.Batch) bool {
 	for _, event := range batch.Events {
 		switch event.Kind {
-		case v1.EventKindAuthFailure, v1.EventKindSudoExec, v1.EventKindContentMatch:
+		case v1.EventKindAuthFailure, v1.EventKindSudoExec, v1.EventKindContentMatch,
+			v1.EventKindBrowserNavigate, v1.EventKindRemoteEgress:
 			return true
 		}
 	}

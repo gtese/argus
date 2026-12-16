@@ -4,6 +4,29 @@ The Rocky Linux 8 agent enrolls with a one-time token, creates its own ECDSA
 P-256 key, uploads signed batches over mTLS, and reads system state without
 modifying firewall, package, account, or sudo configuration.
 
+## User transfer and remote-session audit
+
+This phase focuses on ordinary users exporting data instead of high-frequency
+system configuration or file-read monitoring. No file open/read/write/delete
+tracepoint is installed.
+
+- `--session-focused` (default true) keeps authenticated non-system UIDs,
+  transfer tools and browsers while filtering daemon process/network noise.
+  Authentication, sudo, browser, content and remote-session-return records are
+  always retained.
+- `--session-egress` (default true) samples accepted TCP sessions on ports 22
+  (SSH/SFTP/SCP), 21 (FTP), 3389 (RDP), and 5900-5999 (VNC) with read-only
+  `ss -tinp` metadata.
+- `remote.session.egress` records include server account/UID (best effort using
+  the socket process and SSH auth log), program name, remote client IP/port,
+  local listening port, protocol, cumulative bytes, per-poll delta and session
+  age. Raw payloads are never read.
+- RDP/VNC are explicitly session-level and return-traffic audit only
+  (`audit_level=session_traffic`, `content_visibility=unsupported`); they do
+  not claim file-level identification.
+- Periodic sudo/firewall/patch/listening-port inventory remains available as
+  low-frequency asset context.
+
 ## Behavior collection
 
 Phase 2 adds a bounded, monitor-only behavior collector:
