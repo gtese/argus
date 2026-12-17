@@ -132,6 +132,9 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) ([]store.Alert, er
 		return nil
 	}
 	for _, device := range devices {
+		if device.Role == store.DeviceRoleGateway {
+			continue
+		}
 		if err := e.evaluateOffline(device, now, emit); err != nil {
 			return created, err
 		}

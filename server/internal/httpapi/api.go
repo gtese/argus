@@ -84,6 +84,8 @@ func NewAdminHandler(service Service) http.Handler {
 	mux.HandleFunc("GET /api/v1/devices", s.requireSession(s.listDevices))
 	mux.HandleFunc("GET /api/v1/accounts", s.requireSession(s.listAccounts))
 	mux.HandleFunc("GET /api/v1/events", s.requireSession(s.listEvents))
+	mux.HandleFunc("GET /api/v1/gateway/summaries", s.requireSession(s.listGatewaySummaries))
+	mux.HandleFunc("GET /api/v1/gateway/coverage", s.requireSession(s.gatewayCoverage))
 	mux.HandleFunc("POST /api/v1/enrollment-tokens", s.requireSession(s.createEnrollmentToken))
 	mux.HandleFunc("GET /api/v1/whitelist", s.requireSession(s.listWhitelist))
 	mux.HandleFunc("POST /api/v1/whitelist", s.requireSession(s.createWhitelistRule))
@@ -123,6 +125,7 @@ func NewAgentHandler(service Service) http.Handler {
 	mux.HandleFunc("POST /agent/v1/enroll", s.enroll)
 	mux.HandleFunc("POST /agent/v1/renew", s.renewDevice)
 	mux.HandleFunc("POST /agent/v1/events", s.ingest)
+	mux.HandleFunc("POST /gateway/v1/summaries", s.ingestGatewayBatch)
 	mux.HandleFunc("GET /agent/v1/fingerprints/current", s.currentFingerprintBundle)
 	mux.HandleFunc("GET /agent/v1/releases/current", s.currentAgentRelease)
 	mux.HandleFunc("GET /agent/v1/releases/{version}/artifacts/{name}", s.agentReleaseArtifact)
@@ -655,6 +658,9 @@ func (s *server) listDevices(w http.ResponseWriter, r *http.Request, username st
 	}
 	out := make([]deviceView, 0, len(devices))
 	for _, device := range devices {
+		if device.Role == store.DeviceRoleGateway {
+			continue
+		}
 		out = append(out, s.deviceView(device))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": out})
@@ -684,6 +690,9 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request, username stri
 	deviceViews := make([]deviceView, 0, len(devices))
 	online := 0
 	for _, device := range devices {
+		if device.Role == store.DeviceRoleGateway {
+			continue
+		}
 		view := s.deviceView(device)
 		if view.Online {
 			online++

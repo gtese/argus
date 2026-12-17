@@ -16,6 +16,7 @@ var (
 	ErrConflict          = errors.New("conflict")
 	ErrInvalidTransition = errors.New("invalid alert transition")
 	ErrInvalidEvidence   = errors.New("invalid content evidence")
+	ErrInvalidRole       = errors.New("invalid device role")
 )
 
 type LocalAdmin struct {
@@ -141,6 +142,58 @@ type EventQuery struct {
 	Limit           int
 	IncludeInternal bool
 	Scope           string
+}
+
+const (
+	GatewayCorrelationMatched   = "matched"
+	GatewayCorrelationUnmatched = "unmatched"
+	GatewayCorrelationAmbiguous = "ambiguous"
+
+	GatewayContentVisibilityUnknown = "unknown"
+)
+
+type GatewaySummaryRecord struct {
+	v1.GatewaySummary
+	GatewayID         string    `json:"gateway_id"`
+	GatewayHostname   string    `json:"gateway_hostname"`
+	ReceivedAt        time.Time `json:"received_at"`
+	SourceDeviceID    string    `json:"source_device_id,omitempty"`
+	SourceHostname    string    `json:"source_hostname,omitempty"`
+	CorrelationState  string    `json:"correlation_state"`
+	ContentVisibility string    `json:"content_visibility"`
+}
+
+type GatewaySummaryQuery struct {
+	SourceDeviceID   string
+	CorrelationState string
+	Action           string
+	Domain           string
+	Limit            int
+}
+
+type GatewayCoverageCounts struct {
+	Summaries      int64 `json:"summaries"`
+	Allowed        int64 `json:"allowed"`
+	Blocked        int64 `json:"blocked"`
+	Matched        int64 `json:"matched"`
+	Unmatched      int64 `json:"unmatched"`
+	Ambiguous      int64 `json:"ambiguous"`
+	ContentUnknown int64 `json:"content_unknown"`
+}
+
+type GatewayCoverageGateway struct {
+	Device
+	Online        bool                  `json:"online"`
+	Counts        GatewayCoverageCounts `json:"counts"`
+	LastSummaryAt *time.Time            `json:"last_summary_at,omitempty"`
+}
+
+type GatewayCoverage struct {
+	GeneratedAt         time.Time                `json:"generated_at"`
+	WindowHours         int                      `json:"window_hours"`
+	OfflineAfterSeconds int64                    `json:"offline_after_seconds"`
+	Gateways            []GatewayCoverageGateway `json:"gateways"`
+	Totals              GatewayCoverageCounts    `json:"totals"`
 }
 
 type AuditRecord struct {
@@ -288,6 +341,9 @@ type Store interface {
 	ListIPIntelligence(context.Context, []string) ([]IPIntelligence, error)
 	SaveIPIntelligence(context.Context, IPIntelligence) error
 	AcceptBatch(context.Context, string, v1.Batch, time.Time) (AcceptResult, error)
+	AcceptGatewayBatch(context.Context, string, v1.GatewayBatch, time.Time) (AcceptResult, error)
+	ListGatewaySummaries(context.Context, GatewaySummaryQuery) ([]GatewaySummaryRecord, error)
+	GatewayCoverage(context.Context, time.Time, time.Duration) (GatewayCoverage, error)
 	ListEvents(context.Context, string, int) ([]EventRecord, error)
 	ListEventsPage(context.Context, EventQuery) ([]EventRecord, bool, error)
 	WriteAudit(context.Context, AuditRecord) error

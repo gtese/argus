@@ -23,47 +23,59 @@ type memoryChain struct {
 	lastSequence uint64
 }
 
+type memoryGatewayBatch struct {
+	gatewayID string
+	hash      string
+}
+
 type MemoryStore struct {
-	mu               sync.Mutex
-	admins           map[string]LocalAdmin
-	sessions         map[string]Session
-	tokens           map[string]EnrollmentToken
-	devices          map[string]Device
-	accounts         map[accountKey]Account
-	inventory        map[string]map[string]map[string]string
-	ipIntelligence   map[string]IPIntelligence
-	batches          map[string]memoryBatch
-	chains           map[string]memoryChain
-	events           []EventRecord
-	eventIDs         map[string]struct{}
-	audits           []AuditRecord
-	rules            map[string]DestinationRule
-	processWhitelist map[string]ProcessWhitelistEntry
-	alerts           map[string]Alert
-	alertOrder       []string
-	transitions      []AlertTransition
-	baselines        map[string]RuleBaseline
-	fingerprints     map[string]FingerprintBundle
-	fingerprintOrder []string
-	archives         map[string]ArchiveSegment
-	archiveOrder     []string
-	archiveRuns      []ArchiveRun
-	unavailable      error
+	mu                sync.Mutex
+	admins            map[string]LocalAdmin
+	sessions          map[string]Session
+	tokens            map[string]EnrollmentToken
+	devices           map[string]Device
+	accounts          map[accountKey]Account
+	inventory         map[string]map[string]map[string]string
+	ipIntelligence    map[string]IPIntelligence
+	batches           map[string]memoryBatch
+	chains            map[string]memoryChain
+	gatewayBatches    map[string]memoryGatewayBatch
+	gatewayChains     map[string]string
+	gatewaySummaries  []GatewaySummaryRecord
+	gatewaySummaryIDs map[string]struct{}
+	events            []EventRecord
+	eventIDs          map[string]struct{}
+	audits            []AuditRecord
+	rules             map[string]DestinationRule
+	processWhitelist  map[string]ProcessWhitelistEntry
+	alerts            map[string]Alert
+	alertOrder        []string
+	transitions       []AlertTransition
+	baselines         map[string]RuleBaseline
+	fingerprints      map[string]FingerprintBundle
+	fingerprintOrder  []string
+	archives          map[string]ArchiveSegment
+	archiveOrder      []string
+	archiveRuns       []ArchiveRun
+	unavailable       error
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		admins:         make(map[string]LocalAdmin),
-		sessions:       make(map[string]Session),
-		tokens:         make(map[string]EnrollmentToken),
-		devices:        make(map[string]Device),
-		accounts:       make(map[accountKey]Account),
-		inventory:      make(map[string]map[string]map[string]string),
-		ipIntelligence: make(map[string]IPIntelligence),
-		batches:        make(map[string]memoryBatch),
-		chains:         make(map[string]memoryChain),
-		eventIDs:       make(map[string]struct{}),
-		rules:          make(map[string]DestinationRule),
+		admins:            make(map[string]LocalAdmin),
+		sessions:          make(map[string]Session),
+		tokens:            make(map[string]EnrollmentToken),
+		devices:           make(map[string]Device),
+		accounts:          make(map[accountKey]Account),
+		inventory:         make(map[string]map[string]map[string]string),
+		ipIntelligence:    make(map[string]IPIntelligence),
+		batches:           make(map[string]memoryBatch),
+		chains:            make(map[string]memoryChain),
+		gatewayBatches:    make(map[string]memoryGatewayBatch),
+		gatewayChains:     make(map[string]string),
+		gatewaySummaryIDs: make(map[string]struct{}),
+		eventIDs:          make(map[string]struct{}),
+		rules:             make(map[string]DestinationRule),
 		processWhitelist: map[string]ProcessWhitelistEntry{
 			DefaultProcessWhitelistID: {
 				ID: DefaultProcessWhitelistID, Executable: "/usr/sbin/chronyd",
@@ -241,8 +253,14 @@ func (m *MemoryStore) deleteDeviceLocked(id string) error {
 			return ErrConflict
 		}
 	}
+	for _, batch := range m.gatewayBatches {
+		if batch.gatewayID == id {
+			return ErrConflict
+		}
+	}
 	delete(m.devices, id)
 	delete(m.chains, id)
+	delete(m.gatewayChains, id)
 	delete(m.inventory, id)
 	for key := range m.accounts {
 		if key.deviceID == id {

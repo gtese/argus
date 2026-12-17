@@ -218,6 +218,11 @@ func (s *Postgres) EnrollDevice(ctx context.Context, tokenHash string, device De
 		VALUES ($1::uuid, '', 0)`, device.ID); err != nil {
 		return Device{}, err
 	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO gateway_chain_state(gateway_id, last_hash)
+		VALUES ($1::uuid, '')`, device.ID); err != nil {
+		return Device{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Device{}, err
 	}
@@ -303,7 +308,9 @@ func (s *Postgres) DeleteDevice(ctx context.Context, id string) error {
 		return err
 	}
 	var batchCount int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM event_batches WHERE device_id=$1::uuid`, id).Scan(&batchCount); err != nil {
+	if err := tx.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM event_batches WHERE device_id=$1::uuid) +
+		       (SELECT count(*) FROM gateway_batches WHERE gateway_id=$1::uuid)`, id).Scan(&batchCount); err != nil {
 		return err
 	}
 	if batchCount != 0 {
