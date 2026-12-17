@@ -659,6 +659,7 @@ func (m *MemoryStore) UpsertAlert(_ context.Context, candidate Alert, now time.T
 			existing.Message = candidate.Message
 		}
 		if candidate.Evidence != nil {
+			candidate.Evidence = mergeRemoteFileEvidence(existing.Evidence, candidate.Evidence)
 			existing.Evidence = cloneEvidence(candidate.Evidence)
 		}
 		if candidate.LastEventID != "" {

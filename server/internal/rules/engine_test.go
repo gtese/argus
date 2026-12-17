@@ -170,6 +170,10 @@ func TestConfirmedRDPFileReturnProducesHighAlert(t *testing.T) {
 		alerts[0].Evidence["file_name"] != "123(复件).txt" {
 		t.Fatalf("RDP alert did not aggregate deterministically: %#v", alerts)
 	}
+	names, ok := alerts[0].Evidence["file_names"].([]string)
+	if !ok || len(names) != 2 || names[0] != "123.txt" || names[1] != "123(复件).txt" {
+		t.Fatalf("RDP alert file history = %#v", alerts[0].Evidence["file_names"])
+	}
 }
 
 func cloneStringMap(input map[string]string) map[string]string {

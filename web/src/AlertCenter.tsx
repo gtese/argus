@@ -287,7 +287,8 @@ function alertMatches(
       String(alert.evidence?.session_id || ""),
       String(alert.evidence?.file_name || ""),
       String(alert.evidence?.source_path || ""),
-      String(alert.evidence?.remote_computer || "")
+      String(alert.evidence?.remote_computer || ""),
+      ...(Array.isArray(alert.evidence?.file_names) ? alert.evidence.file_names.map(String) : [])
     ]
       .filter(Boolean)
       .join(" ")
@@ -824,11 +825,14 @@ export function AlertsPage({
                   <dd>已确认 · {String(selected.evidence.transfer_process || "文件传输进程")}</dd>
                 </div>
               ) : null}
-              {selected.evidence?.file_name ? (
+              {Array.isArray(selected.evidence?.file_names) && selected.evidence.file_names.length > 0 ? (
                 <div>
                   <dt>回传文件</dt>
-                  <dd>{String(selected.evidence.source_path || selected.evidence.file_name)}</dd>
+                  <dd>{selected.evidence.file_names.map(String).join("、")}</dd>
                 </div>
+              ) : null}
+              {selected.evidence?.source_path ? (
+                <div><dt>最近来源路径</dt><dd>{String(selected.evidence.source_path)}</dd></div>
               ) : null}
               <div><dt>回传流量</dt><dd>{formatBytes(selected.evidence?.bytes_out_delta || selected.evidence?.bytes_out_total) || "—"}</dd></div>
               <div><dt>审计级别</dt><dd>{String(selected.evidence?.audit_level || "事件级")}</dd></div>

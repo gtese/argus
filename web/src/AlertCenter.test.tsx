@@ -233,6 +233,7 @@ describe("security alert center", () => {
           transfer_process: "xrdp-chansrv",
           transfer_direction: "server_to_client",
           file_name: "123(复件).txt",
+          file_names: ["123.txt", "123(复件).txt"],
           source_path: "/home/linyiyao/桌面/123(复件).txt",
           remote_computer: "tri-mac-006",
           rdp_display: "10",
@@ -246,6 +247,7 @@ describe("security alert center", () => {
     await user.click(await screen.findByRole("button", { name: "查看证据" }));
     const drawer = screen.getByRole("dialog", { name: "告警证据" });
     expect(within(drawer).getByText("已确认 · xrdp-chansrv")).toBeInTheDocument();
+    expect(within(drawer).getByText("123.txt、123(复件).txt")).toBeInTheDocument();
     expect(within(drawer).getAllByText("/home/linyiyao/桌面/123(复件).txt").length).toBeGreaterThan(0);
     expect(within(drawer).getByText(/tri-mac-006/)).toBeInTheDocument();
     expect(within(drawer).queryByText("MUST-NOT-LEAK")).not.toBeInTheDocument();

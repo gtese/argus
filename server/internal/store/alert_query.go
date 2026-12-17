@@ -127,7 +127,7 @@ func alertSearchContains(alert Alert, search string) bool {
 		alert.URL, alert.Browser, alert.PageTitle, alert.Kind, alert.Category,
 	}
 	for _, key := range []string{
-		"protocol", "session_id", "audit_level", "file_name",
+		"protocol", "session_id", "audit_level", "file_name", "file_names",
 		"source_path", "remote_computer", "transfer_process",
 	} {
 		if value, ok := alert.Evidence[key].(string); ok {

@@ -1004,14 +1004,15 @@ func (s *Postgres) UpsertAlert(ctx context.Context, candidate Alert, now time.Ti
 		cutoff = &value
 	}
 	var existingID, existingStatus string
+	var existingEvidenceRaw []byte
 	err = tx.QueryRow(ctx, `
-		SELECT id::text, status FROM alerts
+		SELECT id::text, status, evidence FROM alerts
 		WHERE dedupe_key=$1 AND kind=$2
 		  AND (($3::timestamptz IS NULL AND status <> 'closed')
 		       OR ($3::timestamptz IS NOT NULL AND GREATEST(last_seen_at, updated_at) >= $3))
 		ORDER BY CASE WHEN status='closed' THEN 1 ELSE 0 END, GREATEST(last_seen_at, updated_at) DESC
 		LIMIT 1 FOR UPDATE`,
-		candidate.DedupeKey, candidate.Kind, cutoff).Scan(&existingID, &existingStatus)
+		candidate.DedupeKey, candidate.Kind, cutoff).Scan(&existingID, &existingStatus, &existingEvidenceRaw)
 	if err == nil {
 		if existingStatus == "closed" {
 			row := tx.QueryRow(ctx, `
@@ -1034,6 +1035,17 @@ func (s *Postgres) UpsertAlert(ctx context.Context, candidate Alert, now time.Ti
 		increment := candidate.OccurrenceCount
 		if increment < 0 {
 			increment = 0
+		}
+		if candidate.Evidence != nil {
+			var existingEvidence map[string]any
+			if len(existingEvidenceRaw) > 0 {
+				_ = json.Unmarshal(existingEvidenceRaw, &existingEvidence)
+			}
+			candidate.Evidence = mergeRemoteFileEvidence(existingEvidence, candidate.Evidence)
+			evidence, err = json.Marshal(candidate.Evidence)
+			if err != nil {
+				return Alert{}, err
+			}
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE alerts SET last_seen_at=$2, updated_at=$2,
