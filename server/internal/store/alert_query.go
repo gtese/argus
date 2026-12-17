@@ -126,7 +126,10 @@ func alertSearchContains(alert Alert, search string) bool {
 		alert.Subject, alert.Resource, alert.DestinationIP, alert.DestinationDomain,
 		alert.URL, alert.Browser, alert.PageTitle, alert.Kind, alert.Category,
 	}
-	for _, key := range []string{"protocol", "session_id", "audit_level"} {
+	for _, key := range []string{
+		"protocol", "session_id", "audit_level", "file_name",
+		"source_path", "remote_computer", "transfer_process",
+	} {
 		if value, ok := alert.Evidence[key].(string); ok {
 			fields = append(fields, value)
 		}

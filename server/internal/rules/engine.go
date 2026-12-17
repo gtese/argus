@@ -404,19 +404,26 @@ func (e *Engine) evaluateRemoteSessionEgress(
 		}
 		sessionID := firstNonEmpty(attrs["session_id"], attrs["connection_id"], attrs["socket_inode"], attrs["inode"])
 		transferProcess := strings.TrimSpace(attrs["transfer_process"])
-		if attrs["file_transfer_confirmed"] != "true" || transferProcess == "" || protocol != "ssh" {
-			// Byte counts alone describe normal terminal output or desktop
-			// redraw traffic. Only a confirmed file-transfer process is audit evidence.
+		if attrs["file_transfer_confirmed"] != "true" || transferProcess == "" {
+			continue
+		}
+		isSSH := protocol == "ssh"
+		fileName := strings.TrimSpace(attrs["file_name"])
+		isRDP := protocol == "rdp" && transferProcess == "xrdp-chansrv" &&
+			attrs["transfer_direction"] == "server_to_client" && fileName != ""
+		if !isSSH && !isRDP {
 			continue
 		}
 		delta := intAttr(attrs, "bytes_out_delta", "bytes_returned_delta", "delta_bytes")
-		if delta <= 0 {
+		total := intAttr(attrs, "bytes_out_total", "bytes_returned_total", "bytes_sent")
+		if isSSH && delta <= 0 {
+			// Byte counts alone describe terminal output or desktop redraw
+			// traffic. SSH still requires a confirmed transfer plus bytes.
 			continue
 		}
-		total := intAttr(attrs, "bytes_out_total", "bytes_returned_total", "bytes_sent")
 		flow := &v1.Flow{DestinationIP: remoteIP, DestinationPort: uint16(servicePort), Protocol: protocol}
 		classification := store.ClassifyDestination(flow, rules)
-		if classification != "external" && delta < e.cfg.RemoteSessionBytes {
+		if isSSH && classification != "external" && delta < e.cfg.RemoteSessionBytes {
 			continue
 		}
 		process := firstNonEmpty(attrs["process"], attrs["executable"])
@@ -442,26 +449,43 @@ func (e *Engine) evaluateRemoteSessionEgress(
 			sessionKey = fmt.Sprintf("%s:%d", remoteIP, remotePort)
 		}
 		severity := "high"
-		if classification != "external" && delta < e.cfg.RemoteSessionBytes*16 {
+		if isSSH && classification != "external" && delta < e.cfg.RemoteSessionBytes*16 {
 			severity = "medium"
 		}
 		title := "File transfer returned through remote SSH session"
+		message := fmt.Sprintf("%s returned data to %s:%d during a transfer confirmed by %s (%s)", formatByteCount(delta), remoteIP, remotePort, transferProcess, classification)
+		evidence := map[string]any{
+			"session_id": sessionKey, "protocol": protocol,
+			"remote_ip": remoteIP, "remote_port": remotePort, "service_port": servicePort,
+			"bytes_out_delta": delta, "bytes_out_total": total,
+			"classification": classification, "program_name": program, "process": process,
+			"account": account, "audit_level": auditLevel, "content_visibility": contentVisibility,
+			"file_transfer_confirmed": true, "transfer_process": transferProcess,
+			"threshold_bytes": e.cfg.RemoteSessionBytes, "sample_event_id": event.ID,
+		}
+		if isRDP {
+			title = "File transfer returned through remote RDP session"
+			message = fmt.Sprintf("Server returned file %s to RDP client %s:%d during a transfer confirmed by %s", fileName, remoteIP, remotePort, transferProcess)
+			delete(evidence, "bytes_out_delta")
+			delete(evidence, "bytes_out_total")
+			delete(evidence, "threshold_bytes")
+			for _, key := range []string{
+				"file_name", "source_path", "transfer_direction", "transfer_evidence",
+				"remote_computer", "rdp_display", "observed_at",
+			} {
+				if value := strings.TrimSpace(attrs[key]); value != "" {
+					evidence[key] = value
+				}
+			}
+		}
 		if err := emit(store.Alert{
 			DedupeKey: "remote_session_egress:" + deviceID + ":" + sessionKey + ":" + remoteIP + ":" + protocol,
 			Kind:      "remote_session_egress", Severity: severity, Title: title,
-			Message:  fmt.Sprintf("%s returned data to %s:%d during a transfer confirmed by %s (%s)", formatByteCount(delta), remoteIP, remotePort, transferProcess, classification),
+			Message:  message,
 			DeviceID: deviceID, Actor: account, Process: process, ProgramName: program,
 			DestinationIP: remoteIP, DestinationPort: servicePort, Subject: program, Resource: remoteIP,
-			Evidence: map[string]any{
-				"session_id": sessionKey, "protocol": protocol,
-				"remote_ip": remoteIP, "remote_port": remotePort, "service_port": servicePort,
-				"bytes_out_delta": delta, "bytes_out_total": total,
-				"classification": classification, "program_name": program, "process": process,
-				"account": account, "audit_level": auditLevel, "content_visibility": contentVisibility,
-				"file_transfer_confirmed": true, "transfer_process": transferProcess,
-				"threshold_bytes": e.cfg.RemoteSessionBytes, "sample_event_id": event.ID,
-			},
-			OccurrenceCount: 0,
+			Evidence:        evidence,
+			OccurrenceCount: 1,
 		}, e.cfg.AggregationWindow); err != nil {
 			return err
 		}

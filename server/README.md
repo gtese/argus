@@ -224,6 +224,11 @@ The background rule engine evaluates every minute by default:
   only when the agent confirms an `sftp-server`, `scp`, `rsync`, or equivalent
   file-transfer child process. Plain terminal output and RDP/VNC desktop bytes
   are never classified as file transfer by volume alone.
+- verified RDP file return (`remote.session.egress`, `protocol=rdp`): alerts
+  when `xrdp-chansrv` reports an explicit server-to-client transferred file.
+  The alert includes account, display/session, filename, source path, peer
+  address when available and client computer name. It does not claim content
+  visibility or read the transferred file.
 
 Inventory change alerts are disabled by default during the user-transfer
 monitoring phase. Inventory events continue to be stored for asset context and

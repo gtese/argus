@@ -122,6 +122,64 @@ func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
 	}
 }
 
+func TestConfirmedRDPFileReturnProducesHighAlert(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.135")
+	engine := newUserTransferEngine(h.repo, h.ops)
+	ctx := context.Background()
+	baseAttrs := map[string]string{
+		"session_id": "rdp-display-10-pid-128042", "protocol": "rdp",
+		"remote_ip": "172.16.10.253", "remote_port": "62534", "local_port": "3389",
+		"program_name": "xrdp-chansrv", "account": "linyiyao",
+		"file_transfer_confirmed": "true", "transfer_process": "xrdp-chansrv",
+		"transfer_direction": "server_to_client", "transfer_evidence": "xrdp_chansrv_file_transfer_log",
+		"audit_level": "file_transfer_confirmed", "content_visibility": "unsupported",
+		"rdp_display": "10", "remote_computer": "tri-mac-006",
+	}
+	first := cloneStringMap(baseAttrs)
+	first["file_name"] = "123.txt"
+	first["source_path"] = "/home/linyiyao/桌面/123.txt"
+	first["observed_at"] = "2026-12-17T09:44:08.751Z"
+	h.add(h.base, v1.EventKindRemoteEgress, first)
+	alerts, err := engine.Evaluate(ctx, h.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 {
+		t.Fatalf("RDP transfer alerts = %#v", alerts)
+	}
+	alert := alerts[0]
+	if alert.Kind != "remote_session_egress" || alert.Severity != "high" ||
+		alert.Title != "File transfer returned through remote RDP session" ||
+		alert.Actor != "linyiyao" || alert.DestinationIP != "172.16.10.253" ||
+		alert.DestinationPort != 3389 || alert.Evidence["file_name"] != "123.txt" ||
+		alert.Evidence["source_path"] != "/home/linyiyao/桌面/123.txt" ||
+		alert.Evidence["transfer_process"] != "xrdp-chansrv" ||
+		alert.Evidence["remote_computer"] != "tri-mac-006" {
+		t.Fatalf("RDP alert = %#v", alert)
+	}
+	second := cloneStringMap(baseAttrs)
+	second["file_name"] = "123(复件).txt"
+	second["source_path"] = "/home/linyiyao/桌面/123(复件).txt"
+	second["observed_at"] = "2026-12-17T09:45:06.724Z"
+	h.add(h.base.Add(time.Second), v1.EventKindRemoteEgress, second)
+	alerts, err = engine.Evaluate(ctx, h.base.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 || alerts[0].ID != alert.ID || alerts[0].OccurrenceCount != 2 ||
+		alerts[0].Evidence["file_name"] != "123(复件).txt" {
+		t.Fatalf("RDP alert did not aggregate deterministically: %#v", alerts)
+	}
+}
+
+func cloneStringMap(input map[string]string) map[string]string {
+	out := make(map[string]string, len(input))
+	for key, value := range input {
+		out[key] = value
+	}
+	return out
+}
+
 func TestProcessWhitelistDoesNotSuppressRemoteSessionReturnTraffic(t *testing.T) {
 	h := newRuleHarness(t, "172.16.50.135")
 	engine := newUserTransferEngine(h.repo, h.ops)

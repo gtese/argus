@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/gtese/argus/agent/internal/identity"
 	"github.com/gtese/argus/agent/internal/inventory"
 	"github.com/gtese/argus/agent/internal/networkpolicy"
+	"github.com/gtese/argus/agent/internal/rdpchannel"
 	certrenew "github.com/gtese/argus/agent/internal/renew"
 	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
@@ -140,6 +142,7 @@ func runAgent(args []string) error {
 	behaviorInterval := flags.Duration("behavior-interval", behavior.DefaultPollInterval, "session/process/network polling interval")
 	behaviorEnabled := flags.Bool("behavior-enabled", true, "enable Linux behavior and network collection")
 	sessionEgressEnabled := flags.Bool("session-egress", true, "collect bytes returned through inbound SSH/FTP/RDP/VNC sessions")
+	rdpFileChannel := flags.Bool("rdp-file-channel", true, "collect confirmed file transfers from verified xrdp-chansrv sessions")
 	sessionFocused := flags.Bool("session-focused", true, "prioritize interactive users and transfer tools over system daemon noise")
 	corporateCIDRs := flags.String("corporate-cidrs", "172.16.50.0/24,172.16.10.0/24,192.168.9.0/24", "comma-separated corporate IPv4 CIDRs")
 	vpnCIDRs := flags.String("vpn-cidrs", "10.1.1.0/24", "comma-separated VPN IPv4 CIDRs")
@@ -313,6 +316,14 @@ func runAgent(args []string) error {
 	}
 	var contentCollector behavior.Collector
 	var contentInstance *content.Collector
+	var rdpCollector behavior.Collector
+	if *sessionEgressEnabled && *rdpFileChannel {
+		rdpCollector = rdpchannel.New(rdpchannel.Options{
+			StatePath:  filepath.Join(*stateDir, "rdp-channel-state.json"),
+			StartAtEnd: true,
+			Accounts:   accounts,
+		})
+	}
 	var refreshFingerprints func(context.Context) error
 	if *contentEnabled {
 		scanner, pubKey, hmacKey, err := buildContentScanner(*fingerprintBundle, *fingerprintPublicKey, *fingerprintKeyFile)
@@ -357,6 +368,7 @@ func runAgent(args []string) error {
 		Spool:               spoolStore,
 		Collector:           collector,
 		Behavior:            behaviorCollector,
+		RDP:                 rdpCollector,
 		Content:             contentCollector,
 		RefreshFingerprints: refreshFingerprints,
 		Sender:              agent.Uploader{ServerURL: *serverURL, Client: httpClient},

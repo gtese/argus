@@ -22,10 +22,20 @@ tracepoint is installed.
   Records include the confirmed transfer process, server account/UID,
   cumulative session bytes, per-poll delta and session age. Raw payloads are
   never read.
-- Plain SSH terminal output, RDP/VNC desktop frames, clipboard traffic, and
-  other protocol bytes are not audited as remote file return. Encrypted
-  RDP/VNC transfers require a future endpoint or protocol-aware sensor before
-  they can be claimed as confirmed file transfers.
+- `--rdp-file-channel` (default true) collects confirmed RDP file return
+  events. The root agent discovers only log files currently open by a process
+  whose resolved executable is a trusted installed `xrdp-chansrv`, verifies
+  the transfer line UID against that process UID, and parses only explicit
+  `S2C: Transferred a file` lines. It records account, PID, session/display,
+  filename, full source path and client attribution reconstructed from the
+  root-owned `/var/log/xrdp.log`. It never opens, stats, or reads the source
+  file and never stores contents. Offsets are kept in
+  `/var/lib/argus-agent/rdp-channel-state.json`; an incomplete final line is
+  retried after the newline arrives.
+- Plain SSH terminal output, RDP/VNC desktop frames, clipboard text traffic,
+  and raw protocol bytes are not audited as file return. RDP creates a
+  confirmed event only for explicit server-to-client file transfers;
+  client-to-server copies are ignored by this outbound-return collector.
 - Periodic sudo/firewall/patch/listening-port inventory remains available as
   low-frequency asset context.
 

@@ -215,4 +215,39 @@ describe("security alert center", () => {
     expect(within(drawer).getByText("2.1 MiB")).toBeInTheDocument();
     expect(within(drawer).queryByText("MUST-NOT-LEAK")).not.toBeInTheDocument();
   });
+
+  it("shows confirmed RDP file-return metadata without file contents", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      alerts: [{
+        ...alerts[1],
+        kind: "remote_session_egress",
+        title: "File transfer returned through remote RDP session",
+        message: "Server returned file 123(复件).txt to RDP client 172.16.10.253:62534",
+        process: "/usr/sbin/xrdp-chansrv",
+        program_name: "xrdp-chansrv",
+        evidence: {
+          protocol: "rdp",
+          session_id: "rdp-display-10-pid-128042",
+          audit_level: "file_transfer_confirmed",
+          file_transfer_confirmed: true,
+          transfer_process: "xrdp-chansrv",
+          transfer_direction: "server_to_client",
+          file_name: "123(复件).txt",
+          source_path: "/home/linyiyao/桌面/123(复件).txt",
+          remote_computer: "tri-mac-006",
+          rdp_display: "10",
+          content_visibility: "unsupported",
+          file_content: "MUST-NOT-LEAK"
+        }
+      }]
+    }));
+    const user = userEvent.setup();
+    render(<AlertsPage devices={[device]} onSignedOut={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "查看证据" }));
+    const drawer = screen.getByRole("dialog", { name: "告警证据" });
+    expect(within(drawer).getByText("已确认 · xrdp-chansrv")).toBeInTheDocument();
+    expect(within(drawer).getAllByText("/home/linyiyao/桌面/123(复件).txt").length).toBeGreaterThan(0);
+    expect(within(drawer).getByText(/tri-mac-006/)).toBeInTheDocument();
+    expect(within(drawer).queryByText("MUST-NOT-LEAK")).not.toBeInTheDocument();
+  });
 });

@@ -28,6 +28,7 @@ type Runner struct {
 	Sender              BatchSender
 	Options             RunOptions
 	Behavior            behavior.Collector
+	RDP                 behavior.Collector
 	Content             behavior.Collector
 	RetryMin            time.Duration
 	RetryMax            time.Duration
@@ -150,6 +151,11 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r.Content != nil {
 		if err := r.Content.Start(ctx); err != nil {
 			log.Printf("argus-agent: content collector start failed, continuing degraded: %v", err)
+		}
+	}
+	if r.RDP != nil {
+		if err := r.RDP.Start(ctx); err != nil {
+			log.Printf("argus-agent: RDP channel collector start failed, continuing degraded: %v", err)
 		}
 	}
 	if r.RefreshFingerprints != nil {
@@ -280,6 +286,25 @@ func (r *Runner) collectBehavior(ctx context.Context) ([]behavior.Record, behavi
 	}
 	if coverage.Mode == "" {
 		coverage.Mode = "unknown"
+	}
+	if r.RDP != nil {
+		rdpRecords, rdpCoverage, err := r.RDP.Collect(ctx)
+		if err != nil {
+			coverage.Degraded = true
+			coverage.Reasons = append(coverage.Reasons, "rdp_collector_error")
+		} else {
+			records = append(records, rdpRecords...)
+			if rdpCoverage.Mode != "" {
+				coverage.Mode += "+" + rdpCoverage.Mode
+			}
+			for _, reason := range rdpCoverage.Reasons {
+				coverage.Reasons = append(coverage.Reasons, reason)
+			}
+			if rdpCoverage.Degraded {
+				coverage.Degraded = true
+			}
+			coverage.Dropped += rdpCoverage.Dropped
+		}
 	}
 	if r.Content != nil {
 		contentRecords, contentCoverage, err := r.Content.Collect(ctx)

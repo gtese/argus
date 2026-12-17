@@ -56,6 +56,8 @@ func (b *alertSQLBuilder) alertFilters(query AlertQuery, includeStatus bool) str
 			"coalesce(a.evidence->>'url','')", "coalesce(a.evidence->>'program_name','')",
 			"coalesce(a.evidence->>'browser','')", "coalesce(a.evidence->>'protocol','')",
 			"coalesce(a.evidence->>'session_id','')",
+			"coalesce(a.evidence->>'file_name','')", "coalesce(a.evidence->>'source_path','')",
+			"coalesce(a.evidence->>'remote_computer','')", "coalesce(a.evidence->>'transfer_process','')",
 		}
 		parts := make([]string, 0, len(searchable))
 		for _, column := range searchable {

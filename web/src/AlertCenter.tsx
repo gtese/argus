@@ -284,7 +284,10 @@ function alertMatches(
       alert.browser,
       alert.protocol,
       String(alert.evidence?.protocol || ""),
-      String(alert.evidence?.session_id || "")
+      String(alert.evidence?.session_id || ""),
+      String(alert.evidence?.file_name || ""),
+      String(alert.evidence?.source_path || ""),
+      String(alert.evidence?.remote_computer || "")
     ]
       .filter(Boolean)
       .join(" ")
@@ -819,6 +822,12 @@ export function AlertsPage({
                 <div>
                   <dt>文件传输证据</dt>
                   <dd>已确认 · {String(selected.evidence.transfer_process || "文件传输进程")}</dd>
+                </div>
+              ) : null}
+              {selected.evidence?.file_name ? (
+                <div>
+                  <dt>回传文件</dt>
+                  <dd>{String(selected.evidence.source_path || selected.evidence.file_name)}</dd>
                 </div>
               ) : null}
               <div><dt>回传流量</dt><dd>{formatBytes(selected.evidence?.bytes_out_delta || selected.evidence?.bytes_out_total) || "—"}</dd></div>
