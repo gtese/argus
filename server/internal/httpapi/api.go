@@ -367,6 +367,7 @@ func (s *server) me(w http.ResponseWriter, _ *http.Request, username string) {
 func (s *server) createEnrollmentToken(w http.ResponseWriter, r *http.Request, username string) {
 	var request struct {
 		Label string `json:"label"`
+		Role  string `json:"role"`
 	}
 	request.Label = ""
 	if r.Body != nil {
@@ -375,6 +376,11 @@ func (s *server) createEnrollmentToken(w http.ResponseWriter, r *http.Request, u
 			return
 		}
 	}
+	role, ok := store.NormalizeDeviceRole(strings.TrimSpace(request.Role))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_role", "role must be agent or gateway")
+		return
+	}
 	raw, hash, err := randomToken(32)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not create token")
@@ -382,16 +388,19 @@ func (s *server) createEnrollmentToken(w http.ResponseWriter, r *http.Request, u
 	}
 	expires := s.Now().Add(s.EnrollmentTTL)
 	if err := s.Store.CreateEnrollmentToken(r.Context(), store.EnrollmentToken{
-		TokenHash: hash, Label: strings.TrimSpace(request.Label), CreatedBy: username,
+		TokenHash: hash, Label: strings.TrimSpace(request.Label), Role: role, CreatedBy: username,
 		ExpiresAt: expires,
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not save token")
 		return
 	}
-	s.audit(r.Context(), username, "enrollment_token.create", request.Label, "allowed", nil)
+	installHint := "argus-agent enroll --server https://sec.tri.local --state-dir /var/lib/argus-agent --token <TOKEN>"
+	if role == store.DeviceRoleGateway {
+		installHint = "argus-gateway-relay enroll --server https://sec.tri.local --state-dir /var/lib/argus-gateway-relay --token <TOKEN>"
+	}
+	s.audit(r.Context(), username, "enrollment_token.create", request.Label, "allowed", map[string]any{"role": role})
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"token": raw, "expires_at": expires.UTC(),
-		"install_hint": "argus-agent enroll --server https://sec.tri.local --state-dir /var/lib/argus-agent --token <TOKEN>",
+		"token": raw, "expires_at": expires.UTC(), "role": role, "install_hint": installHint,
 	})
 }
 
@@ -808,7 +817,7 @@ func (s *server) renewDevice(w http.ResponseWriter, r *http.Request) {
 		"certificate_fingerprint": fingerprint,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"device_id": deviceID, "certificate_pem": string(certPEM),
+		"device_id": deviceID, "role": device.Role, "certificate_pem": string(certPEM),
 		"ca_certificate_pem": string(s.Issuer.CAPEM()),
 	})
 }
@@ -855,7 +864,7 @@ func (s *server) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokenHash := sha256Hex(request.Token)
-	_, err = s.Store.EnrollDevice(r.Context(), tokenHash, store.Device{
+	enrolledDevice, err := s.Store.EnrollDevice(r.Context(), tokenHash, store.Device{
 		ID: deviceID, Hostname: request.Hostname, IP: addr.String(), AgentVersion: request.AgentVersion,
 		PublicKeyPEM: publicKeyPEM, CertificateFingerprint: fingerprint, EnrolledAt: now,
 	}, now)
@@ -869,7 +878,7 @@ func (s *server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), "device:"+deviceID, "device.enroll", request.Hostname, "allowed", nil)
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"device_id": deviceID, "certificate_pem": string(certPEM),
+		"device_id": deviceID, "role": enrolledDevice.Role, "certificate_pem": string(certPEM),
 		"ca_certificate_pem": string(s.Issuer.CAPEM()),
 	})
 }

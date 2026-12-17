@@ -35,6 +35,7 @@ type Device struct {
 	ID                     string                       `json:"id"`
 	Hostname               string                       `json:"hostname"`
 	IP                     string                       `json:"ip"`
+	Role                   string                       `json:"role"`
 	AgentVersion           string                       `json:"agent_version"`
 	UpdateState            string                       `json:"update_state,omitempty"`
 	PreviousVersion        string                       `json:"previous_version,omitempty"`
@@ -57,6 +58,22 @@ type Account struct {
 	AccountSource string    `json:"account_source"`
 	FirstSeenAt   time.Time `json:"first_seen_at"`
 	LastSeenAt    time.Time `json:"last_seen_at"`
+}
+
+const (
+	DeviceRoleAgent   = "agent"
+	DeviceRoleGateway = "gateway"
+)
+
+func NormalizeDeviceRole(role string) (string, bool) {
+	switch role {
+	case "", DeviceRoleAgent:
+		return DeviceRoleAgent, true
+	case DeviceRoleGateway:
+		return DeviceRoleGateway, true
+	default:
+		return "", false
+	}
 }
 
 const (
@@ -99,6 +116,7 @@ type IPIntelligence struct {
 type EnrollmentToken struct {
 	TokenHash string
 	Label     string
+	Role      string
 	CreatedBy string
 	ExpiresAt time.Time
 	UsedAt    *time.Time

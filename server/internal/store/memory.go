@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -144,6 +145,11 @@ func (m *MemoryStore) DeleteExpiredSessions(_ context.Context, now time.Time) er
 func (m *MemoryStore) CreateEnrollmentToken(_ context.Context, token EnrollmentToken) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	role, ok := NormalizeDeviceRole(token.Role)
+	if !ok {
+		return fmt.Errorf("invalid enrollment role %q", token.Role)
+	}
+	token.Role = role
 	m.tokens[token.TokenHash] = token
 	return nil
 }
@@ -158,6 +164,11 @@ func (m *MemoryStore) EnrollDevice(_ context.Context, tokenHash string, device D
 	if _, exists := m.devices[device.ID]; exists {
 		return Device{}, ErrBatchConflict
 	}
+	role, ok := NormalizeDeviceRole(token.Role)
+	if !ok {
+		return Device{}, fmt.Errorf("invalid stored enrollment role %q", token.Role)
+	}
+	device.Role = role
 	m.devices[device.ID] = device
 	token.UsedAt = &now
 	token.DeviceID = &device.ID

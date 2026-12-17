@@ -68,6 +68,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{12, "migrations/0012_device_inventory.sql"},
 		{13, "migrations/0013_event_policy.sql"},
 		{14, "migrations/0014_review_hardening.sql"},
+		{15, "migrations/0015_gateway_dlp_context.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -162,9 +163,13 @@ func (s *Postgres) DeleteExpiredSessions(ctx context.Context, now time.Time) err
 }
 
 func (s *Postgres) CreateEnrollmentToken(ctx context.Context, token EnrollmentToken) error {
+	role, ok := NormalizeDeviceRole(token.Role)
+	if !ok {
+		return fmt.Errorf("invalid enrollment role %q", token.Role)
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO enrollment_tokens(token_hash, label, created_by, expires_at)
-		VALUES ($1, $2, $3, $4)`, token.TokenHash, token.Label, token.CreatedBy, token.ExpiresAt)
+		INSERT INTO enrollment_tokens(token_hash, label, role, created_by, expires_at)
+		VALUES ($1, $2, $3, $4, $5)`, token.TokenHash, token.Label, role, token.CreatedBy, token.ExpiresAt)
 	return err
 }
 
@@ -174,10 +179,26 @@ func (s *Postgres) EnrollDevice(ctx context.Context, tokenHash string, device De
 		return Device{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var storedRole string
+	err = tx.QueryRow(ctx, `
+		SELECT role FROM enrollment_tokens
+		WHERE token_hash=$1 AND used_at IS NULL AND expires_at > $2
+		FOR UPDATE`, tokenHash, now).Scan(&storedRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Device{}, ErrTokenUnavailable
+	}
+	if err != nil {
+		return Device{}, err
+	}
+	role, ok := NormalizeDeviceRole(storedRole)
+	if !ok {
+		return Device{}, fmt.Errorf("invalid stored enrollment role %q", storedRole)
+	}
+	device.Role = role
 	_, err = tx.Exec(ctx, `
-		INSERT INTO devices(id, hostname, ip, agent_version, public_key_pem, certificate_fingerprint, enrolled_at)
-		VALUES ($1::uuid, $2, $3::inet, $4, $5, $6, $7)`,
-		device.ID, device.Hostname, device.IP, device.AgentVersion, device.PublicKeyPEM,
+		INSERT INTO devices(id, hostname, ip, role, agent_version, public_key_pem, certificate_fingerprint, enrolled_at)
+		VALUES ($1::uuid, $2, $3::inet, $4, $5, $6, $7, $8)`,
+		device.ID, device.Hostname, device.IP, role, device.AgentVersion, device.PublicKeyPEM,
 		device.CertificateFingerprint, device.EnrolledAt)
 	if err != nil {
 		return Device{}, err
@@ -206,12 +227,12 @@ func (s *Postgres) EnrollDevice(ctx context.Context, tokenHash string, device De
 func (s *Postgres) GetDevice(ctx context.Context, id string) (Device, error) {
 	var d Device
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, hostname, host(ip), agent_version, public_key_pem,
+		SELECT id::text, hostname, host(ip), role, agent_version, public_key_pem,
 		       certificate_fingerprint, enrolled_at, last_seen_at,
 		       update_state, previous_version, update_target_version,
 		       rollback_count, update_error, last_release_check_at
 		FROM devices WHERE id=$1::uuid`, id).
-		Scan(&d.ID, &d.Hostname, &d.IP, &d.AgentVersion, &d.PublicKeyPEM,
+		Scan(&d.ID, &d.Hostname, &d.IP, &d.Role, &d.AgentVersion, &d.PublicKeyPEM,
 			&d.CertificateFingerprint, &d.EnrolledAt, &d.LastSeenAt,
 			&d.UpdateState, &d.PreviousVersion, &d.UpdateTargetVersion,
 			&d.RollbackCount, &d.UpdateError, &d.LastReleaseCheckAt)
@@ -237,7 +258,7 @@ func (s *Postgres) RenewDeviceCertificate(ctx context.Context, id, publicKeyPEM,
 
 func (s *Postgres) ListDevices(ctx context.Context) ([]Device, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, hostname, host(ip), agent_version, public_key_pem,
+		SELECT id::text, hostname, host(ip), role, agent_version, public_key_pem,
 		       certificate_fingerprint, enrolled_at, last_seen_at,
 		       update_state, previous_version, update_target_version,
 		       rollback_count, update_error, last_release_check_at
@@ -249,7 +270,7 @@ func (s *Postgres) ListDevices(ctx context.Context) ([]Device, error) {
 	var out []Device
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.Hostname, &d.IP, &d.AgentVersion, &d.PublicKeyPEM,
+		if err := rows.Scan(&d.ID, &d.Hostname, &d.IP, &d.Role, &d.AgentVersion, &d.PublicKeyPEM,
 			&d.CertificateFingerprint, &d.EnrolledAt, &d.LastSeenAt,
 			&d.UpdateState, &d.PreviousVersion, &d.UpdateTargetVersion,
 			&d.RollbackCount, &d.UpdateError, &d.LastReleaseCheckAt); err != nil {
