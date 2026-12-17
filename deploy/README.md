@@ -80,9 +80,18 @@ groupadd --system argus-gateway
 useradd --system --gid argus-gateway --groups squid \
   --home-dir /var/lib/argus-gateway-relay --shell /sbin/nologin argus-gateway
 install -d -o argus-gateway -g argus-gateway -m 0700 /var/lib/argus-gateway-relay
+setfacl -m u:argus-gateway:rx /var/log/squid
+setfacl -m u:argus-gateway:r \
+  /var/log/squid/ai-proxy-access.log /var/log/squid/strict-access.log
+setfacl -d -m u:argus-gateway:r-- /var/log/squid
 install -o root -g root -m 0644 deploy/systemd/argus-gateway-relay.service \
   /etc/systemd/system/argus-gateway-relay.service
 ```
+
+The Squid log directory is owned by the `squid` user rather than a shared
+group, so supplemental `squid` group membership alone is insufficient. The
+explicit read/traverse ACL above admits only the dedicated relay account; the
+default ACL carries read access to newly created logs after rotation.
 
 Install the enterprise TLS CA used by `sec.tri.local` as
 `/etc/pki/ca-trust/source/anchors/argus-tri-ca.crt` and run
