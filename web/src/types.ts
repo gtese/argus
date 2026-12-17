@@ -18,6 +18,7 @@ export type Device = {
   enrolled_at?: string;
   last_seen?: string;
   last_seen_at?: string;
+  role?: "agent" | "gateway" | string;
   inventory?: Record<string, unknown>;
   inventory_json?: string | Record<string, unknown>;
 };
@@ -84,6 +85,70 @@ export type InventoryView = {
 export type EnrollmentToken = {
   token: string;
   expires_at: string;
+  role?: "agent" | "gateway" | string;
+  install_hint?: string;
+};
+
+export type GatewayCorrelationState = "matched" | "unmatched" | "ambiguous";
+
+export type GatewaySummaryRecord = {
+  summary_id: string;
+  collected_at: string;
+  source_ip: string;
+  source_port?: number;
+  destination_ip?: string;
+  destination_domain?: string;
+  destination_port: number;
+  protocol: string;
+  action: "allowed" | "blocked" | string;
+  policy_label?: string;
+  duration_ms?: number;
+  response_bytes?: number;
+  gateway_id: string;
+  gateway_hostname: string;
+  received_at: string;
+  source_device_id?: string;
+  source_hostname?: string;
+  correlation_state: GatewayCorrelationState | string;
+  content_visibility: string;
+};
+
+export type GatewaySummaryResponse = {
+  summaries: GatewaySummaryRecord[];
+  count: number;
+  generated_at: string;
+};
+
+export type GatewaySummaryQuery = {
+  source_device_id?: string;
+  correlation_state?: Exclude<GatewayCorrelationState, "matched"> | "matched";
+  action?: "allowed" | "blocked";
+  domain?: string;
+  limit?: number;
+};
+
+export type GatewayCoverageCounts = {
+  summaries: number;
+  allowed: number;
+  blocked: number;
+  matched: number;
+  unmatched: number;
+  ambiguous: number;
+  content_unknown: number;
+};
+
+export type GatewayCoverageGateway = Device & {
+  online: boolean;
+  counts: GatewayCoverageCounts;
+  last_summary_at?: string;
+};
+
+export type GatewayCoverage = {
+  generated_at: string;
+  window_hours: number;
+  offline_after_seconds: number;
+  gateways: GatewayCoverageGateway[];
+  totals: GatewayCoverageCounts;
 };
 
 export type DestinationRuleType = "ip" | "cidr" | "domain";

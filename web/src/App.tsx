@@ -12,6 +12,7 @@ import { AlertsPage, WhitelistPage } from "./Operations";
 import { ProcessWhitelistPage } from "./ProcessWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
 import { DiscoveryPage } from "./Discovery";
+import { EgressPage } from "./Egress";
 import { useDialogFocus } from "./useDialogFocus";
 import {
   ActivityIcon,
@@ -290,7 +291,7 @@ function Console({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [enrollmentOpen, setEnrollmentOpen] = useState(false);
   const [page, setPage] = useState<
-    "overview" | "accounts" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "fingerprints" | "retention"
+    "overview" | "egress" | "accounts" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "fingerprints" | "retention"
   >("overview");
   const [auditScope, setAuditScope] = useState<"security" | "operations" | "content">("security");
 
@@ -442,6 +443,9 @@ function Console({
           <button aria-current={page === "overview" ? "page" : undefined} className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")} type="button">
             资产总览
           </button>
+          <button aria-current={page === "egress" ? "page" : undefined} className={page === "egress" ? "active" : ""} onClick={() => setPage("egress")} type="button">
+            外发通道
+          </button>
           <button aria-current={page === "alerts" ? "page" : undefined} className={page === "alerts" ? "active" : ""} onClick={() => setPage("alerts")} type="button">
             告警中心
           </button>
@@ -499,6 +503,8 @@ function Console({
       <main className="page" id="main-content" tabIndex={-1}>
         {page === "accounts" ? (
           <AccountDirectoryPage devices={devices} onSignedOut={onSignedOut} />
+        ) : page === "egress" ? (
+          <EgressPage onSignedOut={onSignedOut} />
         ) : page === "discovery" ? (
           <DiscoveryPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "whitelist" ? (

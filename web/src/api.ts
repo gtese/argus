@@ -15,6 +15,9 @@ import type {
   EventRecord,
   FingerprintBundle,
   FingerprintImport,
+  GatewayCoverage,
+  GatewaySummaryQuery,
+  GatewaySummaryResponse,
   OidcStatus,
   ProcessWhitelistEntry,
   DeploymentRecord,
@@ -124,6 +127,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify({})
     }),
+
+  createGatewayEnrollmentToken: () =>
+    request<EnrollmentToken>("/api/v1/enrollment-tokens", {
+      method: "POST",
+      body: JSON.stringify({ role: "gateway", label: "squid-253" })
+    }),
+
+  gatewayCoverage: () => request<GatewayCoverage>("/api/v1/gateway/coverage"),
+
+  gatewaySummaries: (query: GatewaySummaryQuery = {}) => {
+    const params = new URLSearchParams();
+    if (query.source_device_id) params.set("source_device_id", query.source_device_id);
+    if (query.correlation_state) params.set("correlation_state", query.correlation_state);
+    if (query.action) params.set("action", query.action);
+    if (query.domain?.trim()) params.set("domain", query.domain.trim().toLowerCase());
+    if (query.limit) params.set("limit", String(query.limit));
+    return request<GatewaySummaryResponse>(
+      `/api/v1/gateway/summaries${params.size ? `?${params.toString()}` : ""}`
+    );
+  },
 
   oidcStatus: async () => {
     const paths = [
