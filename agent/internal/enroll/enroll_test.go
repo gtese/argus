@@ -87,6 +87,7 @@ func TestEnrollGeneratesCSRAndAcceptsIssuedCertificate(t *testing.T) {
 		leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 		_ = json.NewEncoder(w).Encode(Response{
 			DeviceID:         "device-abc",
+			Role:             "gateway",
 			CertificatePEM:   string(leafPEM),
 			CACertificatePEM: string(caPEM),
 		})
@@ -100,6 +101,9 @@ func TestEnrollGeneratesCSRAndAcceptsIssuedCertificate(t *testing.T) {
 	}
 	if result.DeviceID != "device-abc" {
 		t.Fatalf("device ID = %q", result.DeviceID)
+	}
+	if result.Role != "gateway" {
+		t.Fatalf("role = %q", result.Role)
 	}
 	if !strings.Contains(string(result.CertPEM), "BEGIN CERTIFICATE") {
 		t.Fatalf("certificate missing: %q", result.CertPEM)

@@ -127,6 +127,36 @@ ARGUS_CONTENT_INTEGRATION=1 /tmp/argus-content.test \
   -test.run 'Test(SSLWriteUprobeDetects(Curl|Python)Upload|EVPUprobeDetectsPlaintextBeforeEncryption|GnuTLSUprobeDetectsWgetUpload|SSHTransportContentCoverage)'
 ```
 
+## Gateway summary relay
+
+`argus-gateway-relay` is a separate binary for an egress gateway such as
+`172.16.10.253`. It enrolls with a role-bound gateway token, then tails the
+existing Squid `ai-proxy-access.log` and `strict-access.log`. It does not edit
+Squid, routing, firewalld, Nginx, or gateway domain lists.
+
+The relay submits only normalized metadata to
+`/gateway/v1/summaries`: time, client and target addresses/domain/port,
+method-derived protocol, allow/deny, policy label, duration, and numeric
+response size. It strips user info, paths, queries, fragments, and raw lines
+before constructing a summary. CONNECT content remains unknown because the
+tunnel is not decrypted. Squid's response byte field is never represented as
+client upload volume.
+
+```bash
+argus-gateway-relay enroll --server https://sec.tri.local \
+  --state-dir /var/lib/argus-gateway-relay --token-file /root/gateway.token
+argus-gateway-relay run --server https://sec.tri.local:8443 \
+  --state-dir /var/lib/argus-gateway-relay
+```
+
+The relay writes a pending signed batch and next log positions atomically
+before transmission. It advances committed positions only after a successful
+platform acknowledgement, so a lost acknowledgement causes an identical
+idempotent replay. Partial final lines remain unread until Squid writes their
+newline. Rotation and truncation create bounded local coverage-gap records in
+`relay-state.json`; compressed rotated files are not read. The service does
+not retain the raw access log in its state directory.
+
 ## Signed autonomous upgrades
 
 When `/etc/argus/release-signing-public.key` exists, the agent periodically

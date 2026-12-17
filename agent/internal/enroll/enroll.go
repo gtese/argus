@@ -31,12 +31,14 @@ type Request struct {
 
 type Response struct {
 	DeviceID         string `json:"device_id"`
+	Role             string `json:"role,omitempty"`
 	CertificatePEM   string `json:"certificate_pem"`
 	CACertificatePEM string `json:"ca_certificate_pem"`
 }
 
 type Result struct {
 	DeviceID   string
+	Role       string
 	PrivateKey *ecdsa.PrivateKey
 	CertPEM    []byte
 	CAPEM      []byte
@@ -158,7 +160,7 @@ func (e Enroller) Enroll(ctx context.Context, token, hostname, ip string) (Resul
 	if !clientAuth {
 		return Result{}, errors.New("issued certificate is not valid for client authentication")
 	}
-	return Result{DeviceID: out.DeviceID, PrivateKey: key, CertPEM: certPEM, CAPEM: caPEM}, nil
+	return Result{DeviceID: out.DeviceID, Role: out.Role, PrivateKey: key, CertPEM: certPEM, CAPEM: caPEM}, nil
 }
 
 func parseFirstCertificate(raw []byte) (*x509.Certificate, error) {
