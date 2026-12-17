@@ -44,12 +44,14 @@ jobs:
           command: |
             mkdir -p /tmp/argus-ci
             (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/argus-ci/argus-agent ./cmd/argus-agent)
+            (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/argus-ci/argus-gateway-relay ./cmd/argus-gateway-relay)
             (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/argus-ci/argus-server ./cmd/argus-server)
       - run:
           name: Run targeted race-detector suites
           command: |
             (cd server && go test -race -count=1 ./internal/eventpolicy ./internal/store ./internal/httpapi ./internal/rules)
             (cd agent && go test -race -count=1 ./internal/behavior ./internal/agent)
+            (cd agent && go test -race -count=1 ./internal/gatewayrelay ./cmd/argus-gateway-relay)
       - save_cache:
           key: v2-go-{{ checksum "agent/go.sum" }}-{{ checksum "server/go.sum" }}
           paths:

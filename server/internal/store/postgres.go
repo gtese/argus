@@ -356,7 +356,9 @@ func (s *Postgres) DeleteUnobservedEnrollment(ctx context.Context, tokenHash str
 		return err
 	}
 	var batchCount int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM event_batches WHERE device_id=$1::uuid`, *deviceID).Scan(&batchCount); err != nil {
+	if err := tx.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM event_batches WHERE device_id=$1::uuid) +
+		       (SELECT count(*) FROM gateway_batches WHERE gateway_id=$1::uuid)`, *deviceID).Scan(&batchCount); err != nil {
 		return err
 	}
 	if batchCount != 0 {

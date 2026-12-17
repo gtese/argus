@@ -50,6 +50,13 @@ func (s *Postgres) AcceptGatewayBatch(ctx context.Context, gatewayID string, bat
 		if existingGateway != gatewayID || existingHash != batch.BatchHash {
 			return AcceptResult{}, ErrBatchConflict
 		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE devices SET last_seen_at=$2 WHERE id=$1::uuid`, gatewayID, receivedAt); err != nil {
+			return AcceptResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return AcceptResult{}, err
+		}
 		return AcceptResult{Replayed: true}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -161,6 +168,19 @@ func (s *Postgres) AcceptGatewayBatch(ctx context.Context, gatewayID string, bat
 		return AcceptResult{}, err
 	}
 	return AcceptResult{Inserted: len(normalized.Summaries)}, nil
+}
+
+func (s *Postgres) TouchGateway(ctx context.Context, gatewayID string, at time.Time) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE devices SET last_seen_at=$2 WHERE id=$1::uuid AND role='gateway'`,
+		gatewayID, at)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Postgres) ListGatewaySummaries(ctx context.Context, query GatewaySummaryQuery) ([]GatewaySummaryRecord, error) {

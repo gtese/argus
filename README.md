@@ -15,9 +15,15 @@ make check
 make test
 ```
 
-The repository is a Go workspace. `contracts` contains the versioned event
-protocol. `server` contains the control plane. Future plans add the Rocky
-client, web console, PostgreSQL store, packaging, and deployment automation.
+The repository is a Go workspace. `contracts` contains the versioned event and
+gateway-summary protocols. `server` contains the control plane, `agent`
+contains the Rocky Linux endpoint client and the independent Squid
+gateway-summary relay, and `web` contains the administrator console.
+
+Gateway summaries are authenticated as a separate role, contain no raw URLs
+or log lines, and remain distinct from endpoint process and content evidence.
+The design is in
+[`docs/superpowers/specs/2026-12-17-gateway-dlp-context-design.md`](docs/superpowers/specs/2026-12-17-gateway-dlp-context-design.md).
 
 Do not use real `/eda/apps`, `/eda/workspace`, or `/nas_cifs/pdk/` paths in
 development, tests, fixtures, or scans.

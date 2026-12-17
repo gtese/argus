@@ -80,6 +80,12 @@ dedicated tables. The summary keeps the original source IP and the resolved
 source-device mapping at ingestion time. No raw log event is stored. Memory
 store behavior mirrors PostgreSQL for HTTP and unit tests.
 
+`POST /gateway/v1/heartbeat` is an empty mTLS-only liveness request for the
+same role-bound gateway identity. It updates only `devices.last_seen_at`.
+Without it a healthy gateway with quiet logs would appear offline after the
+normal freshness threshold. An idempotent summary replay also refreshes
+liveness because the server received a valid authenticated request.
+
 Squid access logs do not expose bytes uploaded by a client through CONNECT.
 The relay therefore records `response_bytes` only when the log field is a
 number and never labels it as outbound upload volume or content evidence.
@@ -107,6 +113,10 @@ default log and `strict_audit` format. For every line it:
 6. advances committed offsets and chain state only after a successful signed
    response, replaying the identical pending batch after a crash or lost
    acknowledgement.
+
+When no summary is ready for delivery, the relay sends an mTLS liveness
+heartbeat every 30 seconds. Heartbeat failures use the same bounded retry
+backoff as upload failures and never modify log offsets.
 
 The relay starts new log sources at the current end offset unless
 `--start-at-beginning` is explicitly supplied. A file rotation or truncation

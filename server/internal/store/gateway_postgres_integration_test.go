@@ -34,7 +34,7 @@ func TestPostgresGatewaySummariesIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	tail := fmt.Sprintf("%012x", now.UnixNano())[:12]
+	tail := suffix
 	enroll := func(label, role, hostname, ip string, lastDigit byte) Device {
 		t.Helper()
 		tokenHash := "gateway-token-" + label + "-" + suffix

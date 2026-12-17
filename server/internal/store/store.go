@@ -342,6 +342,7 @@ type Store interface {
 	SaveIPIntelligence(context.Context, IPIntelligence) error
 	AcceptBatch(context.Context, string, v1.Batch, time.Time) (AcceptResult, error)
 	AcceptGatewayBatch(context.Context, string, v1.GatewayBatch, time.Time) (AcceptResult, error)
+	TouchGateway(context.Context, string, time.Time) error
 	ListGatewaySummaries(context.Context, GatewaySummaryQuery) ([]GatewaySummaryRecord, error)
 	GatewayCoverage(context.Context, time.Time, time.Duration) (GatewayCoverage, error)
 	ListEvents(context.Context, string, int) ([]EventRecord, error)

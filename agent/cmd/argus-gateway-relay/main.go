@@ -128,6 +128,7 @@ func runRelay(args []string) error {
 	strictLog := flags.String("strict-log", "/var/log/squid/strict-access.log", "Squid strict access log")
 	aiLog := flags.String("ai-log", "/var/log/squid/ai-proxy-access.log", "Squid AI proxy access log")
 	pollInterval := flags.Duration("poll-interval", 2*time.Second, "log polling interval")
+	heartbeatInterval := flags.Duration("heartbeat-interval", 30*time.Second, "gateway liveness heartbeat interval")
 	maxBackoff := flags.Duration("max-backoff", time.Minute, "maximum retry delay after an upload failure")
 	startAtBeginning := flags.Bool("start-at-beginning", false, "read existing log contents on first start")
 	if err := flags.Parse(args); err != nil {
@@ -135,6 +136,9 @@ func runRelay(args []string) error {
 	}
 	if *pollInterval < 250*time.Millisecond || *maxBackoff < *pollInterval || *maxBackoff > 10*time.Minute {
 		return errors.New("poll interval must be at least 250ms and max backoff must be between poll interval and 10m")
+	}
+	if *heartbeatInterval < 5*time.Second || *heartbeatInterval > 5*time.Minute {
+		return errors.New("heartbeat interval must be between 5s and 5m")
 	}
 	relayStore := gatewayrelay.NewStore(*stateDir)
 	relayState, err := relayStore.Load()
@@ -166,8 +170,24 @@ func runRelay(args []string) error {
 	defer stop()
 	logger := log.New(os.Stderr, "argus-gateway-relay: ", log.LstdFlags)
 	delay := *pollInterval
+	lastHeartbeat := time.Time{}
 	for {
 		sent, runErr := runner.RunOnce(ctx)
+		now := time.Now()
+		if runErr == nil && sent > 0 {
+			lastHeartbeat = now
+		}
+		if runErr == nil && now.Sub(lastHeartbeat) >= *heartbeatInterval {
+			if sender, ok := runner.Sender.(interface {
+				Heartbeat(context.Context) error
+			}); ok {
+				if err := sender.Heartbeat(ctx); err != nil {
+					runErr = err
+				} else {
+					lastHeartbeat = now
+				}
+			}
+		}
 		if runErr != nil {
 			if ctx.Err() != nil {
 				return nil

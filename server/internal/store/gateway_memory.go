@@ -77,6 +77,8 @@ func (m *MemoryStore) AcceptGatewayBatch(_ context.Context, gatewayID string, ba
 		if existing.gatewayID != gatewayID || existing.hash != batch.BatchHash {
 			return AcceptResult{}, ErrBatchConflict
 		}
+		gateway.LastSeenAt = &receivedAt
+		m.devices[gatewayID] = gateway
 		return AcceptResult{Replayed: true}, nil
 	}
 	if normalized.PrevChainHash != m.gatewayChains[gatewayID] {
@@ -106,6 +108,21 @@ func (m *MemoryStore) AcceptGatewayBatch(_ context.Context, gatewayID string, ba
 	gateway.LastSeenAt = &receivedAt
 	m.devices[gatewayID] = gateway
 	return AcceptResult{Inserted: len(normalized.Summaries)}, nil
+}
+
+func (m *MemoryStore) TouchGateway(_ context.Context, gatewayID string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gateway, ok := m.devices[gatewayID]
+	if !ok {
+		return ErrNotFound
+	}
+	if gateway.Role != DeviceRoleGateway {
+		return ErrInvalidRole
+	}
+	gateway.LastSeenAt = &at
+	m.devices[gatewayID] = gateway
+	return nil
 }
 
 func (m *MemoryStore) ListGatewaySummaries(_ context.Context, query GatewaySummaryQuery) ([]GatewaySummaryRecord, error) {

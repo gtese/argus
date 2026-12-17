@@ -207,3 +207,22 @@ func TestGatewayIngestRejectsAgentRoleBadSignatureAndRawTargets(t *testing.T) {
 		t.Fatal("unsafe URL reached a stored API response")
 	}
 }
+
+func TestGatewayHeartbeatRequiresGatewayRoleAndRefreshesLiveness(t *testing.T) {
+	env := newTestEnv(t)
+	gatewayID, _ := enrollGatewayForTest(t, env, store.DeviceRoleGateway, "squid-253", "172.16.10.253")
+	agentID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "server-135", "172.16.50.135")
+
+	resp := perform(t, env.agent, http.MethodPost, "/gateway/v1/heartbeat", nil, gatewayHeaders(gatewayID))
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("gateway heartbeat status = %d, want 204", resp.StatusCode)
+	}
+	gateway, err := env.store.GetDevice(t.Context(), gatewayID)
+	if err != nil || gateway.LastSeenAt == nil || !gateway.LastSeenAt.Equal(env.now) {
+		t.Fatalf("gateway after heartbeat = %#v, %v", gateway, err)
+	}
+	resp = perform(t, env.agent, http.MethodPost, "/gateway/v1/heartbeat", nil, gatewayHeaders(agentID))
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("agent heartbeat status = %d, want 403", resp.StatusCode)
+	}
+}

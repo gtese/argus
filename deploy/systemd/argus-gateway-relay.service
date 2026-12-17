@@ -1,0 +1,39 @@
+[Unit]
+Description=Argus Squid Gateway Summary Relay
+Documentation=https://github.com/gtese/argus
+After=network-online.target time-sync.target squid.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=argus-gateway
+Group=argus-gateway
+SupplementaryGroups=squid
+ExecStart=/usr/local/bin/argus-gateway-relay run --server https://sec.tri.local:8443 --server-ca /etc/pki/ca-trust/source/anchors/argus-tri-ca.crt --state-dir /var/lib/argus-gateway-relay
+Restart=on-failure
+RestartSec=10s
+StateDirectory=argus-gateway-relay
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/var/log/squid
+ReadWritePaths=/var/lib/argus-gateway-relay
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

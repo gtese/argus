@@ -13,14 +13,48 @@ import (
 
 const gatewaySummaryMaxAge = 180 * 24 * time.Hour
 
-func (s *server) ingestGatewayBatch(w http.ResponseWriter, r *http.Request) {
+func (s *server) requireGatewayClient(w http.ResponseWriter, r *http.Request) (store.Device, bool) {
 	if r.Header.Get("X-Argus-Client-Verify") != "SUCCESS" {
 		writeError(w, http.StatusUnauthorized, "mtls_required", "verified client certificate required")
-		return
+		return store.Device{}, false
 	}
 	clientID := normalizeCN(r.Header.Get("X-Argus-Client-CN"))
 	if !uuidPattern.MatchString(clientID) {
 		writeError(w, http.StatusUnauthorized, "mtls_required", "client identity missing")
+		return store.Device{}, false
+	}
+	device, err := s.Store.GetDevice(r.Context(), clientID)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unknown_gateway", "gateway is not enrolled")
+		return store.Device{}, false
+	}
+	if device.Role != store.DeviceRoleGateway {
+		writeError(w, http.StatusForbidden, "role_forbidden", "gateway observations require a gateway enrollment")
+		return store.Device{}, false
+	}
+	certFingerprint, err := clientCertificateFingerprint(r)
+	if err != nil || certFingerprint != "" && !strings.EqualFold(certFingerprint, device.CertificateFingerprint) {
+		writeError(w, http.StatusForbidden, "certificate_mismatch", "client certificate does not match enrolled gateway")
+		return store.Device{}, false
+	}
+	return device, true
+}
+
+func (s *server) gatewayHeartbeat(w http.ResponseWriter, r *http.Request) {
+	device, ok := s.requireGatewayClient(w, r)
+	if !ok {
+		return
+	}
+	if err := s.Store.TouchGateway(r.Context(), device.ID, s.Now()); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not record gateway heartbeat")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) ingestGatewayBatch(w http.ResponseWriter, r *http.Request) {
+	device, ok := s.requireGatewayClient(w, r)
+	if !ok {
 		return
 	}
 	var batch v1.GatewayBatch
@@ -32,22 +66,8 @@ func (s *server) ingestGatewayBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_batch", err.Error())
 		return
 	}
-	if batch.GatewayID != clientID {
+	if batch.GatewayID != device.ID {
 		writeError(w, http.StatusForbidden, "identity_mismatch", "client certificate does not match gateway")
-		return
-	}
-	device, err := s.Store.GetDevice(r.Context(), clientID)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unknown_gateway", "gateway is not enrolled")
-		return
-	}
-	if device.Role != store.DeviceRoleGateway {
-		writeError(w, http.StatusForbidden, "role_forbidden", "gateway observations require a gateway enrollment")
-		return
-	}
-	certFingerprint, err := clientCertificateFingerprint(r)
-	if err != nil || certFingerprint != "" && !strings.EqualFold(certFingerprint, device.CertificateFingerprint) {
-		writeError(w, http.StatusForbidden, "certificate_mismatch", "client certificate does not match enrolled gateway")
 		return
 	}
 	expectedHash, err := v1.GatewayChainHash(batch.PrevChainHash, batch.Summaries)
@@ -67,7 +87,7 @@ func (s *server) ingestGatewayBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := s.Store.AcceptGatewayBatch(r.Context(), clientID, batch, now)
+	result, err := s.Store.AcceptGatewayBatch(r.Context(), device.ID, batch, now)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrInvalidRole):

@@ -152,8 +152,11 @@ argus-gateway-relay run --server https://sec.tri.local:8443 \
 The relay writes a pending signed batch and next log positions atomically
 before transmission. It advances committed positions only after a successful
 platform acknowledgement, so a lost acknowledgement causes an identical
-idempotent replay. Partial final lines remain unread until Squid writes their
-newline. Rotation and truncation create bounded local coverage-gap records in
+idempotent replay and refreshes gateway liveness. When the logs are quiet, the
+relay sends a separate mTLS liveness heartbeat every 30 seconds so a healthy
+collector is not shown as offline. Partial final lines remain unread until
+Squid writes their newline. Rotation and truncation create bounded local
+coverage-gap records in
 `relay-state.json`; compressed rotated files are not read. The service does
 not retain the raw access log in its state directory.
 

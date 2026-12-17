@@ -126,6 +126,7 @@ func NewAgentHandler(service Service) http.Handler {
 	mux.HandleFunc("POST /agent/v1/renew", s.renewDevice)
 	mux.HandleFunc("POST /agent/v1/events", s.ingest)
 	mux.HandleFunc("POST /gateway/v1/summaries", s.ingestGatewayBatch)
+	mux.HandleFunc("POST /gateway/v1/heartbeat", s.gatewayHeartbeat)
 	mux.HandleFunc("GET /agent/v1/fingerprints/current", s.currentFingerprintBundle)
 	mux.HandleFunc("GET /agent/v1/releases/current", s.currentAgentRelease)
 	mux.HandleFunc("GET /agent/v1/releases/{version}/artifacts/{name}", s.agentReleaseArtifact)
@@ -399,7 +400,7 @@ func (s *server) createEnrollmentToken(w http.ResponseWriter, r *http.Request, u
 	}
 	installHint := "argus-agent enroll --server https://sec.tri.local --state-dir /var/lib/argus-agent --token <TOKEN>"
 	if role == store.DeviceRoleGateway {
-		installHint = "argus-gateway-relay enroll --server https://sec.tri.local --state-dir /var/lib/argus-gateway-relay --token <TOKEN>"
+		installHint = "sudo -u argus-gateway argus-gateway-relay enroll --server https://sec.tri.local --state-dir /var/lib/argus-gateway-relay --token-file /run/argus-gateway-enroll.token"
 	}
 	s.audit(r.Context(), username, "enrollment_token.create", request.Label, "allowed", map[string]any{"role": role})
 	writeJSON(w, http.StatusCreated, map[string]any{

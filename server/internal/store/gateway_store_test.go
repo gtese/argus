@@ -115,6 +115,17 @@ func TestGatewayBatchStoreReplayConflictAndCorrelation(t *testing.T) {
 		coverage.Totals.ContentUnknown != 2 {
 		t.Fatalf("coverage totals = %#v", coverage.Totals)
 	}
+	offline, err := repository.GatewayCoverage(t.Context(), now.Add(30*time.Minute), 15*time.Minute)
+	if err != nil || offline.Gateways[0].Online {
+		t.Fatalf("stale gateway unexpectedly online: %#v, %v", offline, err)
+	}
+	if _, err := repository.AcceptGatewayBatch(t.Context(), gatewayDevice.ID, firstBatch, now.Add(20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	onlineAfterReplay, err := repository.GatewayCoverage(t.Context(), now.Add(21*time.Minute), 15*time.Minute)
+	if err != nil || !onlineAfterReplay.Gateways[0].Online {
+		t.Fatalf("replay did not refresh liveness: %#v, %v", onlineAfterReplay, err)
+	}
 }
 
 func TestGatewayBatchStoreRejectsWrongRoleBadChainAndDuplicateSummary(t *testing.T) {

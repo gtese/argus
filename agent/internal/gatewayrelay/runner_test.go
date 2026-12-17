@@ -5,6 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -99,6 +101,14 @@ func TestRunnerStartsAtEndThenSendsCompletedLines(t *testing.T) {
 	if len(batches) != 1 || len(batches[0].Summaries) != 1 ||
 		batches[0].Summaries[0].DestinationDomain != "host2.example.com" {
 		t.Fatalf("sent batches = %#v", batches)
+	}
+	publicDER, err := x509.MarshalPKIXPublicKey(&runner.PrivateKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER}))
+	if err := v1.VerifyBatchSignature(publicPEM, batches[0].BatchHash, batches[0].Signature); err != nil {
+		t.Fatalf("relay signature did not verify with gateway public key: %v", err)
 	}
 	info, err := os.Stat(filepath.Join(runner.State.Dir, "relay-state.json"))
 	if err != nil || info.Mode().Perm() != 0o600 {

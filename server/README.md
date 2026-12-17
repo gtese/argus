@@ -128,6 +128,38 @@ rejected before storage.
 All mutation requests retain exact `Origin` enforcement and write an audit
 record.
 
+## Gateway egress summaries
+
+Gateway collectors enroll with a one-time token whose server-assigned role is
+`gateway`. A token without that role cannot submit summary batches. Gateway
+collectors use the same per-source ECDSA key, Argus-issued certificate, mTLS
+connection, canonical hash chain, idempotent batch ID, and replay semantics as
+server agents, through the separate endpoint:
+
+- `POST /gateway/v1/summaries`
+- `POST /gateway/v1/heartbeat`
+
+A gateway batch contains 1–512 bounded metadata summaries. Each summary has a
+collection time, source IP, target domain or IP/port, protocol, allow/block
+decision, optional policy label and duration, and optional Squid response
+bytes. Raw URLs, paths, queries, credentials, bodies, and log lines are not
+part of the contract. Server-side validation and storage label all Squid
+tunnel content `unknown`.
+
+The platform correlates a summary to a registered ordinary server only when
+exactly one server agent has the observed source IP. Zero matches are
+`unmatched`; multiple matches are `ambiguous`. Gateway identities are excluded
+from server asset and offline counts.
+
+Administrator endpoints:
+
+- `GET /api/v1/gateway/summaries` with bounded filters `source_device_id`,
+  `correlation_state`, `action`, `domain`, and `limit` (maximum 200);
+- `GET /api/v1/gateway/coverage` for gateway freshness and 24-hour counts.
+
+These APIs expose audit evidence and never change Squid, routing, firewalls,
+or gateway domain lists.
+
 ## Phase 4 discovery and deployment configuration
 
 - `ARGUS_SCAN_ALLOWED_CIDRS` defaults to `172.16.50.0/24`. Requested scopes
