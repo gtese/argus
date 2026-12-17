@@ -183,6 +183,12 @@ func (s *Store) Save(state State) error {
 }
 
 func appendGap(state *State, now time.Time, source, reason string) {
+	if len(state.Gaps) > 0 {
+		last := state.Gaps[len(state.Gaps)-1]
+		if last.Source == source && last.Reason == reason {
+			return
+		}
+	}
 	state.Gaps = append(state.Gaps, CoverageGap{DetectedAt: now.UTC(), Source: source, Reason: reason})
 	if len(state.Gaps) > maxRecordedGaps {
 		state.Gaps = append([]CoverageGap(nil), state.Gaps[len(state.Gaps)-maxRecordedGaps:]...)

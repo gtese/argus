@@ -209,7 +209,10 @@ func (r *Runner) RunOnce(ctx context.Context) (int, error) {
 	}
 	nextFiles := cloneFiles(state.Files)
 	for _, source := range r.Sources {
-		cursor := nextFiles[source.Name]
+		cursor, exists := nextFiles[source.Name]
+		if !exists {
+			continue
+		}
 		chosen := selectedBySource[source.Name]
 		if len(chosen) > 0 {
 			cursor.Offset = chosen[len(chosen)-1].NextOffset

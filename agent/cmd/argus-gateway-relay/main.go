@@ -26,7 +26,7 @@ import (
 	"github.com/gtese/argus/agent/internal/state"
 )
 
-var Version = "0.5.0"
+var Version = "0.5.1"
 
 func main() {
 	if len(os.Args) < 2 {

@@ -247,3 +247,32 @@ func TestRunnerRecordsTruncationAndRotationGaps(t *testing.T) {
 		t.Fatalf("rotated batch = %#v", last)
 	}
 }
+
+func TestRunnerDoesNotCorruptStateWhenLogIsUnavailable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.log")
+	sender := &recordingSender{}
+	runner := newRunnerForTest(t, []Source{{Name: "ai", Path: path, Policy: "squid-ai"}}, sender, true)
+	if sent, err := runner.RunOnce(t.Context()); err != nil || sent != 0 {
+		t.Fatalf("unavailable RunOnce = %d, %v", sent, err)
+	}
+	state, err := runner.State.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := state.Files["ai"]; exists {
+		t.Fatalf("unavailable log created a cursor: %#v", state.Files["ai"])
+	}
+	if len(state.Gaps) != 1 || state.Gaps[0].Reason != "log_unavailable" {
+		t.Fatalf("unavailable gap = %#v", state.Gaps)
+	}
+	if sent, err := runner.RunOnce(t.Context()); err != nil || sent != 0 {
+		t.Fatalf("second unavailable RunOnce = %d, %v", sent, err)
+	}
+	state, err = runner.State.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Gaps) != 1 {
+		t.Fatalf("continuous unavailable gaps were duplicated: %#v", state.Gaps)
+	}
+}
