@@ -124,6 +124,13 @@ rejected before storage.
 - `GET /api/v1/archive/segments`
 - `POST /api/v1/archive/run` (`{"dry_run": bool}`)
 - `POST /api/v1/archive/{id}/verify`
+- `GET /api/v1/alerts/stream` — newest 200 raw security events for the live
+  alert console; each connection occurrence is a separate row. Proxy
+  occurrences include their resolved domain when `CONNECT` or SNI supplied it.
+  If the agent has not resolved a domain, the stream may attach explicitly
+  labelled gateway observations from the same source server and a four-second
+  time window; those fallback values are never presented as exact
+  process-to-domain attribution.
 
 All mutation requests retain exact `Origin` enforcement and write an audit
 record.

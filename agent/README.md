@@ -52,6 +52,11 @@ Phase 2 adds a bounded, monitor-only behavior collector:
 - bounded domain-evidence parsing for DNS answers, TLS ClientHello SNI,
   cleartext HTTP `Host`, and proxy `CONNECT` targets. Headers are parsed in
   memory and raw payloads are discarded; TLS is never decrypted;
+- proxy connections without an argv domain wait up to five seconds for the
+  plaintext `CONNECT` target or TLS SNI on the exact source-port flow before
+  emitting the event. This links the process identity to the actual external
+  domain. If no domain is observed, the event is emitted with
+  `domain_enrichment=proxy_connect_unresolved` rather than silently dropped;
 - argument redaction before events enter the batch;
 - at most 2,048 processes, 4,096 sockets, 8,192 file-descriptor entries, and
   1,024 queued records; a full queue drops the oldest record and reports the
