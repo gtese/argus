@@ -43,6 +43,7 @@ const SAFE_EVIDENCE_KEYS = new Set([
   "first_seen_at",
   "hostname",
   "gateway_correlation",
+  "gateway_action",
   "kind",
   "last_seen_at",
   "masked_hash",

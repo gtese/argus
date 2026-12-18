@@ -441,7 +441,7 @@ describe("Argus administrator console", () => {
     await screen.findByRole("heading", { name: "运行态势总览" });
     await user.click(screen.getByRole("button", { name: "告警中心" }));
 
-    expect(await screen.findByRole("heading", { name: "安全告警流水" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "安全告警" })).toBeInTheDocument();
     expect(screen.getByText("daily-cloudcode-pa.googleapis.com")).toBeInTheDocument();
     expect(screen.getByText("连接观测 · 非放行结果")).toBeInTheDocument();
     expect(screen.queryByText(/次数：/)).not.toBeInTheDocument();
@@ -452,7 +452,7 @@ describe("Argus administrator console", () => {
       )
     );
     await user.click(screen.getByText("daily-cloudcode-pa.googleapis.com").closest(".alert-stream-row") as HTMLElement);
-    const detail = screen.getByLabelText("当前告警详细证据");
+    const detail = screen.getByRole("dialog", { name: "告警详细信息" });
     expect(within(detail).getByText("连接观测，不是放行结果")).toBeInTheDocument();
   });
 });

@@ -49,6 +49,11 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	processWhitelist := store.ProcessWhitelistSet(whitelistEntries)
+	destinationRules, err := s.Store.ListDestinationRules(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load destination whitelist")
+		return
+	}
 	var gatewaySummaries []store.GatewaySummaryRecord
 	for _, record := range records {
 		if record.Event.Kind == v1.EventKindNetworkConnect && record.Event.Flow != nil &&
@@ -59,7 +64,7 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	items := make([]alertStreamItem, 0, alertStreamLimit)
 	for _, record := range records {
-		item, ok := s.streamItem(record, gatewaySummaries, processWhitelist)
+		item, ok := s.streamItem(record, gatewaySummaries, processWhitelist, destinationRules)
 		if !ok {
 			continue
 		}
@@ -74,7 +79,7 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 	})
 }
 
-func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySummaryRecord, processWhitelist map[string]struct{}) (alertStreamItem, bool) {
+func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySummaryRecord, processWhitelist map[string]struct{}, destinationRules []store.DestinationRule) (alertStreamItem, bool) {
 	event := record.Event
 	actor, process := "", ""
 	if event.Actor != nil {
@@ -104,6 +109,9 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 	}
 	switch event.Kind {
 	case v1.EventKindNetworkConnect:
+		if event.Flow != nil && store.ClassifyDestination(event.Flow, destinationRules) == "internal" {
+			return alertStreamItem{}, false
+		}
 		if event.Process != nil {
 			if _, suppressed := processWhitelist[event.Process.Executable]; suppressed {
 				return alertStreamItem{}, false
@@ -143,6 +151,9 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 		if event.Content == nil {
 			return alertStreamItem{}, false
 		}
+		if event.Flow != nil && store.ClassifyDestination(event.Flow, destinationRules) == "internal" {
+			return alertStreamItem{}, false
+		}
 		item.Kind, item.Category = "content_match", "content"
 		item.Severity = streamContentSeverity(event.Content.ContentType)
 		item.Title = "Sensitive outbound content detected"
@@ -168,6 +179,9 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 			item.Evidence[key] = value
 		}
 	case v1.EventKindBrowserNavigate:
+		if event.Flow != nil && store.ClassifyDestination(event.Flow, destinationRules) == "internal" {
+			return alertStreamItem{}, false
+		}
 		if record.Classification != "external" {
 			return alertStreamItem{}, false
 		}

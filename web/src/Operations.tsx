@@ -56,7 +56,7 @@ function displayTime(value?: string) {
 const ruleTypeLabels: Record<DestinationRuleType, string> = {
   ip: "IP 地址",
   cidr: "IP/CIDR 网段",
-  domain: "内部域名"
+  domain: "域名"
 };
 
 export function WhitelistPage({ onSignedOut }: { onSignedOut: () => void }) {
@@ -141,7 +141,7 @@ export function WhitelistPage({ onSignedOut }: { onSignedOut: () => void }) {
           <p className="eyebrow eyebrow--dark">EGRESS DESTINATIONS</p>
           <h1>外发目的白名单</h1>
           <p className="page-subtitle">
-            手工维护企业内部 IP/CIDR 与域名。任一项命中即视为内部，其余外联进入审计和告警。
+            手工维护允许的 IP/CIDR 与域名。域名为 googleapis.com 时同时匹配该域名和所有子域名；未命中的外联进入审计和告警。
           </p>
         </div>
         <button
@@ -162,7 +162,7 @@ export function WhitelistPage({ onSignedOut }: { onSignedOut: () => void }) {
         <div className="panel-heading">
           <div>
             <span className="panel-kicker">NEW INTERNAL RULE</span>
-            <h2>新增内部目的地</h2>
+            <h2>新增白名单目的地</h2>
           </div>
         </div>
         <form className="operations-form" onSubmit={(event) => void addRule(event)}>
@@ -173,7 +173,7 @@ export function WhitelistPage({ onSignedOut }: { onSignedOut: () => void }) {
               onChange={(event) => setType(event.target.value as DestinationRuleType)}
               value={type}
             >
-              <option value="domain">内部域名</option>
+              <option value="domain">域名</option>
               <option value="cidr">IP/CIDR 网段</option>
               <option value="ip">IP 地址</option>
             </select>
@@ -183,7 +183,7 @@ export function WhitelistPage({ onSignedOut }: { onSignedOut: () => void }) {
             <input
               aria-label="规则值"
               onChange={(event) => setValue(event.target.value)}
-              placeholder={type === "domain" ? "例如 *.tri.local" : type === "cidr" ? "例如 172.16.0.0/16" : "例如 172.16.50.110"}
+              placeholder={type === "domain" ? "例如 googleapis.com" : type === "cidr" ? "例如 172.16.0.0/16" : "例如 172.16.50.110"}
               required
               value={value}
             />
@@ -207,7 +207,7 @@ export function WhitelistPage({ onSignedOut }: { onSignedOut: () => void }) {
       <section className="panel operations-table-panel">
         <div className="panel-heading panel-heading--wrap">
           <div>
-            <span className="panel-kicker">INTERNAL ALLOWLIST</span>
+            <span className="panel-kicker">DESTINATION ALLOWLIST</span>
             <h2>当前有效规则</h2>
           </div>
           <span className="count-badge">{rules.length} 条</span>
@@ -215,7 +215,7 @@ export function WhitelistPage({ onSignedOut }: { onSignedOut: () => void }) {
         {loading ? (
           <div className="operations-loading">正在加载白名单...</div>
         ) : rules.length === 0 ? (
-          <div className="table-empty">尚未配置内部目的地。所有外联都会按外部行为记录。</div>
+          <div className="table-empty">尚未配置白名单目的地。所有外联都会按外部行为记录。</div>
         ) : (
           <div className="operations-table-wrap">
             <table className="event-table operations-table">

@@ -105,7 +105,7 @@ describe("real-time security alert stream", () => {
     fetchMock.mockImplementation(() => Promise.resolve(response(stream)));
     render(<AlertStreamPage onSignedOut={vi.fn()} />);
 
-    expect(await screen.findByRole("heading", { name: "安全告警流水" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "安全告警" })).toBeInTheDocument();
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/alerts/stream?limit=200");
     expect(screen.getByText("daily-cloudcode-pa.googleapis.com")).toBeInTheDocument();
     expect(screen.getByText("play.googleapis.com · 网关同期")).toBeInTheDocument();
@@ -121,9 +121,9 @@ describe("real-time security alert stream", () => {
     const domain = await screen.findByText("daily-cloudcode-pa.googleapis.com");
     await user.click(domain.closest(".alert-stream-row") as HTMLElement);
 
-    const detail = screen.getByLabelText("当前告警详细证据");
+    const detail = screen.getByRole("dialog", { name: "告警详细信息" });
     expect(within(detail).getByText(/网关按源 IP、时间和域名关联结果为放行/)).toBeInTheDocument();
-    expect(within(detail).getByText("daily-cloudcode-pa.googleapis.com")).toBeInTheDocument();
+    expect(within(detail).getAllByText("daily-cloudcode-pa.googleapis.com").length).toBeGreaterThan(0);
     expect(within(detail).getByText(/"domain_source": "proxy_connect"/)).toBeInTheDocument();
   });
 
@@ -140,5 +140,55 @@ describe("real-time security alert stream", () => {
     await user.click(screen.getByRole("button", { name: "暂停刷新" }));
     expect(screen.getByText("实时刷新已暂停")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "继续实时刷新" })).toBeInTheDocument();
+  });
+
+  it("adds the alert process, domain or IP directly to the matching whitelist", async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/alerts/stream?limit=200") return Promise.resolve(response(stream));
+      if (init?.method === "POST") {
+        requests.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+        return Promise.resolve(response({ id: `created-${requests.length}` }, 201));
+      }
+      return Promise.resolve(response({}, 404));
+    });
+    const user = userEvent.setup();
+    render(<AlertStreamPage onSignedOut={vi.fn()} />);
+    await screen.findByText("daily-cloudcode-pa.googleapis.com");
+
+    await user.click(screen.getByText("daily-cloudcode-pa.googleapis.com").closest(".alert-stream-row") as HTMLElement);
+    let dialog = screen.getByRole("dialog", { name: "告警详细信息" });
+    await user.click(within(dialog).getByRole("button", { name: "进程加入白名单" }));
+    expect(await within(dialog).findByText(/已加入进程白名单/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "域名加入白名单" }));
+    expect(await within(dialog).findByText(/已加入外发目的白名单/)).toBeInTheDocument();
+    expect(requests[0]).toEqual({
+      url: "/api/v1/process-whitelist",
+      body: {
+        executable: "/home/wangxinyao/.local/opt/antigravity/agy",
+        label: "agy",
+        reason: "从安全告警 event-proxy-known 添加"
+      }
+    });
+    expect(requests[1]).toEqual({
+      url: "/api/v1/whitelist",
+      body: {
+        type: "domain",
+        value: "daily-cloudcode-pa.googleapis.com",
+        reason: "从安全告警 event-proxy-known 添加"
+      }
+    });
+
+    await user.click(within(dialog).getByRole("button", { name: "关闭告警详情" }));
+    await user.click(screen.getByText(/Server returned source.zip/).closest(".alert-stream-row") as HTMLElement);
+    dialog = screen.getByRole("dialog", { name: "告警详细信息" });
+    await user.click(within(dialog).getByRole("button", { name: "IP 加入白名单" }));
+    expect(await within(dialog).findByText(/IP 172\.16\.10\.253 已加入外发目的白名单/)).toBeInTheDocument();
+    expect(requests[2].body).toEqual({
+      type: "ip",
+      value: "172.16.10.253",
+      reason: "从安全告警 event-rdp 添加"
+    });
   });
 });

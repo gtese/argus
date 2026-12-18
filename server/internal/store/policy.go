@@ -83,7 +83,10 @@ func ruleMatchesDestination(rule DestinationRule, addr netip.Addr, domain string
 			suffix := strings.TrimPrefix(ruleValue, "*")
 			return strings.HasSuffix(domain, suffix) && len(domain) > len(suffix)
 		}
-		return domain == ruleValue
+		// A bare domain rule covers the domain itself and its descendants.
+		// Operators should not need a separate wildcard entry for googleapis.com
+		// and *.googleapis.com.
+		return domain == ruleValue || strings.HasSuffix(domain, "."+ruleValue)
 	default:
 		return false
 	}

@@ -29,6 +29,7 @@ func TestClassifyDestinationUsesIPOrDomainMatch(t *testing.T) {
 	rules := []DestinationRule{
 		{RuleType: "cidr", Value: "172.16.0.0/16"},
 		{RuleType: "domain", Value: "*.openai.com"},
+		{RuleType: "domain", Value: "googleapis.com"},
 	}
 	tests := []struct {
 		name   string
@@ -43,6 +44,9 @@ func TestClassifyDestinationUsesIPOrDomainMatch(t *testing.T) {
 		{"wrong suffix", "1.1.1.1", "notopenai.com", false, "external"},
 		{"proxy external domain despite internal proxy ip", "172.16.10.253", "chatgpt.com", true, "external"},
 		{"proxy allowed domain", "172.16.10.253", "api.openai.com", true, "internal"},
+		{"bare domain covers subdomain", "172.16.10.253", "daily-cloudcode-pa.googleapis.com", true, "internal"},
+		{"bare domain covers apex", "142.250.1.1", "googleapis.com", false, "internal"},
+		{"bare domain does not match appended suffix", "1.1.1.1", "notgoogleapis.com", false, "external"},
 		{"proxy unknown domain stays external", "172.16.10.253", "", true, "external"},
 	}
 	for _, tc := range tests {

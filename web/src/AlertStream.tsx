@@ -1,7 +1,8 @@
 import { KeyboardEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
-import { RefreshIcon, ShieldIcon } from "./icons";
+import { CloseIcon, RefreshIcon, ShieldIcon } from "./icons";
 import { sanitizeEvidence } from "./Evidence";
+import { useDialogFocus } from "./useDialogFocus";
 import type { AlertStreamItem } from "./types";
 
 function displayTime(value?: string) {
@@ -77,6 +78,9 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
   const [query, setQuery] = useState("");
   const [selectedID, setSelectedID] = useState("");
   const [updatedAt, setUpdatedAt] = useState("");
+  const [actionMessage, setActionMessage] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -126,9 +130,61 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
   }, [items, query]);
 
   const selected = visibleItems.find((item) => item.id === selectedID) || null;
+  const dialogRef = useDialogFocus<HTMLDivElement>(Boolean(selected), () => {
+    setSelectedID("");
+    setActionMessage("");
+    setActionError("");
+  });
 
   function activate(item: AlertStreamItem) {
-    setSelectedID((current) => current === item.id ? "" : item.id);
+    setActionMessage("");
+    setActionError("");
+    setSelectedID(item.id);
+  }
+
+  async function addProcessWhitelist(item: AlertStreamItem) {
+    if (!item.process) return;
+    setSubmitting(true);
+    setActionError("");
+    setActionMessage("");
+    try {
+      await api.createProcessWhitelistEntry({
+        executable: item.process,
+        label: item.program_name || "安全告警进程",
+        reason: `从安全告警 ${item.id} 添加`
+      });
+      setActionMessage(`进程 ${item.process} 已加入进程白名单`);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        onSignedOut();
+        return;
+      }
+      setActionError(reason instanceof Error ? reason.message : "加入进程白名单失败");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function addDestinationWhitelist(item: AlertStreamItem, type: "ip" | "domain", value: string) {
+    setSubmitting(true);
+    setActionError("");
+    setActionMessage("");
+    try {
+      await api.createWhitelistRule({
+        type,
+        value,
+        reason: `从安全告警 ${item.id} 添加`
+      });
+      setActionMessage(`${type === "domain" ? "域名" : "IP"} ${value} 已加入外发目的白名单`);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        onSignedOut();
+        return;
+      }
+      setActionError(reason instanceof Error ? reason.message : "加入外发目的白名单失败");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function rowKey(event: KeyboardEvent<HTMLDivElement>, item: AlertStreamItem) {
@@ -143,7 +199,7 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
       <section className="hero-row">
         <div>
           <p className="eyebrow eyebrow--dark">LIVE SECURITY EVENT STREAM</p>
-          <h1>安全告警流水</h1>
+          <h1>安全告警</h1>
           <p className="page-subtitle">
             最新 200 条原始安全告警，按采集时间滚动刷新，不做会话聚合。这里的“观测”表示网络连接证据，不代表防火墙或代理已经放行。
           </p>
@@ -179,7 +235,7 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
         <span className="alert-stream-updated">更新于 {displayTime(updatedAt)}</span>
       </section>
 
-      <section className="alert-stream-window" aria-label="最新200条安全告警流水">
+      <section className="alert-stream-window" aria-label="最新200条安全告警">
         <div className="alert-stream-head" role="row">
           <span>时间</span><span>级别</span><span>类型</span><span>服务器</span>
           <span>账号 / 程序</span><span>目标域名 / 地址</span><span>摘要</span>
@@ -223,34 +279,122 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
       </section>
 
       {selected ? (
-        <section className="alert-stream-detail" aria-label="当前告警详细证据">
-          <div>
-            <ShieldIcon />
-            <div>
-              <span>{categoryLabel(selected.category)} · {severityLabel(selected.severity)}</span>
-              <h2>{selected.title}</h2>
-              <p>{selected.message}</p>
+        <div
+          className="modal-backdrop alert-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setSelectedID("");
+              setActionMessage("");
+              setActionError("");
+            }
+          }}
+        >
+          <div
+            aria-label="告警详细信息"
+            aria-modal="true"
+            className="modal-card alert-detail-modal"
+            ref={dialogRef}
+            role="dialog"
+            tabIndex={-1}
+          >
+            <div className="alert-detail-heading">
+              <div className="alert-detail-title">
+                <ShieldIcon />
+                <div>
+                  <span>{categoryLabel(selected.category)} · {severityLabel(selected.severity)}</span>
+                  <h2>{selected.title}</h2>
+                  <p>{selected.message}</p>
+                </div>
+              </div>
+              <button
+                aria-label="关闭告警详情"
+                className="modal-close"
+                onClick={() => {
+                  setSelectedID("");
+                  setActionMessage("");
+                  setActionError("");
+                }}
+                type="button"
+              >
+                <CloseIcon />
+              </button>
             </div>
+
+            <dl className="alert-detail-facts">
+              <div><dt>采集时间</dt><dd>{displayTime(selected.collected_at)}</dd></div>
+              <div><dt>服务器</dt><dd>{selected.hostname}</dd></div>
+              <div><dt>账号</dt><dd>{selected.actor || "—"}</dd></div>
+              <div><dt>进程</dt><dd>{selected.process || selected.program_name || "—"}</dd></div>
+              <div><dt>目标</dt><dd>{destinationLabel(selected)}</dd></div>
+              <div>
+                <dt>判定性质</dt>
+                <dd>
+                  {selected.evidence?.gateway_action
+                    ? `Agent 连接观测；网关按源 IP、时间和域名关联结果为${selected.evidence.gateway_action === "allowed" ? "放行" : "拒绝"}`
+                    : selected.evidence?.decision_basis === "observed_only"
+                      ? "连接观测，不是放行结果"
+                      : "已确认安全事件"}
+                </dd>
+              </div>
+            </dl>
+
+            <section className="alert-whitelist-actions" aria-label="快速加入白名单">
+              <h3>快速加入白名单</h3>
+              <p>直接把本次告警中确认安全的程序或目的地加入对应白名单，添加原因会自动关联告警 ID。</p>
+              <div>
+                {selected.process ? (
+                  <span className="alert-whitelist-element">
+                    <code>{selected.process}</code>
+                    <button
+                      className="secondary-button"
+                      disabled={submitting}
+                      onClick={() => void addProcessWhitelist(selected)}
+                      type="button"
+                    >
+                      进程加入白名单
+                    </button>
+                  </span>
+                ) : null}
+                {selected.destination_domain ? (
+                  <span className="alert-whitelist-element">
+                    <code>{selected.destination_domain}</code>
+                    <button
+                      className="secondary-button"
+                      disabled={submitting}
+                      onClick={() => void addDestinationWhitelist(selected, "domain", String(selected.destination_domain))}
+                      type="button"
+                    >
+                      域名加入白名单
+                    </button>
+                  </span>
+                ) : null}
+                {selected.destination_ip && selected.evidence?.proxy_transport !== true ? (
+                  <span className="alert-whitelist-element">
+                    <code>{selected.destination_ip}</code>
+                    <button
+                      className="secondary-button"
+                      disabled={submitting}
+                      onClick={() => void addDestinationWhitelist(selected, "ip", String(selected.destination_ip))}
+                      type="button"
+                    >
+                      IP 加入白名单
+                    </button>
+                  </span>
+                ) : null}
+                {selected.destination_ip && selected.evidence?.proxy_transport === true ? (
+                  <small>
+                    代理地址 {selected.destination_ip} 已由内部网段规则覆盖；应添加真实目标域名，而不是重复添加代理 IP。
+                  </small>
+                ) : null}
+              </div>
+              {actionMessage ? <div className="alert-whitelist-success" role="status">{actionMessage}</div> : null}
+              {actionError ? <div className="banner banner--error" role="alert">{actionError}</div> : null}
+            </section>
+
+            <h3>脱敏证据</h3>
+            <pre className="alert-detail-evidence">{JSON.stringify(sanitizeEvidence(selected.evidence), null, 2)}</pre>
           </div>
-          <dl>
-            <div><dt>采集时间</dt><dd>{displayTime(selected.collected_at)}</dd></div>
-            <div><dt>服务器</dt><dd>{selected.hostname}</dd></div>
-            <div><dt>账号</dt><dd>{selected.actor || "—"}</dd></div>
-            <div><dt>进程</dt><dd>{selected.process || selected.program_name || "—"}</dd></div>
-            <div><dt>目标</dt><dd>{destinationLabel(selected)}</dd></div>
-            <div>
-              <dt>判定性质</dt>
-              <dd>
-                {selected.evidence?.gateway_action
-                  ? `Agent 连接观测；网关按源 IP、时间和域名关联结果为${selected.evidence.gateway_action === "allowed" ? "放行" : "拒绝"}`
-                  : selected.evidence?.decision_basis === "observed_only"
-                    ? "连接观测，不是放行结果"
-                    : "已确认安全事件"}
-              </dd>
-            </div>
-          </dl>
-          <pre>{JSON.stringify(sanitizeEvidence(selected.evidence), null, 2)}</pre>
-        </section>
+        </div>
       ) : null}
     </div>
   );

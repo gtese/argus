@@ -129,6 +129,30 @@ func TestAlertStreamReturnsRawEventsWithProxyDomainLinkage(t *testing.T) {
 		body.Items[2].Evidence["gateway_correlation"] != "source_ip_time_domain" {
 		t.Fatalf("resolved proxy stream item = %#v", body.Items[2])
 	}
+
+	// Current destination rules are re-applied at read time, so a newly added
+	// bare domain whitelist immediately hides previously stored occurrences
+	// for that domain and all of its subdomains.
+	if _, err := env.store.CreateDestinationRule(t.Context(), store.DestinationRule{
+		RuleType: "domain", Value: "googleapis.com", Reason: "test whitelist",
+		CreatedBy: "admin", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = perform(t, env.admin, http.MethodGet, "/api/v1/alerts/stream?limit=200", nil,
+		map[string]string{"Cookie": cookie})
+	body.Items = nil
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Count != 2 {
+		t.Fatalf("whitelisted proxy domain still displayed: %#v", body)
+	}
+	for _, item := range body.Items {
+		if item.DestinationDomain == "daily-cloudcode-pa.googleapis.com" {
+			t.Fatalf("whitelisted domain remained in stream: %#v", item)
+		}
+	}
 }
 
 func TestAlertStreamCapsAt200NewestItems(t *testing.T) {
