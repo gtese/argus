@@ -59,7 +59,7 @@ Phase 2 adds a bounded, monitor-only behavior collector:
   `domain_enrichment=proxy_connect_unresolved` rather than silently dropped;
 - argument redaction before events enter the batch;
 - at most 2,048 processes, 4,096 sockets, 65,536 file-descriptor entries
-  (4,096 per process), 2,048 queued records, and 512 records drained per
+  (4,096 per process), 8,192 queued records, and 2,048 records drained per
   collection; a full queue drops the oldest record and reports the loss. A
   classic BPF socket filter limits packet hints to IPv4 DNS and
   HTTP/TLS/proxy ports.
@@ -80,6 +80,15 @@ only when a collector enters a real degraded state, its failure set changes,
 or new actual loss is observed. Every heartbeat still reports the current
 `behavior_degraded` and `behavior_reasons` values, and a collector recovers
 after a clean interval.
+
+Trusted container runtime bootstrap processes (`runc` and
+`containerd-shim-runc-v2`) running from fixed system paths inside the host
+`containerd.service` or `docker.service` cgroup are excluded from
+`process.exec`. The container entrypoint's own process and network events are
+still subject to the existing session filter: service processes, users'
+transfer tools, and network connections remain collected, so this removes
+container lifecycle noise without creating a new blind spot for the workload's
+activity.
 
 Run policy collection at an interval of at least one second:
 

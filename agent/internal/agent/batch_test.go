@@ -357,3 +357,37 @@ func TestBuildBatchSuppressesUnchangedDegradedEventButKeepsHeartbeatStatus(t *te
 	}
 	t.Fatal("heartbeat event missing")
 }
+
+func TestBuildBatchIncludesFullHighVolumeBehaviorSample(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := make([]behavior.Record, behavior.DefaultMaxRecordsPerRun)
+	for i := range records {
+		records[i] = behavior.Record{
+			ObservedAt: time.Date(2026, 12, 18, 6, 23, 4, i, time.UTC),
+			Kind:       v1.EventKindNetworkConnect,
+			Actor:      &v1.Actor{UID: 1000, Username: "engineer"},
+			Process:    &v1.Process{PID: i + 1, Executable: "/usr/bin/curl"},
+			Flow: &v1.Flow{
+				DestinationIP: "203.0.113.9", DestinationPort: 443, Protocol: "tcp",
+			},
+		}
+	}
+	batch, err := BuildBatchWithBehavior(testSnapshot(), records, behavior.Coverage{Mode: "ebpf"}, 1, "", RunOptions{
+		DeviceID: "device-1", AgentVersion: "v", Interval: time.Minute, Key: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	behaviorEvents := 0
+	for _, event := range batch.Events {
+		if event.Kind == v1.EventKindNetworkConnect {
+			behaviorEvents++
+		}
+	}
+	if behaviorEvents != len(records) {
+		t.Fatalf("behavior events = %d, want %d", behaviorEvents, len(records))
+	}
+}

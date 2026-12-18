@@ -18,6 +18,13 @@ var transferExecutableNames = map[string]struct{}{
 	"microsoft-edge": {}, "msedge": {},
 }
 
+var containerRuntimeExecutables = map[string]struct{}{
+	"/usr/bin/runc":                    {},
+	"/runc":                            {},
+	"/usr/bin/docker-runc":             {},
+	"/usr/bin/containerd-shim-runc-v2": {},
+}
+
 // filterSessionFocused retains authenticated human activity and transfer tools
 // while dropping high-volume daemon process/network noise. Authentication,
 // sudo, session summaries and remote return-traffic records remain intact.
@@ -29,6 +36,9 @@ func filterSessionFocused(records []Record) []Record {
 			continue
 		}
 		if record.Process != nil && strings.Contains(strings.ToLower(record.Process.Cgroup), "argus-agent.service") {
+			continue
+		}
+		if isContainerRuntimeBootstrap(record) {
 			continue
 		}
 		switch record.Kind {
@@ -76,6 +86,25 @@ func filterSessionFocused(records []Record) []Record {
 		}
 	}
 	return out
+}
+
+// Container service processes such as runc only create namespaces and then
+// exec the container entrypoint. Recording every bootstrap process adds large
+// volumes without showing what a user did; the container workload's own exec
+// and network events remain collected. Restrict this exclusion to trusted
+// runtime paths running inside the host container service cgroup so a user or
+// unrelated service cannot hide an executable by naming it runc.
+func isContainerRuntimeBootstrap(record Record) bool {
+	if record.Kind != v1.EventKindProcessExec || record.Process == nil ||
+		record.Actor == nil || record.Actor.UID != 0 {
+		return false
+	}
+	if _, ok := containerRuntimeExecutables[record.Process.Executable]; !ok {
+		return false
+	}
+	cgroup := strings.ToLower(record.Process.Cgroup)
+	return strings.Contains(cgroup, "/system.slice/containerd.service") ||
+		strings.Contains(cgroup, "/system.slice/docker.service")
 }
 
 func keepHumanProcess(record Record) bool {

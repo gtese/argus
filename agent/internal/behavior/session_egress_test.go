@@ -272,3 +272,57 @@ func TestSessionFocusedFilterDropsSelfAndExitNoiseButKeepsSystemRisk(t *testing.
 		t.Fatalf("unexpected retained records: %#v", filtered)
 	}
 }
+
+func TestSessionFocusedFilterDropsTrustedContainerBootstrapOnly(t *testing.T) {
+	records := []Record{
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/usr/bin/runc", Cgroup: "/system.slice/containerd.service",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/runc", Cgroup: "/system.slice/containerd.service",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/usr/bin/containerd-shim-runc-v2", Cgroup: "/system.slice/containerd.service",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/usr/bin/runc", Cgroup: "/system.slice/docker.service",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/usr/bin/runc", Cgroup: "/user.slice/user-1000.slice/session-9.scope",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/tmp/runc", Cgroup: "/system.slice/containerd.service",
+		}},
+		{Kind: v1.EventKindProcessExec, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/usr/local/bin/app", Cgroup: "/system.slice/docker-012345.scope",
+		}},
+		{Kind: v1.EventKindNetworkConnect, Actor: &v1.Actor{UID: 0}, Process: &v1.Process{
+			Executable: "/usr/bin/runc", Cgroup: "/system.slice/containerd.service",
+		}},
+	}
+	filtered := filterSessionFocused(records)
+	if len(filtered) != 4 {
+		t.Fatalf("filtered records = %d, want 4: %#v", len(filtered), filtered)
+	}
+	kept := make([]string, 0, len(filtered))
+	for _, record := range filtered {
+		kept = append(kept, string(record.Kind)+":"+record.Process.Executable+":"+record.Process.Cgroup)
+	}
+	for _, expected := range []string{
+		"process.exec:/usr/bin/runc:/user.slice/user-1000.slice/session-9.scope",
+		"process.exec:/tmp/runc:/system.slice/containerd.service",
+		"process.exec:/usr/local/bin/app:/system.slice/docker-012345.scope",
+		"network.connect:/usr/bin/runc:/system.slice/containerd.service",
+	} {
+		found := false
+		for _, value := range kept {
+			if value == expected {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected record %q was filtered; kept=%v", expected, kept)
+		}
+	}
+}

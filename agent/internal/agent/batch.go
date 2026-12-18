@@ -271,7 +271,7 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 		events = append(events, event)
 	}
 	for _, record := range behaviorRecords {
-		if len(events) >= 1024 {
+		if len(events) >= DefaultMaxEventsPerBatch {
 			break
 		}
 		observedAt := record.ObservedAt.UTC()
@@ -304,7 +304,10 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 	return events, nil
 }
 
-const DefaultMaxArgs = behavior.DefaultMaxArgs
+const (
+	DefaultMaxArgs           = behavior.DefaultMaxArgs
+	DefaultMaxEventsPerBatch = 4096
+)
 
 func cloneActor(actor *v1.Actor) *v1.Actor {
 	if actor == nil {

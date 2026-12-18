@@ -73,6 +73,36 @@ func TestLinuxCollectorDefaultDrainHandlesHighVolumeSample(t *testing.T) {
 	}
 }
 
+func TestLinuxCollectorDrainsLargeBurstAcrossBoundedCollections(t *testing.T) {
+	collector := NewLinuxCollector(LinuxOptions{})
+	collector.coverage = Coverage{Mode: "ebpf_proc_authlog"}
+	collector.started.Store(true)
+	records := make([]Record, DefaultMaxRecordsPerRun+452)
+	for i := range records {
+		records[i] = Record{
+			Kind:  v1.EventKindNetworkConnect,
+			Actor: &v1.Actor{UID: uint32(1000 + i), Username: "user"},
+		}
+	}
+	collector.enqueue(records)
+
+	first, firstCoverage, err := collector.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, secondCoverage, err := collector.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != DefaultMaxRecordsPerRun || len(second) != 452 {
+		t.Fatalf("drained lengths = %d + %d, want %d + 452", len(first), len(second), DefaultMaxRecordsPerRun)
+	}
+	if firstCoverage.Dropped != 0 || secondCoverage.Dropped != 0 ||
+		firstCoverage.Degraded || secondCoverage.Degraded {
+		t.Fatalf("queue dropped a buffered burst: first=%+v second=%+v", firstCoverage, secondCoverage)
+	}
+}
+
 func TestInitializeCoverageAvoidsStartupFallbackFalseAlarm(t *testing.T) {
 	collector := NewLinuxCollector(LinuxOptions{})
 	collector.ebpfOn.Store(true)

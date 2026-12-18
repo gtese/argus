@@ -12,8 +12,8 @@ const (
 	DefaultMaxProcesses     = 2048
 	DefaultMaxSockets       = 4096
 	DefaultMaxFDScans       = 65536
-	DefaultMaxQueue         = 2048
-	DefaultMaxRecordsPerRun = 512
+	DefaultMaxQueue         = 8192
+	DefaultMaxRecordsPerRun = 2048
 	DefaultMaxArgs          = 32
 	DefaultMaxArgBytes      = 4096
 	DefaultMaxFileBytes     = 256 * 1024
