@@ -48,7 +48,17 @@ func TestAlertStreamReturnsRawEventsWithProxyDomainLinkage(t *testing.T) {
 			"remote_ip": "172.16.10.253", "remote_port": "62534", "remote_computer": "tri-mac-006",
 		},
 	}
-	events := []v1.Event{known, unknown, rdp}
+	chronyd := v1.Event{
+		ID: "0190f5be-6c00-7000-8000-000000010004", SchemaVersion: v1.SchemaVersion,
+		DeviceID: sourceID, Sequence: 4, CollectedAt: now.Add(time.Second), ClockTrust: v1.ClockTrustReliable,
+		Kind: v1.EventKindNetworkConnect, Host: v1.Host{Hostname: "source-132", IP: "172.16.50.132"},
+		Process: &v1.Process{PID: 777, Executable: "/usr/sbin/chronyd"},
+		Flow: &v1.Flow{
+			SourceIP: "172.16.50.132", DestinationIP: "162.159.200.1", DestinationPort: 123,
+			Protocol: "udp", DomainVisibility: v1.VisibilityUnknown,
+		},
+	}
+	events := []v1.Event{known, unknown, rdp, chronyd}
 	hash, err := v1.ChainHash("", events)
 	if err != nil {
 		t.Fatal(err)

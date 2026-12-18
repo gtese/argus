@@ -43,6 +43,12 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load alert stream")
 		return
 	}
+	whitelistEntries, err := s.Store.ListProcessWhitelist(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load process whitelist")
+		return
+	}
+	processWhitelist := store.ProcessWhitelistSet(whitelistEntries)
 	var gatewaySummaries []store.GatewaySummaryRecord
 	for _, record := range records {
 		if record.Event.Kind == v1.EventKindNetworkConnect && record.Event.Flow != nil &&
@@ -53,7 +59,7 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	items := make([]alertStreamItem, 0, alertStreamLimit)
 	for _, record := range records {
-		item, ok := s.streamItem(record, gatewaySummaries)
+		item, ok := s.streamItem(record, gatewaySummaries, processWhitelist)
 		if !ok {
 			continue
 		}
@@ -68,7 +74,7 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 	})
 }
 
-func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySummaryRecord) (alertStreamItem, bool) {
+func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySummaryRecord, processWhitelist map[string]struct{}) (alertStreamItem, bool) {
 	event := record.Event
 	actor, process := "", ""
 	if event.Actor != nil {
@@ -98,6 +104,11 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 	}
 	switch event.Kind {
 	case v1.EventKindNetworkConnect:
+		if event.Process != nil {
+			if _, suppressed := processWhitelist[event.Process.Executable]; suppressed {
+				return alertStreamItem{}, false
+			}
+		}
 		if record.Classification != "external" && event.Flow != nil && !event.Flow.ViaProxy {
 			return alertStreamItem{}, false
 		}
