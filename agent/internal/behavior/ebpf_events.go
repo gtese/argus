@@ -7,23 +7,40 @@ import (
 )
 
 const (
-	ebpfEventExec    uint32 = 1
-	ebpfEventExit    uint32 = 2
-	ebpfEventConnect uint32 = 3
+	ebpfEventExec     uint32 = 1
+	ebpfEventExit     uint32 = 2
+	ebpfEventConnect  uint32 = 3
+	ebpfEventTCPState uint32 = 4
 )
 
 type ebpfObservation struct {
-	Kind       uint32
-	PID        uint32
-	TGID       uint32
-	Lost       uint64
-	ObservedAt time.Time
+	Kind            uint32
+	PID             uint32
+	TGID            uint32
+	OldState        int
+	NewState        int
+	SourceIP        string
+	DestinationIP   string
+	SourcePort      uint16
+	DestinationPort uint16
+	Lost            uint64
+	ObservedAt      time.Time
 }
 
 func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 	if observation.Lost > 0 {
 		c.dropped.Add(observation.Lost)
 		c.addStartupReason("ebpf_perf_lost_samples")
+	}
+	if observation.Kind == ebpfEventTCPState {
+		now := observation.ObservedAt.UTC()
+		if now.IsZero() {
+			now = c.opts.Now().UTC()
+		}
+		c.pollMu.Lock()
+		c.handleTCPStateObservation(observation, now)
+		c.pollMu.Unlock()
+		return
 	}
 	if observation.PID == 0 {
 		return

@@ -518,6 +518,9 @@ func (c *LinuxCollector) pollNetwork(ctx interface{ Done() <-chan struct{} }, no
 			inode:  item.socket.inode,
 		}
 		existing, existed := c.flows[key]
+		if existed && item.socket.protocol == "tcp" && item.socket.state == "01" {
+			c.confirmPendingSocket(item.socket, now)
+		}
 		if !existed {
 			existing = flowState{firstSeen: now, proc: item.proc, socket: item.socket}
 			if !first || c.opts.EmitInitial {

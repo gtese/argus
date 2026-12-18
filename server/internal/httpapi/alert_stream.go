@@ -109,6 +109,12 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 	}
 	switch event.Kind {
 	case v1.EventKindNetworkConnect:
+		if event.Flow != nil && event.Flow.Protocol == "tcp" &&
+			event.Attributes["socket_state"] == "02" {
+			// Legacy SYN_SENT observations are failed/incomplete attempts,
+			// not established network connections.
+			return alertStreamItem{}, false
+		}
 		if event.Flow != nil && store.ClassifyDestination(event.Flow, destinationRules) == "internal" {
 			return alertStreamItem{}, false
 		}
@@ -125,6 +131,13 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 		item.Title = "External destination observed"
 		item.Message = fmt.Sprintf("%s:%d accessed by %s", firstNonEmpty(item.DestinationDomain, item.DestinationIP), item.DestinationPort, firstNonEmpty(program, "process"))
 		item.Evidence["decision_basis"] = "observed_only"
+		if event.Attributes != nil {
+			for _, key := range []string{"socket_state", "connection_confirmed", "source"} {
+				if value := event.Attributes[key]; value != "" {
+					item.Evidence[key] = value
+				}
+			}
+		}
 		if event.Flow != nil && event.Flow.ViaProxy {
 			item.Severity = "medium"
 			item.Evidence["proxy_transport"] = true

@@ -67,6 +67,9 @@ type LinuxCollector struct {
 	sessionTransferHints map[int]sessionTransferHint
 	pendingProxyMu       sync.Mutex
 	pendingProxy         map[flowHintKey]pendingProxyRecord
+	pendingTCPMu         sync.Mutex
+	pendingTCP           map[tcpConfirmKey]pendingTCPRecord
+	confirmedTCP         map[tcpConfirmKey]time.Time
 }
 
 type pendingProxyRecord struct {
@@ -270,6 +273,7 @@ func (c *LinuxCollector) PollOnce(ctx context.Context) ([]Record, Coverage, erro
 		addReason(&coverage.Reasons, "proc_net_partial")
 	}
 	deferredProxyRecords := c.flushExpiredProxyDomains(now)
+	c.pruneTCPConfirmations(now)
 	if len(deferredProxyRecords) > 0 {
 		netRecords = append(netRecords, deferredProxyRecords...)
 		addReason(&coverage.Reasons, "proxy_domain_unresolved")

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"time"
 
@@ -89,6 +90,18 @@ func startEBPF(_ context.Context, out chan<- ebpfObservation) (*ebpfRuntime, err
 		}
 		runtime.links = append(runtime.links, attached)
 	}
+	tcpState, err := ebpf.NewProgram(ebpfTCPStateProgramSpec(events.FD()))
+	if err != nil {
+		_ = runtime.Close()
+		return nil, fmt.Errorf("load TCP state tracepoint program: %w", err)
+	}
+	runtime.progs = append(runtime.progs, tcpState)
+	tcpLink, err := link.Tracepoint("sock", "inet_sock_set_state", tcpState, nil)
+	if err != nil {
+		_ = runtime.Close()
+		return nil, fmt.Errorf("attach sock/inet_sock_set_state: %w", err)
+	}
+	runtime.links = append(runtime.links, tcpLink)
 	go func() {
 		for {
 			record, err := reader.Read()
@@ -98,7 +111,7 @@ func startEBPF(_ context.Context, out chan<- ebpfObservation) (*ebpfRuntime, err
 				}
 				continue
 			}
-			if len(record.RawSample) < 16 {
+			if len(record.RawSample) < 4 {
 				if record.LostSamples > 0 {
 					select {
 					case out <- ebpfObservation{Lost: record.LostSamples, ObservedAt: time.Now()}:
@@ -107,8 +120,43 @@ func startEBPF(_ context.Context, out chan<- ebpfObservation) (*ebpfRuntime, err
 				}
 				continue
 			}
+			kind := binary.LittleEndian.Uint32(record.RawSample[0:4])
+			if kind == ebpfEventTCPState {
+				if len(record.RawSample) < 64 {
+					continue
+				}
+				family := binary.LittleEndian.Uint32(record.RawSample[12:16])
+				sourceIP, destinationIP := "", ""
+				switch family {
+				case 2:
+					sourceIP = netip.AddrFrom4([4]byte(record.RawSample[24:28])).String()
+					destinationIP = netip.AddrFrom4([4]byte(record.RawSample[28:32])).String()
+				case 10:
+					sourceIP = netip.AddrFrom16([16]byte(record.RawSample[32:48])).String()
+					destinationIP = netip.AddrFrom16([16]byte(record.RawSample[48:64])).String()
+				default:
+					continue
+				}
+				observation := ebpfObservation{
+					Kind:     ebpfEventTCPState,
+					OldState: int(binary.LittleEndian.Uint32(record.RawSample[4:8])),
+					NewState: int(binary.LittleEndian.Uint32(record.RawSample[8:12])),
+					SourceIP: sourceIP, DestinationIP: destinationIP,
+					SourcePort:      uint16(binary.LittleEndian.Uint32(record.RawSample[16:20])),
+					DestinationPort: uint16(binary.LittleEndian.Uint32(record.RawSample[20:24])),
+					Lost:            record.LostSamples, ObservedAt: time.Now(),
+				}
+				select {
+				case out <- observation:
+				default:
+				}
+				continue
+			}
+			if len(record.RawSample) < 16 {
+				continue
+			}
 			observation := ebpfObservation{
-				Kind:       binary.LittleEndian.Uint32(record.RawSample[0:4]),
+				Kind:       kind,
 				PID:        binary.LittleEndian.Uint32(record.RawSample[4:8]),
 				TGID:       binary.LittleEndian.Uint32(record.RawSample[8:12]),
 				Lost:       record.LostSamples,
@@ -121,6 +169,61 @@ func startEBPF(_ context.Context, out chan<- ebpfObservation) (*ebpfRuntime, err
 		}
 	}()
 	return runtime, nil
+}
+
+func ebpfTCPStateProgramSpec(eventsFD int) *ebpf.ProgramSpec {
+	instructions := asm.Instructions{
+		asm.Mov.Reg(asm.R6, asm.R1),
+		// Initialize the fixed 64-byte perf sample.
+		asm.Mov.Imm(asm.R2, 0),
+	}
+	for offset := int16(-80); offset <= -20; offset += 4 {
+		instructions = append(instructions, asm.StoreMem(asm.RFP, offset, asm.R2, asm.Word))
+	}
+	instructions = append(instructions,
+		asm.Mov.Imm(asm.R2, int32(ebpfEventTCPState)),
+		asm.StoreMem(asm.RFP, -80, asm.R2, asm.Word),
+		asm.LoadMem(asm.R0, asm.R6, 16, asm.Word), // oldstate
+		asm.StoreMem(asm.RFP, -76, asm.R0, asm.Word),
+		asm.LoadMem(asm.R0, asm.R6, 20, asm.Word), // newstate
+		asm.StoreMem(asm.RFP, -72, asm.R0, asm.Word),
+		asm.JEq.Imm(asm.R0, 1, "emit"),
+		asm.JNE.Imm(asm.R0, 7, "exit"),
+		asm.Mov.Imm(asm.R0, 0).WithSymbol("emit"),
+		asm.LoadMem(asm.R0, asm.R6, 30, asm.Byte), // protocol
+		asm.JNE.Imm(asm.R0, 6, "exit"),
+		asm.LoadMem(asm.R0, asm.R6, 28, asm.Half), // family
+		asm.StoreMem(asm.RFP, -68, asm.R0, asm.Word),
+		asm.LoadMem(asm.R0, asm.R6, 24, asm.Half), // sport
+		asm.StoreMem(asm.RFP, -64, asm.R0, asm.Word),
+		asm.LoadMem(asm.R0, asm.R6, 26, asm.Half), // dport
+		asm.StoreMem(asm.RFP, -60, asm.R0, asm.Word),
+		asm.LoadMem(asm.R0, asm.R6, 31, asm.Word), // saddr
+		asm.StoreMem(asm.RFP, -56, asm.R0, asm.Word),
+		asm.LoadMem(asm.R0, asm.R6, 35, asm.Word), // daddr
+		asm.StoreMem(asm.RFP, -52, asm.R0, asm.Word),
+		asm.LoadMem(asm.R0, asm.R6, 39, asm.DWord), // saddr_v6 first half
+		asm.StoreMem(asm.RFP, -48, asm.R0, asm.DWord),
+		asm.LoadMem(asm.R0, asm.R6, 47, asm.DWord),
+		asm.StoreMem(asm.RFP, -40, asm.R0, asm.DWord),
+		asm.LoadMem(asm.R0, asm.R6, 55, asm.DWord), // daddr_v6
+		asm.StoreMem(asm.RFP, -32, asm.R0, asm.DWord),
+		asm.LoadMem(asm.R0, asm.R6, 63, asm.DWord),
+		asm.StoreMem(asm.RFP, -24, asm.R0, asm.DWord),
+		asm.Mov.Reg(asm.R1, asm.R6),
+		asm.LoadMapPtr(asm.R2, eventsFD),
+		asm.LoadImm(asm.R3, 0xffffffff, asm.DWord),
+		asm.Mov.Reg(asm.R4, asm.RFP),
+		asm.Add.Imm(asm.R4, -80),
+		asm.Mov.Imm(asm.R5, 64),
+		asm.FnPerfEventOutput.Call(),
+		asm.Mov.Imm(asm.R0, 0).WithSymbol("exit"),
+		asm.Return(),
+	)
+	return &ebpf.ProgramSpec{
+		Name: "argus_tcp_state", Type: ebpf.TracePoint, License: "GPL",
+		Instructions: instructions,
+	}
 }
 
 func ebpfProgramSpec(eventsFD int, kind uint32) *ebpf.ProgramSpec {

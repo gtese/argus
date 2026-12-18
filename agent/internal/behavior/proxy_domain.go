@@ -16,11 +16,28 @@ func proxyHintKey(socket socketInfo) flowHintKey {
 	}
 }
 
-// processNetworkRecord emits ordinary connections immediately. A proxy
-// connection without an argv hint waits briefly for the plaintext CONNECT
-// target so the alert carries the actual destination domain and process.
+// processNetworkRecord requires TCP sockets to reach ESTABLISHED before they
+// become security events. Failed or refused connection attempts are not
+// alerts. ESTABLISHED connections wait briefly for CONNECT/SNI/DNS evidence.
 func (c *LinuxCollector) processNetworkRecord(record Record, socket socketInfo, now time.Time, output *[]Record) {
-	if record.Flow == nil || !record.Flow.ViaProxy || record.Flow.Domain != "" || !c.hintsOn.Load() {
+	if record.Flow != nil && record.Flow.Protocol == "tcp" && socket.state != "01" {
+		if !c.deferTCPConfirmation(record, socket, now) {
+			return
+		}
+		socket.state = "01"
+		if record.Attributes == nil {
+			record.Attributes = make(map[string]string)
+		}
+		record.Attributes["socket_state"] = "01"
+	}
+	c.processEstablishedNetworkRecord(record, socket, now, output)
+}
+
+func (c *LinuxCollector) processEstablishedNetworkRecord(record Record, socket socketInfo, now time.Time, output *[]Record) {
+	domainWait := record.Flow != nil && record.Flow.Domain == "" && c.hintsOn.Load() &&
+		(record.Flow.ViaProxy || record.Flow.Protocol == "tcp" &&
+			(record.Flow.DestinationPort == 80 || record.Flow.DestinationPort == 443))
+	if !domainWait {
 		*output = append(*output, record)
 		return
 	}
@@ -42,9 +59,6 @@ func (c *LinuxCollector) processNetworkRecord(record Record, socket socketInfo, 
 }
 
 func (c *LinuxCollector) observeProxyDomainHint(key flowHintKey, hint domainHint) {
-	if hint.Source != "proxy_connect" {
-		return
-	}
 	c.pendingProxyMu.Lock()
 	pending, ok := c.pendingProxy[key]
 	if ok {
@@ -69,7 +83,7 @@ func (c *LinuxCollector) observeProxyDomainHint(key flowHintKey, hint domainHint
 		}
 		record.Attributes = attributes
 	}
-	record.Attributes["domain_enrichment"] = "proxy_connect"
+	record.Attributes["domain_enrichment"] = hint.Source
 	if record.Process != nil {
 		c.recentMu.Lock()
 		recent, exists := c.recentFlows[record.Process.PID]

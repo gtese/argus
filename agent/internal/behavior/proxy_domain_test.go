@@ -11,7 +11,7 @@ import (
 func proxyPendingFixture() (socketInfo, v1.Flow, Record) {
 	socket := socketInfo{
 		local: netip.MustParseAddr("172.16.50.135"), lport: 44444,
-		remote: netip.MustParseAddr("172.16.10.253"), rport: 3129, protocol: "tcp",
+		remote: netip.MustParseAddr("172.16.10.253"), rport: 3129, protocol: "tcp", state: "01",
 	}
 	flow := v1.Flow{
 		SourceIP: "172.16.50.135", SourcePort: 44444,

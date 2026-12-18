@@ -58,7 +58,19 @@ func TestAlertStreamReturnsRawEventsWithProxyDomainLinkage(t *testing.T) {
 			Protocol: "udp", DomainVisibility: v1.VisibilityUnknown,
 		},
 	}
-	events := []v1.Event{known, unknown, rdp, chronyd}
+	failedTCP := v1.Event{
+		ID: "0190f5be-6c00-7000-8000-000000010005", SchemaVersion: v1.SchemaVersion,
+		DeviceID: sourceID, Sequence: 5, CollectedAt: now.Add(2 * time.Second), ClockTrust: v1.ClockTrustReliable,
+		Kind: v1.EventKindNetworkConnect, Host: v1.Host{Hostname: "source-132", IP: "172.16.50.132"},
+		Actor:   &v1.Actor{UID: 1423602105, Username: "wangxinyao", AccountSource: "ad"},
+		Process: &v1.Process{PID: 9001, Executable: "/usr/lib64/firefox/firefox"},
+		Flow: &v1.Flow{
+			SourceIP: "172.16.50.132", DestinationIP: "203.0.113.77", DestinationPort: 443,
+			Protocol: "tcp", DomainVisibility: v1.VisibilityUnknown,
+		},
+		Attributes: map[string]string{"source": "ebpf_connect", "socket_state": "02"},
+	}
+	events := []v1.Event{known, unknown, rdp, chronyd, failedTCP}
 	hash, err := v1.ChainHash("", events)
 	if err != nil {
 		t.Fatal(err)
