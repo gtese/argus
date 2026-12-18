@@ -202,11 +202,7 @@ func gatewayDomainsNear(event v1.Event, summaries []store.GatewaySummaryRecord) 
 		if summary.SourceDeviceID != event.DeviceID || summary.DestinationDomain == "" {
 			continue
 		}
-		delta := summary.CollectedAt.Sub(event.CollectedAt)
-		if delta < 0 {
-			delta = -delta
-		}
-		if delta <= 4*time.Second {
+		if delta, ok := gatewayObservationDistance(summary, event.CollectedAt); ok {
 			candidates = append(candidates, candidate{domain: summary.DestinationDomain, delta: delta})
 		}
 	}
@@ -242,11 +238,8 @@ func gatewayActionNear(event v1.Event, domain string, summaries []store.GatewayS
 		if summary.SourceDeviceID != event.DeviceID || summary.DestinationDomain != domain {
 			continue
 		}
-		delta := summary.CollectedAt.Sub(event.CollectedAt)
-		if delta < 0 {
-			delta = -delta
-		}
-		if delta <= 4*time.Second && (best == nil || delta < bestDelta) {
+		delta, ok := gatewayObservationDistance(*summary, event.CollectedAt)
+		if ok && (best == nil || delta < bestDelta) {
 			best, bestDelta = summary, delta
 		}
 	}
@@ -254,6 +247,27 @@ func gatewayActionNear(event v1.Event, domain string, summaries []store.GatewayS
 		return ""
 	}
 	return best.Action
+}
+
+// Squid emits a summary when a tunnel finishes, while the agent records the
+// TCP connect time. Duration lets the stream correlate against the active
+// request interval rather than requiring both timestamps to be adjacent.
+func gatewayObservationDistance(summary store.GatewaySummaryRecord, observedAt time.Time) (time.Duration, bool) {
+	end := summary.CollectedAt
+	start := end
+	if summary.DurationMillis != nil && *summary.DurationMillis > 0 {
+		start = end.Add(-time.Duration(*summary.DurationMillis) * time.Millisecond)
+	}
+	if observedAt.Before(start.Add(-time.Second)) || observedAt.After(end.Add(time.Second)) {
+		return 0, false
+	}
+	if observedAt.Before(start) {
+		return start.Sub(observedAt), true
+	}
+	if observedAt.After(end) {
+		return observedAt.Sub(end), true
+	}
+	return 0, true
 }
 
 func streamContentSeverity(contentType string) string {

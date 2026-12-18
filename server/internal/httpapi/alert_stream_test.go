@@ -162,3 +162,20 @@ func TestAlertStreamCapsAt200NewestItems(t *testing.T) {
 		t.Fatalf("stream order = first %v last %v", body.Items[0].Evidence["reasons"], body.Items[199].Evidence["reasons"])
 	}
 }
+
+func TestGatewayObservationDistanceUsesRequestInterval(t *testing.T) {
+	end := time.Date(2026, 12, 18, 1, 29, 28, 0, time.UTC)
+	duration := uint64(90_000)
+	summary := store.GatewaySummaryRecord{GatewaySummary: v1.GatewaySummary{
+		CollectedAt: end, DurationMillis: &duration,
+	}}
+	if delta, ok := gatewayObservationDistance(summary, end.Add(-90*time.Second)); !ok || delta != 0 {
+		t.Fatalf("start-of-interval correlation = %s %v", delta, ok)
+	}
+	if delta, ok := gatewayObservationDistance(summary, end.Add(-30*time.Second)); !ok || delta != 0 {
+		t.Fatalf("inside-interval correlation = %s %v", delta, ok)
+	}
+	if _, ok := gatewayObservationDistance(summary, end.Add(-2*time.Minute)); ok {
+		t.Fatal("connection before the gateway request interval correlated")
+	}
+}
