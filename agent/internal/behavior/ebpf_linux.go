@@ -194,22 +194,23 @@ func ebpfTCPStateProgramSpec(eventsFD int) *ebpf.ProgramSpec {
 		asm.JNE.Imm(asm.R0, 6, "exit"),
 		asm.LoadMem(asm.R0, asm.R6, 28, asm.Half), // family
 		asm.StoreMem(asm.RFP, -68, asm.R0, asm.Word),
+		asm.JNE.Imm(asm.R0, 2, "exit"),
 		asm.LoadMem(asm.R0, asm.R6, 24, asm.Half), // sport
 		asm.StoreMem(asm.RFP, -64, asm.R0, asm.Word),
 		asm.LoadMem(asm.R0, asm.R6, 26, asm.Half), // dport
 		asm.StoreMem(asm.RFP, -60, asm.R0, asm.Word),
-		asm.LoadMem(asm.R0, asm.R6, 31, asm.Word), // saddr
-		asm.StoreMem(asm.RFP, -56, asm.R0, asm.Word),
-		asm.LoadMem(asm.R0, asm.R6, 35, asm.Word), // daddr
-		asm.StoreMem(asm.RFP, -52, asm.R0, asm.Word),
-		asm.LoadMem(asm.R0, asm.R6, 39, asm.DWord), // saddr_v6 first half
-		asm.StoreMem(asm.RFP, -48, asm.R0, asm.DWord),
-		asm.LoadMem(asm.R0, asm.R6, 47, asm.DWord),
-		asm.StoreMem(asm.RFP, -40, asm.R0, asm.DWord),
-		asm.LoadMem(asm.R0, asm.R6, 55, asm.DWord), // daddr_v6
-		asm.StoreMem(asm.RFP, -32, asm.R0, asm.DWord),
-		asm.LoadMem(asm.R0, asm.R6, 63, asm.DWord),
-		asm.StoreMem(asm.RFP, -24, asm.R0, asm.DWord),
+	)
+	// Tracepoint address fields are unaligned. Load IPv4 bytes individually so
+	// older BPF verifiers accept the context accesses.
+	for index := 0; index < 4; index++ {
+		instructions = append(instructions,
+			asm.LoadMem(asm.R0, asm.R6, int16(31+index), asm.Byte),
+			asm.StoreMem(asm.RFP, int16(-56+index), asm.R0, asm.Byte),
+			asm.LoadMem(asm.R0, asm.R6, int16(35+index), asm.Byte),
+			asm.StoreMem(asm.RFP, int16(-52+index), asm.R0, asm.Byte),
+		)
+	}
+	instructions = append(instructions,
 		asm.Mov.Reg(asm.R1, asm.R6),
 		asm.LoadMapPtr(asm.R2, eventsFD),
 		asm.LoadImm(asm.R3, 0xffffffff, asm.DWord),
