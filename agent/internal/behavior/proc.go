@@ -262,6 +262,7 @@ func readSmallRegular(path string, limit int64) ([]byte, error) {
 }
 
 func readSocketOwners(procRoot string, processes map[procKey]procInfo, maxScans int) (map[string]procInfo, bool) {
+	const maxDescriptorsPerProcess = 4096
 	owners := make(map[string]procInfo)
 	truncated := false
 	keys := make([]procKey, 0, len(processes))
@@ -286,8 +287,9 @@ func readSocketOwners(procRoot string, processes map[procKey]procInfo, maxScans 
 		if err != nil {
 			continue
 		}
-		if len(entries) > 256 {
-			entries = entries[:256]
+		if len(entries) > maxDescriptorsPerProcess {
+			entries = entries[:maxDescriptorsPerProcess]
+			truncated = true
 		}
 		for _, entry := range entries {
 			if scanned >= maxScans {

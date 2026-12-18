@@ -58,9 +58,10 @@ Phase 2 adds a bounded, monitor-only behavior collector:
   domain. If no domain is observed, the event is emitted with
   `domain_enrichment=proxy_connect_unresolved` rather than silently dropped;
 - argument redaction before events enter the batch;
-- at most 2,048 processes, 4,096 sockets, 8,192 file-descriptor entries, and
-  1,024 queued records; a full queue drops the oldest record and reports the
-  loss. A classic BPF socket filter limits packet hints to IPv4 DNS and
+- at most 2,048 processes, 4,096 sockets, 65,536 file-descriptor entries
+  (4,096 per process), 2,048 queued records, and 512 records drained per
+  collection; a full queue drops the oldest record and reports the loss. A
+  classic BPF socket filter limits packet hints to IPv4 DNS and
   HTTP/TLS/proxy ports.
 
 The eBPF programs are loaded from verified in-process instructions, so the
@@ -70,6 +71,15 @@ and marks the batch with `client.degraded` and
 `ebpf_tracepoint_collector_unavailable`. It never claims full coverage when a
 probe fails. The collector does not inspect business files and masks the real
 EDA/NAS directories in the systemd mount namespace.
+
+Runtime diagnostics are reported separately from collector failures. Normal
+counters such as captured content, scans with no match, expected internal or
+unsupported-process exclusions, and bounded capture truncation remain in the
+heartbeat's `behavior_diagnostics` field. `client.degraded` alerts are emitted
+only when a collector enters a real degraded state, its failure set changes,
+or new actual loss is observed. Every heartbeat still reports the current
+`behavior_degraded` and `behavior_reasons` values, and a collector recovers
+after a clean interval.
 
 Run policy collection at an interval of at least one second:
 

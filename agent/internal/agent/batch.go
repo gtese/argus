@@ -19,16 +19,17 @@ import (
 )
 
 type RunOptions struct {
-	DeviceID            string
-	AgentVersion        string
-	CertificateNotAfter string
-	Interval            time.Duration
-	Key                 *ecdsa.PrivateKey
-	Now                 func() time.Time
-	Update              UpdateStatus
-	Spool               SpoolStatus
-	NetworkContext      string
-	SubmissionInterval  time.Duration
+	DeviceID              string
+	AgentVersion          string
+	CertificateNotAfter   string
+	Interval              time.Duration
+	Key                   *ecdsa.PrivateKey
+	Now                   func() time.Time
+	Update                UpdateStatus
+	Spool                 SpoolStatus
+	NetworkContext        string
+	SubmissionInterval    time.Duration
+	SuppressDegradedEvent bool
 }
 
 type UpdateStatus struct {
@@ -160,20 +161,22 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 	events := make([]v1.Event, 0, 4)
 	behaviorReasons := strings.Join(coverage.Reasons, ",")
 	heartbeatAttributes := map[string]string{
-		"agent_version":      options.AgentVersion,
-		"interval_seconds":   strconv.FormatInt(intervalSeconds, 10),
-		"ntp_synchronized":   strconv.FormatBool(snapshot.NTPSynchronized),
-		"reboot_required":    strconv.FormatBool(snapshot.RebootRequired),
-		"os_name":            snapshot.OSName,
-		"os_version":         snapshot.OSVersion,
-		"kernel_version":     snapshot.KernelVersion,
-		"installed_packages": strconv.Itoa(snapshot.InstalledPackages),
-		"available_updates":  strconv.Itoa(snapshot.AvailableUpdates),
-		"update_check":       snapshot.UpdateCheck,
-		"mounts":             formatMounts(snapshot.Mounts),
-		"behavior_mode":      coverage.Mode,
-		"behavior_degraded":  strconv.FormatBool(coverage.Degraded),
-		"behavior_reasons":   behaviorReasons,
+		"agent_version":        options.AgentVersion,
+		"interval_seconds":     strconv.FormatInt(intervalSeconds, 10),
+		"ntp_synchronized":     strconv.FormatBool(snapshot.NTPSynchronized),
+		"reboot_required":      strconv.FormatBool(snapshot.RebootRequired),
+		"os_name":              snapshot.OSName,
+		"os_version":           snapshot.OSVersion,
+		"kernel_version":       snapshot.KernelVersion,
+		"installed_packages":   strconv.Itoa(snapshot.InstalledPackages),
+		"available_updates":    strconv.Itoa(snapshot.AvailableUpdates),
+		"update_check":         snapshot.UpdateCheck,
+		"mounts":               formatMounts(snapshot.Mounts),
+		"behavior_mode":        coverage.Mode,
+		"behavior_degraded":    strconv.FormatBool(coverage.Degraded),
+		"behavior_reasons":     behaviorReasons,
+		"behavior_diagnostics": strings.Join(coverage.Diagnostics, ","),
+		"behavior_dropped":     strconv.FormatUint(coverage.Dropped, 10),
 	}
 	if options.Update.State != "" {
 		heartbeatAttributes["update_state"] = options.Update.State
@@ -256,7 +259,7 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 		}
 		events = append(events, event)
 	}
-	if coverage.Degraded {
+	if coverage.Degraded && !options.SuppressDegradedEvent {
 		event, err := next(v1.EventKindClientDegraded, map[string]string{
 			"mode":    coverage.Mode,
 			"reasons": behaviorReasons,
@@ -268,7 +271,7 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 		events = append(events, event)
 	}
 	for _, record := range behaviorRecords {
-		if len(events) >= 256 {
+		if len(events) >= 1024 {
 			break
 		}
 		observedAt := record.ObservedAt.UTC()

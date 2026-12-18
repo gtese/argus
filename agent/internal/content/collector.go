@@ -95,6 +95,9 @@ type Collector struct {
 	dropLocal       atomic.Uint64
 	dropNoFlow      atomic.Uint64
 	truncated       atomic.Uint64
+	reportedLost    atomic.Uint64
+	reportedSnap    atomic.Uint64
+	reportedReady   atomic.Uint64
 	maxCallBytes    atomic.Uint64
 	launchMu        sync.Mutex
 	launchers       map[int]launcherState
@@ -207,7 +210,7 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 	if startErr != nil {
 		coverage.Mode = "content_unavailable"
 		coverage.Degraded = true
-		coverage.Reasons = []string{"content_probe_unavailable"}
+		coverage.Reasons = []string{"probe_unavailable"}
 		return nil, coverage, nil
 	}
 	c.mu.Lock()
@@ -229,37 +232,40 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 		}
 	}
 	c.mu.Unlock()
-	if lost > 0 {
-		coverage.Dropped = lost
-		coverage.Reasons = append(coverage.Reasons, "content_perf_lost_samples")
-		coverage.Degraded = true
-	}
-	if c.truncated.Load() > 0 {
-		coverage.Reasons = append(coverage.Reasons, "content_write_truncated")
-		coverage.Degraded = true
-	}
 	captured, snapshotDropped, unsupportedDropped, noMatchDropped, localDropped, noFlowDropped := c.DebugCounts()
+	if lost > c.reportedLost.Swap(lost) {
+		coverage.Reasons = append(coverage.Reasons, "perf_lost_samples")
+		coverage.Degraded = true
+	}
+	if snapshotDropped > c.reportedSnap.Swap(snapshotDropped) {
+		coverage.Reasons = append(coverage.Reasons, "process_snapshot_dropped")
+		coverage.Degraded = true
+	}
+	if truncated := c.truncated.Load(); truncated > 0 {
+		coverage.Diagnostics = append(coverage.Diagnostics, fmt.Sprintf("write_truncated:%d", truncated))
+	}
 	for _, item := range []struct {
 		count  uint64
 		reason string
 	}{
-		{snapshotDropped, "content_process_snapshot_dropped"},
-		{unsupportedDropped, "content_unsupported_process_dropped"},
-		{localDropped, "content_internal_destination_dropped"},
-		{noFlowDropped, "content_flow_unresolved_dropped"},
-		{noMatchDropped, "content_scanned_no_match"},
+		{unsupportedDropped, "unsupported_process_dropped"},
+		{localDropped, "internal_destination_dropped"},
+		{noFlowDropped, "flow_unresolved_dropped"},
+		{noMatchDropped, "scanned_no_match"},
 	} {
 		if item.count > 0 {
-			coverage.Reasons = append(coverage.Reasons, fmt.Sprintf("%s:%d", item.reason, item.count))
+			coverage.Diagnostics = append(coverage.Diagnostics, fmt.Sprintf("%s:%d", item.reason, item.count))
 		}
 	}
 	if captured > 0 {
-		coverage.Reasons = append(coverage.Reasons, fmt.Sprintf("content_captured:%d", captured))
+		coverage.Diagnostics = append(coverage.Diagnostics, fmt.Sprintf("captured:%d", captured))
 	}
-	if dropped := c.readyDropped.Load(); dropped > 0 {
-		coverage.Dropped += dropped
-		coverage.Reasons = append(coverage.Reasons, "content_result_queue_dropped")
+	readyDropped := c.readyDropped.Load()
+	if readyDropped > c.reportedReady.Swap(readyDropped) {
+		coverage.Reasons = append(coverage.Reasons, "result_queue_dropped")
+		coverage.Degraded = true
 	}
+	coverage.Dropped = lost + snapshotDropped + readyDropped
 	c.readyMu.Lock()
 	defer c.readyMu.Unlock()
 	n := len(c.ready)

@@ -502,7 +502,13 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return AcceptResult{}, err
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	// Per-device chain continuity is enforced by the FOR UPDATE lock on
+	// device_chain_state, while alert updates use per-key advisory locks.
+	// Serializable isolation adds cross-device predicate conflicts on the
+	// shared alerts table and turns normal concurrent uploads into transient
+	// HTTP 500 responses. Read Committed plus the explicit row locks preserves
+	// ordering without coupling unrelated devices.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return AcceptResult{}, err
 	}

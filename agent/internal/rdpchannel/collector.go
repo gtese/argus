@@ -43,13 +43,14 @@ type Options struct {
 type Collector struct {
 	opts Options
 
-	startOnce sync.Once
-	started   atomic.Bool
-	dropped   atomic.Uint64
-	mu        sync.Mutex
-	queue     []behavior.Record
-	coverage  behavior.Coverage
-	pollMu    sync.Mutex
+	startOnce       sync.Once
+	started         atomic.Bool
+	dropped         atomic.Uint64
+	reportedDropped uint64
+	mu              sync.Mutex
+	queue           []behavior.Record
+	coverage        behavior.Coverage
+	pollMu          sync.Mutex
 
 	contextFileID string
 	contextSize   int64
@@ -124,9 +125,6 @@ func (c *Collector) sample(ctx context.Context) {
 			copy(c.queue, c.queue[overflow:])
 			c.queue = c.queue[:c.opts.MaxQueue]
 			c.dropped.Add(uint64(overflow))
-			c.coverage.Dropped += uint64(overflow)
-			addReason(&c.coverage.Reasons, "rdp_event_buffer_overflow")
-			c.coverage.Degraded = true
 		}
 	}
 	c.mu.Unlock()
@@ -153,10 +151,13 @@ func (c *Collector) Collect(ctx context.Context) ([]behavior.Record, behavior.Co
 	}
 	coverage := c.coverage
 	coverage.Reasons = append([]string(nil), coverage.Reasons...)
-	if dropped := c.dropped.Load(); dropped > 0 {
-		coverage.Dropped = dropped
+	dropped := c.dropped.Load()
+	if dropped > c.reportedDropped {
 		addReason(&coverage.Reasons, "rdp_event_buffer_overflow")
+		coverage.Degraded = true
 	}
+	c.reportedDropped = dropped
+	coverage.Dropped = dropped
 	return records, coverage, nil
 }
 

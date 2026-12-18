@@ -90,7 +90,7 @@ func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 		}
 	case ebpfEventConnect:
 		if err != nil {
-			c.addStartupReason("ebpf_connect_unresolved")
+			c.connectUnresolved.Add(1)
 			return
 		}
 		c.enqueueRelevant(c.networkRecordsForProcess(info, now))

@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/gtese/argus/agent/internal/behavior"
@@ -37,6 +40,10 @@ type Runner struct {
 	UpdateStatus        func() UpdateStatus
 	Spool               *spool.Store
 	NetworkPolicy       *networkpolicy.Detector
+	coverageMu          sync.Mutex
+	degradedKnown       bool
+	degradedFingerprint string
+	degradedDropped     uint64
 }
 
 type contentVisibilityProvider interface {
@@ -297,9 +304,8 @@ func (r *Runner) collectBehavior(ctx context.Context) ([]behavior.Record, behavi
 			if rdpCoverage.Mode != "" {
 				coverage.Mode += "+" + rdpCoverage.Mode
 			}
-			for _, reason := range rdpCoverage.Reasons {
-				coverage.Reasons = append(coverage.Reasons, reason)
-			}
+			mergeCoverageValues(&coverage.Reasons, "rdp_", rdpCoverage.Reasons)
+			mergeCoverageValues(&coverage.Diagnostics, "rdp_", rdpCoverage.Diagnostics)
 			if rdpCoverage.Degraded {
 				coverage.Degraded = true
 			}
@@ -316,9 +322,8 @@ func (r *Runner) collectBehavior(ctx context.Context) ([]behavior.Record, behavi
 			if contentCoverage.Mode != "" {
 				coverage.Mode += "+" + contentCoverage.Mode
 			}
-			for _, reason := range contentCoverage.Reasons {
-				coverage.Reasons = append(coverage.Reasons, "content_"+reason)
-			}
+			mergeCoverageValues(&coverage.Reasons, "content_", contentCoverage.Reasons)
+			mergeCoverageValues(&coverage.Diagnostics, "content_", contentCoverage.Diagnostics)
 			if contentCoverage.Degraded {
 				coverage.Degraded = true
 			}
@@ -337,6 +342,58 @@ func (r *Runner) collectBehavior(ctx context.Context) ([]behavior.Record, behavi
 		}
 	}
 	return records, coverage
+}
+
+func mergeCoverageValues(dst *[]string, prefix string, values []string) {
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(value, prefix) {
+			value = prefix + value
+		}
+		found := false
+		for _, existing := range *dst {
+			if existing == value {
+				found = true
+				break
+			}
+		}
+		if !found {
+			*dst = append(*dst, value)
+		}
+	}
+}
+
+// shouldReportDegraded emits one operational health event when a collector
+// enters a degraded state, changes its failure set, or loses additional
+// records. Heartbeats continue to carry the current state on every sample.
+func (r *Runner) shouldReportDegraded(coverage behavior.Coverage) bool {
+	r.coverageMu.Lock()
+	defer r.coverageMu.Unlock()
+	if !coverage.Degraded {
+		r.degradedKnown = false
+		r.degradedFingerprint = ""
+		r.degradedDropped = 0
+		return false
+	}
+	reasons := append([]string(nil), coverage.Reasons...)
+	sort.Strings(reasons)
+	unique := reasons[:0]
+	for _, reason := range reasons {
+		if len(unique) == 0 || unique[len(unique)-1] != reason {
+			unique = append(unique, reason)
+		}
+	}
+	fingerprint := coverage.Mode + "\x00" + strings.Join(unique, "\x00")
+	report := !r.degradedKnown || r.degradedFingerprint != fingerprint ||
+		r.degradedDropped != coverage.Dropped
+	if report {
+		r.degradedKnown = true
+		r.degradedFingerprint = fingerprint
+		r.degradedDropped = coverage.Dropped
+	}
+	return report
 }
 
 func nextSequence(b v1.Batch) uint64 {

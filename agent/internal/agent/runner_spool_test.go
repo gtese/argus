@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gtese/argus/agent/internal/behavior"
 	"github.com/gtese/argus/agent/internal/spool"
 	"github.com/gtese/argus/agent/internal/state"
 	v1 "github.com/gtese/argus/contracts/v1"
@@ -66,8 +67,10 @@ func TestRunnerSpoolReplaysExactPendingAfterAmbiguousUpload(t *testing.T) {
 	}
 
 	successful := &recordingSender{}
-	second := *first
-	second.Sender = successful
+	second := &Runner{
+		Store: first.Store, Spool: first.Spool, Collector: first.Collector,
+		Sender: successful, Options: first.Options,
+	}
 	replayed, err := second.SendOnce(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +170,65 @@ func TestRunnerSpoolRecoversCrashAfterEncryptedPendingBeforeLegacyCleanup(t *tes
 	}
 	if encrypted.Stats().Entries != 0 {
 		t.Fatalf("entry remains after acknowledgement: %+v", encrypted.Stats())
+	}
+}
+
+type sequenceBehaviorCollector struct {
+	coverages []behavior.Coverage
+}
+
+func (c *sequenceBehaviorCollector) Start(context.Context) error { return nil }
+
+func (c *sequenceBehaviorCollector) Collect(context.Context) ([]behavior.Record, behavior.Coverage, error) {
+	if len(c.coverages) == 0 {
+		return nil, behavior.Coverage{Mode: "test"}, nil
+	}
+	coverage := c.coverages[0]
+	c.coverages = c.coverages[1:]
+	return nil, coverage, nil
+}
+
+func TestRunnerSpoolOnlyEmitsDegradedEventForNewCoverageState(t *testing.T) {
+	sender := &recordingSender{}
+	runner, encrypted, _ := spoolTestRunner(t, sender)
+	runner.Behavior = &sequenceBehaviorCollector{coverages: []behavior.Coverage{
+		{Mode: "ebpf", Degraded: true, Reasons: []string{"event_buffer_overflow"}, Dropped: 3},
+		{Mode: "ebpf", Degraded: true, Reasons: []string{"event_buffer_overflow"}, Dropped: 3},
+	}}
+
+	if err := runner.collectIntoSpool(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.collectIntoSpool(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for encrypted.HasEntries() {
+		if _, err := runner.SendOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	degradedEvents := 0
+	heartbeats := 0
+	degradedHeartbeats := 0
+	for _, batch := range sender.batches {
+		for _, event := range batch.Events {
+			switch event.Kind {
+			case v1.EventKindClientDegraded:
+				degradedEvents++
+			case v1.EventKindClientHeartbeat:
+				heartbeats++
+				if event.Attributes["behavior_degraded"] == "true" {
+					degradedHeartbeats++
+				}
+			}
+		}
+	}
+	if degradedEvents != 1 {
+		t.Fatalf("emitted %d degraded events for one unchanged coverage state, want 1", degradedEvents)
+	}
+	if heartbeats != 2 || degradedHeartbeats != 2 {
+		t.Fatalf("heartbeats=%d degradedHeartbeats=%d, want both samples to retain degraded state", heartbeats, degradedHeartbeats)
 	}
 }
 

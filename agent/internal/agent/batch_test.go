@@ -322,3 +322,38 @@ func TestBuildBatchWithBehaviorRedactsAndMarksDegradedCoverage(t *testing.T) {
 		t.Fatal("batch signature did not verify")
 	}
 }
+
+func TestBuildBatchSuppressesUnchangedDegradedEventButKeepsHeartbeatStatus(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coverage := behavior.Coverage{
+		Mode: "ebpf_proc_authlog", Degraded: true,
+		Reasons:     []string{"event_buffer_overflow"},
+		Diagnostics: []string{"behavior_metrics:42"},
+		Dropped:     2,
+	}
+	batch, err := BuildBatchWithBehavior(testSnapshot(), nil, coverage, 1, "", RunOptions{
+		DeviceID: "device-1", AgentVersion: "v", Interval: time.Minute, Key: key,
+		SuppressDegradedEvent: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range batch.Events {
+		if event.Kind == v1.EventKindClientDegraded {
+			t.Fatal("unchanged degraded state emitted a duplicate degraded event")
+		}
+		if event.Kind == v1.EventKindClientHeartbeat {
+			if event.Attributes["behavior_degraded"] != "true" ||
+				event.Attributes["behavior_reasons"] != "event_buffer_overflow" ||
+				event.Attributes["behavior_diagnostics"] != "behavior_metrics:42" ||
+				event.Attributes["behavior_dropped"] != "2" {
+				t.Fatalf("heartbeat lost current health status: %#v", event.Attributes)
+			}
+			return
+		}
+	}
+	t.Fatal("heartbeat event missing")
+}

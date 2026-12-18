@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -34,6 +35,7 @@ import (
 	"github.com/gtese/argus/server/internal/pki"
 	"github.com/gtese/argus/server/internal/store"
 	"github.com/gtese/argus/server/internal/vault"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Service struct {
@@ -959,11 +961,21 @@ func (s *server) ingest(w http.ResponseWriter, r *http.Request) {
 		} else if errors.Is(err, store.ErrChainMismatch) || errors.Is(err, store.ErrBatchConflict) {
 			writeError(w, http.StatusConflict, "chain_conflict", "event chain continuity failed")
 		} else {
+			log.Printf("argus ingest failed device=%s batch=%s cause=%s",
+				clientID, batch.BatchID, safeStoreError(err))
 			writeError(w, http.StatusInternalServerError, "internal_error", "could not store event batch")
 		}
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func safeStoreError(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return fmt.Sprintf("postgres_code=%s constraint=%s", pgErr.Code, pgErr.ConstraintName)
+	}
+	return fmt.Sprintf("type=%T", err)
 }
 
 func clientCertificateFingerprint(r *http.Request) (string, error) {

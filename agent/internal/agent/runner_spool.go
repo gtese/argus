@@ -28,6 +28,7 @@ func (r *Runner) collectIntoSpool(ctx context.Context) error {
 	if snapshot.NTPSynchronized {
 		trust = v1.ClockTrustReliable
 	}
+	options.SuppressDegradedEvent = !r.shouldReportDegraded(coverage)
 	events, err := snapshotEvents(
 		snapshot, records, coverage, options.DeviceID, 1,
 		nowFn().UTC(), trust, options,

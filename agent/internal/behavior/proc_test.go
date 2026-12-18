@@ -191,9 +191,13 @@ func TestLinuxCollectorReportsFDAndSocketTruncation(t *testing.T) {
 		ProcRoot: procRoot, AuthLogPath: authPath, PasswdPath: passwd,
 		MaxFDScans: 10, MaxSockets: 1,
 	})
+	collector.ebpfOn.Store(true)
 	_, coverage, err := collector.PollOnce(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !coverage.Degraded {
+		t.Fatalf("truncated socket inventory was not marked degraded: %+v", coverage)
 	}
 	foundSocketTruncated := false
 	for _, reason := range coverage.Reasons {
@@ -207,6 +211,56 @@ func TestLinuxCollectorReportsFDAndSocketTruncation(t *testing.T) {
 	_, fdTruncated := readSocketOwners(procRoot, collector.processes, 1)
 	if !fdTruncated {
 		t.Fatal("readSocketOwners did not report truncation")
+	}
+}
+
+func TestReadSocketOwnersFindsSocketsBeyondLegacyPerProcessLimit(t *testing.T) {
+	procRoot := filepath.Join(t.TempDir(), "proc")
+	createProc(t, procRoot, 777, 1000, 1, []string{"curl"}, "/tmp", "")
+	fdRoot := filepath.Join(procRoot, "777", "fd")
+	for i := 1; i <= 300; i++ {
+		if err := os.Symlink("pipe:[123]", filepath.Join(fdRoot, "x"+strconv.Itoa(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("socket:[909090]", filepath.Join(fdRoot, "zz-socket")); err != nil {
+		t.Fatal(err)
+	}
+	collector := NewLinuxCollector(LinuxOptions{
+		ProcRoot: procRoot, AuthLogPath: filepath.Join(t.TempDir(), "missing"),
+		PasswdPath: filepath.Join(t.TempDir(), "missing"),
+	})
+	collector.processes = map[procKey]procInfo{
+		{pid: 777, start: 1}: {key: procKey{pid: 777, start: 1}},
+	}
+	owners, truncated := readSocketOwners(procRoot, collector.processes, 1000)
+	if truncated {
+		t.Fatal("readSocketOwners unexpectedly truncated below the configured limit")
+	}
+	if owner, ok := owners["909090"]; !ok || owner.key.pid != 777 {
+		t.Fatalf("late socket descriptor was not mapped: owners=%#v", owners)
+	}
+}
+
+func TestReadSocketOwnersReportsPerProcessBound(t *testing.T) {
+	procRoot := filepath.Join(t.TempDir(), "proc")
+	createProc(t, procRoot, 778, 1000, 1, []string{"curl"}, "/tmp", "")
+	fdRoot := filepath.Join(procRoot, "778", "fd")
+	for i := 0; i < 4097; i++ {
+		if err := os.Symlink("pipe:[123]", filepath.Join(fdRoot, "x"+strconv.Itoa(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collector := NewLinuxCollector(LinuxOptions{
+		ProcRoot: procRoot, AuthLogPath: filepath.Join(t.TempDir(), "missing"),
+		PasswdPath: filepath.Join(t.TempDir(), "missing"),
+	})
+	collector.processes = map[procKey]procInfo{
+		{pid: 778, start: 1}: {key: procKey{pid: 778, start: 1}},
+	}
+	_, truncated := readSocketOwners(procRoot, collector.processes, 10000)
+	if !truncated {
+		t.Fatal("readSocketOwners did not report its per-process descriptor bound")
 	}
 }
 
