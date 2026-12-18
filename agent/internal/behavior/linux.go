@@ -65,6 +65,14 @@ type LinuxCollector struct {
 	sessionStates        map[string]remoteSessionState
 	sessionUsers         map[string]string
 	sessionTransferHints map[int]sessionTransferHint
+	pendingProxyMu       sync.Mutex
+	pendingProxy         map[flowHintKey]pendingProxyRecord
+}
+
+type pendingProxyRecord struct {
+	Record   Record
+	Socket   socketInfo
+	Deadline time.Time
 }
 
 func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
@@ -121,6 +129,7 @@ func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
 		hints:       newFlowHintCache(DefaultMaxFlowHints, 10*time.Minute),
 		ebpfCh:      make(chan ebpfObservation, opts.MaxQueue),
 	}
+	collector.hints.onHint = collector.observeProxyDomainHint
 	collector.coverage.CollectedAt = opts.Now().UTC()
 	return collector
 }
@@ -259,6 +268,11 @@ func (c *LinuxCollector) PollOnce(ctx context.Context) ([]Record, Coverage, erro
 	}
 	if len(netReasons) > 0 {
 		addReason(&coverage.Reasons, "proc_net_partial")
+	}
+	deferredProxyRecords := c.flushExpiredProxyDomains(now)
+	if len(deferredProxyRecords) > 0 {
+		netRecords = append(netRecords, deferredProxyRecords...)
+		addReason(&coverage.Reasons, "proxy_domain_unresolved")
 	}
 
 	var authRecords []Record

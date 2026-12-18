@@ -281,6 +281,34 @@ export type AlertRecord = {
   evidence?: Record<string, unknown>;
 };
 
+export type AlertStreamItem = {
+  id: string;
+  kind: string;
+  category: string;
+  severity: AlertSeverity | string;
+  title: string;
+  message: string;
+  device_id: string;
+  hostname: string;
+  actor?: string;
+  process?: string;
+  program_name?: string;
+  destination_ip?: string;
+  destination_domain?: string;
+  destination_port?: number;
+  protocol?: string;
+  collected_at: string;
+  received_at: string;
+  evidence?: Record<string, unknown>;
+};
+
+export type AlertStreamResponse = {
+  items: AlertStreamItem[];
+  count: number;
+  limit: number;
+  generated_at: string;
+};
+
 export type AlertListResponse = {
   alerts?: AlertRecord[];
   items?: AlertRecord[];

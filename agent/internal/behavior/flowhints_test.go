@@ -67,3 +67,39 @@ func TestFlowHintCacheUsesDNSAnswersWithoutStoringPayload(t *testing.T) {
 		t.Fatalf("lookup = %+v %v", hint, ok)
 	}
 }
+
+func TestFlowHintCacheAttributesProxyConnectToExactProcessSocket(t *testing.T) {
+	now := time.Date(2026, 12, 18, 1, 0, 0, 0, time.UTC)
+	cache := newFlowHintCache(8, time.Minute)
+	payload := []byte("CONNECT daily-cloudcode-pa.googleapis.com:443 HTTP/1.1\r\nHost: daily-cloudcode-pa.googleapis.com:443\r\n\r\n")
+	packet := make([]byte, 14+20+20+len(payload))
+	packet[12], packet[13] = 0x08, 0x00
+	packet[14] = 0x45
+	binary.BigEndian.PutUint16(packet[16:18], uint16(len(packet)-14))
+	packet[23] = 6
+	copy(packet[26:30], []byte{172, 16, 50, 135})
+	copy(packet[30:34], []byte{172, 16, 10, 253})
+	binary.BigEndian.PutUint16(packet[34:36], 44444)
+	binary.BigEndian.PutUint16(packet[36:38], 3129)
+	packet[46] = 0x50
+	copy(packet[54:], payload)
+	var callbackKey flowHintKey
+	var callbackHint domainHint
+	cache.onHint = func(key flowHintKey, hint domainHint) {
+		callbackKey, callbackHint = key, hint
+	}
+	cache.observePacket(packet, now)
+	socket := socketInfo{
+		local: netip.MustParseAddr("172.16.50.135"), lport: 44444,
+		remote: netip.MustParseAddr("172.16.10.253"), rport: 3129, protocol: "tcp",
+	}
+	hint, ok := cache.lookup(socket, now.Add(time.Second))
+	if !ok || hint.Domain != "daily-cloudcode-pa.googleapis.com" || hint.Source != "proxy_connect" {
+		t.Fatalf("lookup = %+v %v", hint, ok)
+	}
+	if callbackKey.sourceIP != "172.16.50.135" || callbackKey.sourcePort != 44444 ||
+		callbackKey.targetIP != "172.16.10.253" || callbackKey.targetPort != 3129 ||
+		callbackHint.Domain != hint.Domain {
+		t.Fatalf("callback = %+v %+v", callbackKey, callbackHint)
+	}
+}

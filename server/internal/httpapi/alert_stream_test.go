@@ -1,0 +1,156 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	v1 "github.com/gtese/argus/contracts/v1"
+	"github.com/gtese/argus/server/internal/store"
+)
+
+func TestAlertStreamReturnsRawEventsWithProxyDomainLinkage(t *testing.T) {
+	env := newTestEnv(t)
+	sourceID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "source-132", "172.16.50.132")
+	gatewayID, _ := enrollGatewayForTest(t, env, store.DeviceRoleGateway, "squid-253", "172.16.10.253")
+	now := env.now
+	network := func(id string, sequence uint64, at time.Time, domain string) v1.Event {
+		return v1.Event{
+			ID: id, SchemaVersion: v1.SchemaVersion, DeviceID: sourceID,
+			Sequence: sequence, CollectedAt: at, ClockTrust: v1.ClockTrustReliable,
+			Kind: v1.EventKindNetworkConnect, Host: v1.Host{Hostname: "source-132", IP: "172.16.50.132"},
+			Actor:   &v1.Actor{UID: 1423602105, Username: "wangxinyao", AccountSource: "ad"},
+			Process: &v1.Process{PID: 2358969, Executable: "/home/wangxinyao/.local/opt/antigravity/agy"},
+			Flow: &v1.Flow{
+				SourceIP: "172.16.50.132", DestinationIP: "172.16.10.253", DestinationPort: 3129,
+				Protocol: "tcp", Domain: domain, DomainSource: "proxy_connect",
+				DomainVisibility: v1.VisibilityKnown, ViaProxy: true,
+			},
+			Attributes: map[string]string{"source": "ebpf_connect", "domain_enrichment": "proxy_connect"},
+		}
+	}
+	known := network("0190f5be-6c00-7000-8000-000000010001", 1, now.Add(-2*time.Second), "daily-cloudcode-pa.googleapis.com")
+	unknown := network("0190f5be-6c00-7000-8000-000000010002", 2, now.Add(-time.Second), "")
+	unknown.Flow.DomainSource = ""
+	unknown.Flow.DomainVisibility = v1.VisibilityUnknown
+	rdp := v1.Event{
+		ID: "0190f5be-6c00-7000-8000-000000010003", SchemaVersion: v1.SchemaVersion,
+		DeviceID: sourceID, Sequence: 3, CollectedAt: now, ClockTrust: v1.ClockTrustReliable,
+		Kind: v1.EventKindRemoteEgress, Host: v1.Host{Hostname: "source-132", IP: "172.16.50.132"},
+		Actor:   &v1.Actor{UID: 1423602105, Username: "wangxinyao", AccountSource: "ad"},
+		Process: &v1.Process{PID: 128042, Executable: "/usr/sbin/xrdp-chansrv"},
+		Attributes: map[string]string{
+			"file_transfer_confirmed": "true", "transfer_process": "xrdp-chansrv",
+			"protocol": "rdp", "transfer_direction": "server_to_client",
+			"file_name": "source.zip", "source_path": "/home/wangxinyao/source.zip",
+			"remote_ip": "172.16.10.253", "remote_port": "62534", "remote_computer": "tri-mac-006",
+		},
+	}
+	events := []v1.Event{known, unknown, rdp}
+	hash, err := v1.ChainHash("", events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptBatch(t.Context(), sourceID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000010101",
+		DeviceID: sourceID, BatchHash: hash, Signature: "test", Events: events,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	summary := v1.GatewaySummary{
+		ID: "0190f5be-6c00-7000-8000-000000020001", CollectedAt: now,
+		SourceIP: "172.16.50.132", DestinationDomain: "play.googleapis.com",
+		DestinationPort: 443, Protocol: "tcp", Action: v1.GatewayActionBlocked,
+	}
+	gatewayHash, err := v1.GatewayChainHash("", []v1.GatewaySummary{summary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptGatewayBatch(t.Context(), gatewayID, v1.GatewayBatch{
+		SchemaVersion: v1.GatewaySchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000020101",
+		GatewayID: gatewayID, BatchHash: gatewayHash, Signature: "test",
+		Summaries: []v1.GatewaySummary{summary},
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	cookie := env.login(t)
+	resp := perform(t, env.admin, http.MethodGet, "/api/v1/alerts/stream?limit=200", nil,
+		map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alert stream status = %d", resp.StatusCode)
+	}
+	var body struct {
+		Items []alertStreamItem `json:"items"`
+		Count int               `json:"count"`
+		Limit int               `json:"limit"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Count != 3 || body.Limit != 200 || len(body.Items) != 3 {
+		t.Fatalf("stream body = %#v", body)
+	}
+	if body.Items[0].Kind != "remote_session_egress" || body.Items[0].Severity != "high" ||
+		body.Items[0].Evidence["file_name"] != "source.zip" {
+		t.Fatalf("RDP stream item = %#v", body.Items[0])
+	}
+	if body.Items[1].DestinationDomain != "" ||
+		body.Items[1].Evidence["decision_basis"] != "observed_only" ||
+		body.Items[1].Evidence["gateway_correlation"] != "source_ip_time_only" {
+		t.Fatalf("unresolved proxy stream item = %#v", body.Items[1])
+	}
+	domains, ok := body.Items[1].Evidence["proxy_domains"].([]any)
+	if !ok || len(domains) != 1 || domains[0] != "play.googleapis.com" {
+		t.Fatalf("gateway correlated domains = %#v", body.Items[1].Evidence["proxy_domains"])
+	}
+	if body.Items[2].DestinationDomain != "daily-cloudcode-pa.googleapis.com" ||
+		body.Items[2].Severity != "medium" ||
+		body.Items[2].Evidence["decision_basis"] != "observed_only" {
+		t.Fatalf("resolved proxy stream item = %#v", body.Items[2])
+	}
+}
+
+func TestAlertStreamCapsAt200NewestItems(t *testing.T) {
+	env := newTestEnv(t)
+	deviceID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "source", "172.16.50.135")
+	events := make([]v1.Event, 0, 205)
+	for index := 0; index < 205; index++ {
+		events = append(events, v1.Event{
+			ID:            fmt.Sprintf("0190f5be-6c00-7000-8000-%012d", index+1),
+			SchemaVersion: v1.SchemaVersion, DeviceID: deviceID, Sequence: uint64(index + 1),
+			CollectedAt: env.now.Add(time.Duration(index) * time.Millisecond),
+			ClockTrust:  v1.ClockTrustReliable, Kind: v1.EventKindClientDegraded,
+			Host:       v1.Host{Hostname: "source", IP: "172.16.50.135"},
+			Attributes: map[string]string{"reasons": fmt.Sprintf("test-%d", index)},
+		})
+	}
+	hash, err := v1.ChainHash("", events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptBatch(t.Context(), deviceID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000030101",
+		DeviceID: deviceID, BatchHash: hash, Signature: "test", Events: events,
+	}, env.now); err != nil {
+		t.Fatal(err)
+	}
+	cookie := env.login(t)
+	resp := perform(t, env.admin, http.MethodGet, "/api/v1/alerts/stream?limit=999", nil,
+		map[string]string{"Cookie": cookie})
+	var body struct {
+		Items []alertStreamItem `json:"items"`
+		Count int               `json:"count"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Count != 200 || len(body.Items) != 200 {
+		t.Fatalf("stream count = %d len=%d, want 200", body.Count, len(body.Items))
+	}
+	if body.Items[0].Evidence["reasons"] != "test-204" || body.Items[199].Evidence["reasons"] != "test-5" {
+		t.Fatalf("stream order = first %v last %v", body.Items[0].Evidence["reasons"], body.Items[199].Evidence["reasons"])
+	}
+}

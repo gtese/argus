@@ -1,0 +1,245 @@
+package httpapi
+
+import (
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	v1 "github.com/gtese/argus/contracts/v1"
+	"github.com/gtese/argus/server/internal/store"
+)
+
+const alertStreamLimit = 200
+
+type alertStreamItem struct {
+	ID                string         `json:"id"`
+	Kind              string         `json:"kind"`
+	Category          string         `json:"category"`
+	Severity          string         `json:"severity"`
+	Title             string         `json:"title"`
+	Message           string         `json:"message"`
+	DeviceID          string         `json:"device_id"`
+	Hostname          string         `json:"hostname"`
+	Actor             string         `json:"actor"`
+	Process           string         `json:"process"`
+	ProgramName       string         `json:"program_name,omitempty"`
+	DestinationIP     string         `json:"destination_ip,omitempty"`
+	DestinationDomain string         `json:"destination_domain,omitempty"`
+	DestinationPort   int            `json:"destination_port,omitempty"`
+	Protocol          string         `json:"protocol,omitempty"`
+	CollectedAt       time.Time      `json:"collected_at"`
+	ReceivedAt        time.Time      `json:"received_at"`
+	Evidence          map[string]any `json:"evidence,omitempty"`
+}
+
+func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
+	records, _, err := s.Store.ListEventsPage(r.Context(), store.EventQuery{
+		Scope: "security", Limit: 500,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load alert stream")
+		return
+	}
+	var gatewaySummaries []store.GatewaySummaryRecord
+	for _, record := range records {
+		if record.Event.Kind == v1.EventKindNetworkConnect && record.Event.Flow != nil &&
+			record.Event.Flow.ViaProxy && record.Event.Flow.Domain == "" {
+			gatewaySummaries, _ = s.Store.ListGatewaySummaries(r.Context(), store.GatewaySummaryQuery{Limit: 200})
+			break
+		}
+	}
+	items := make([]alertStreamItem, 0, alertStreamLimit)
+	for _, record := range records {
+		item, ok := s.streamItem(record, gatewaySummaries)
+		if !ok {
+			continue
+		}
+		items = append(items, item)
+		if len(items) == alertStreamLimit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "count": len(items), "limit": alertStreamLimit,
+		"generated_at": s.Now().UTC(),
+	})
+}
+
+func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySummaryRecord) (alertStreamItem, bool) {
+	event := record.Event
+	actor, process := "", ""
+	if event.Actor != nil {
+		actor = event.Actor.Username
+	}
+	if event.Process != nil {
+		process = event.Process.Executable
+	}
+	program := ""
+	if process != "" {
+		program = filepath.Base(process)
+	}
+	if event.Attributes != nil && event.Attributes["program_name"] != "" {
+		program = event.Attributes["program_name"]
+	}
+	item := alertStreamItem{
+		ID: event.ID, DeviceID: event.DeviceID, Hostname: event.Host.Hostname,
+		Actor: actor, Process: process, ProgramName: program,
+		CollectedAt: event.CollectedAt, ReceivedAt: record.ReceivedAt,
+		Evidence: make(map[string]any),
+	}
+	if event.Flow != nil {
+		item.DestinationIP = event.Flow.DestinationIP
+		item.DestinationDomain = event.Flow.Domain
+		item.DestinationPort = int(event.Flow.DestinationPort)
+		item.Protocol = event.Flow.Protocol
+	}
+	switch event.Kind {
+	case v1.EventKindNetworkConnect:
+		if record.Classification != "external" && event.Flow != nil && !event.Flow.ViaProxy {
+			return alertStreamItem{}, false
+		}
+		item.Kind, item.Category = "external_destination", "egress"
+		item.Severity = "high"
+		item.Title = "External destination observed"
+		item.Message = fmt.Sprintf("%s:%d accessed by %s", firstNonEmpty(item.DestinationDomain, item.DestinationIP), item.DestinationPort, firstNonEmpty(program, "process"))
+		item.Evidence["decision_basis"] = "observed_only"
+		if event.Flow != nil && event.Flow.ViaProxy {
+			item.Severity = "medium"
+			item.Evidence["proxy_transport"] = true
+			item.Evidence["domain_source"] = event.Flow.DomainSource
+			if item.DestinationDomain != "" {
+				item.Title = "External domain observed through proxy"
+				item.Message = fmt.Sprintf("%s via %s through proxy %s:%d", item.DestinationDomain, firstNonEmpty(program, "process"), item.DestinationIP, item.DestinationPort)
+			} else {
+				item.Title = "Proxy connection observed; final domain unresolved"
+				item.Message = fmt.Sprintf("%s connected to proxy %s:%d; waiting for CONNECT/SNI evidence", firstNonEmpty(program, "process"), item.DestinationIP, item.DestinationPort)
+				if domains := gatewayDomainsNear(event, gateways); len(domains) > 0 {
+					item.Evidence["proxy_domains"] = domains
+					item.Evidence["gateway_correlation"] = "source_ip_time_only"
+					item.Message += " · gateway observed " + strings.Join(domains, ", ")
+				}
+			}
+		}
+	case v1.EventKindContentMatch:
+		if event.Content == nil {
+			return alertStreamItem{}, false
+		}
+		item.Kind, item.Category = "content_match", "content"
+		item.Severity = streamContentSeverity(event.Content.ContentType)
+		item.Title = "Sensitive outbound content detected"
+		item.Message = fmt.Sprintf("%s matched by %s in %s", event.Content.ContentType, firstNonEmpty(program, "process"), firstNonEmpty(item.DestinationDomain, item.DestinationIP))
+		item.Evidence["content_type"] = event.Content.ContentType
+		item.Evidence["rule_ids"] = event.Content.RuleIDs
+		item.Evidence["match_count"] = event.Content.MatchCount
+		item.Evidence["masked_hash"] = event.Content.MaskedHash
+		item.Evidence["content_visibility"] = string(event.Content.Visibility)
+	case v1.EventKindRemoteEgress:
+		if event.Attributes["file_transfer_confirmed"] != "true" {
+			return alertStreamItem{}, false
+		}
+		item.Kind, item.Category, item.Severity = "remote_session_egress", "remote_session", "high"
+		if event.Attributes["protocol"] == "rdp" {
+			item.Title = "File transfer returned through remote RDP session"
+			item.Message = fmt.Sprintf("Server returned %s to %s during an RDP transfer confirmed by xrdp-chansrv", event.Attributes["file_name"], firstNonEmpty(event.Attributes["remote_computer"], event.Attributes["remote_ip"]))
+		} else {
+			item.Title = "File transfer returned through remote SSH session"
+			item.Message = fmt.Sprintf("%s transfer confirmed by %s", firstNonEmpty(event.Attributes["protocol"], "remote"), event.Attributes["transfer_process"])
+		}
+		for key, value := range event.Attributes {
+			item.Evidence[key] = value
+		}
+	case v1.EventKindBrowserNavigate:
+		if record.Classification != "external" {
+			return alertStreamItem{}, false
+		}
+		item.Kind, item.Category, item.Severity = "browser_external_navigation", "egress", "medium"
+		item.Title = "External browser navigation observed"
+		url := ""
+		if event.Flow != nil {
+			url = event.Flow.URL
+		}
+		item.Message = firstNonEmpty(item.DestinationDomain, url, "External page opened")
+		if event.Flow != nil {
+			item.Evidence["url"] = event.Flow.URL
+			item.Evidence["content_visibility"] = string(event.Flow.URLVisibility)
+		}
+	case v1.EventKindClientDegraded:
+		item.Kind, item.Category, item.Severity = "client_degraded", "client", "medium"
+		item.Title = "Client collection coverage degraded"
+		item.Message = firstNonEmpty(event.Attributes["reasons"], "One or more collectors are unavailable")
+		for key, value := range event.Attributes {
+			item.Evidence[key] = value
+		}
+	default:
+		return alertStreamItem{}, false
+	}
+	item.Evidence["event_id"] = event.ID
+	item.Evidence["collected_at"] = event.CollectedAt.UTC().Format(time.RFC3339Nano)
+	if event.Flow != nil {
+		item.Evidence["destination_ip"] = event.Flow.DestinationIP
+		item.Evidence["destination_domain"] = event.Flow.Domain
+		item.Evidence["destination_port"] = event.Flow.DestinationPort
+		item.Evidence["protocol"] = event.Flow.Protocol
+	}
+	return item, true
+}
+
+func gatewayDomainsNear(event v1.Event, summaries []store.GatewaySummaryRecord) []string {
+	type candidate struct {
+		domain string
+		delta  time.Duration
+	}
+	var candidates []candidate
+	for _, summary := range summaries {
+		if summary.SourceDeviceID != event.DeviceID || summary.DestinationDomain == "" {
+			continue
+		}
+		delta := summary.CollectedAt.Sub(event.CollectedAt)
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta <= 4*time.Second {
+			candidates = append(candidates, candidate{domain: summary.DestinationDomain, delta: delta})
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].delta == candidates[j].delta {
+			return candidates[i].domain < candidates[j].domain
+		}
+		return candidates[i].delta < candidates[j].delta
+	})
+	seen := make(map[string]struct{})
+	domains := make([]string, 0, 4)
+	for _, item := range candidates {
+		if _, exists := seen[item.domain]; exists {
+			continue
+		}
+		seen[item.domain] = struct{}{}
+		domains = append(domains, item.domain)
+		if len(domains) == 4 {
+			break
+		}
+	}
+	return domains
+}
+
+func streamContentSeverity(contentType string) string {
+	switch strings.ToLower(contentType) {
+	case "credential", "credentials", "password", "api_key", "token", "private_key":
+		return "critical"
+	default:
+		return "high"
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}

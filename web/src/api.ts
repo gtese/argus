@@ -6,6 +6,7 @@ import type {
   AlertListResponse,
   AlertQuery,
   AlertStatus,
+  AlertStreamResponse,
   ArchiveSegment,
   ArchiveVerification,
   Device,
@@ -254,6 +255,9 @@ export const api = {
       `/api/v1/alerts?${query.toString()}`
     );
   },
+
+  alertStream: (limit = 200) =>
+    request<AlertStreamResponse>(`/api/v1/alerts/stream?limit=${limit}`),
 
   acknowledgeAlert: (id: string) =>
     request<AlertRecord | void>(

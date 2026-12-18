@@ -8,7 +8,8 @@ import {
 import type { ReactNode } from "react";
 import { ApiError, api } from "./api";
 import { AccountDirectoryPage } from "./AccountDirectory";
-import { AlertsPage, WhitelistPage } from "./Operations";
+import { WhitelistPage } from "./Operations";
+import { AlertStreamPage } from "./AlertStream";
 import { ProcessWhitelistPage } from "./ProcessWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
 import { DiscoveryPage } from "./Discovery";
@@ -514,7 +515,7 @@ function Console({
         ) : page === "content" ? (
           <ContentFindingsPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "alerts" ? (
-          <AlertsPage devices={devices} onSignedOut={onSignedOut} />
+          <AlertStreamPage onSignedOut={onSignedOut} />
         ) : page === "fingerprints" ? (
           <FingerprintsPage onSignedOut={onSignedOut} />
         ) : page === "retention" ? (

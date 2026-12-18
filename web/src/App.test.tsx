@@ -398,45 +398,40 @@ describe("Argus administrator console", () => {
     );
   });
 
-  it("filters alerts, opens evidence, and acknowledges then closes an alert", async () => {
+  it("streams the newest 200 raw alerts without aggregated occurrence cards", async () => {
     const fetchMock = vi.mocked(fetch);
-    const alerts = [
+    const items = [
       {
-        id: "alert-001",
-        status: "open",
-        kind: "destination.external",
-        title: "检测到外部目的地连接",
-        message: "curl 连接 203.0.113.9:443",
+        id: "event-proxy-001",
+        kind: "external_destination",
+        category: "egress",
+        severity: "medium",
+        title: "External domain observed through proxy",
+        message: "daily-cloudcode-pa.googleapis.com via agy through proxy 172.16.10.253:3129",
         device_id: "device-001",
-        actor: "user",
-        process: "/usr/bin/curl",
-        program_name: "curl",
-        destination_ip: "203.0.113.9",
-        destination_domain: "unknown.example",
-        destination_port: 443,
-        url: "https://unknown.example/report?token=%5BREDACTED%5D&file=42",
-        url_source: "browser_extension",
-        browser: "firefox",
-        occurrence_count: 3,
-        created_at: new Date().toISOString(),
-        last_seen_at: new Date().toISOString(),
-        last_event_id: "event-network-001"
+        hostname: "trivm132.tri.local",
+        actor: "wangxinyao",
+        process: "/home/wangxinyao/.local/opt/antigravity/agy",
+        program_name: "agy",
+        destination_ip: "172.16.10.253",
+        destination_domain: "daily-cloudcode-pa.googleapis.com",
+        destination_port: 3129,
+        protocol: "tcp",
+        collected_at: new Date().toISOString(),
+        received_at: new Date().toISOString(),
+        evidence: {
+          decision_basis: "observed_only",
+          proxy_transport: true,
+          domain_source: "proxy_connect"
+        }
       }
     ];
-    fetchMock.mockImplementation((input, init) => {
+    fetchMock.mockImplementation((input) => {
       const url = String(input);
       if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
       if (url === "/api/v1/devices" || url.startsWith("/api/v1/events")) return jsonResponse([]);
-      if (url.startsWith("/api/v1/alerts?") && (!init?.method || init.method === "GET")) {
-        return jsonResponse({ alerts: alerts.map((alert) => ({ ...alert })) });
-      }
-      if (url === "/api/v1/alerts/alert-001/ack" && init?.method === "POST") {
-        alerts[0].status = "acknowledged";
-        return jsonResponse(alerts[0]);
-      }
-      if (url === "/api/v1/alerts/alert-001/close" && init?.method === "POST") {
-        alerts[0].status = "closed";
-        return jsonResponse(alerts[0]);
+      if (url === "/api/v1/alerts/stream?limit=200") {
+        return jsonResponse({ items, count: 1, limit: 200, generated_at: new Date().toISOString() });
       }
       return jsonResponse({}, 404);
     });
@@ -446,67 +441,18 @@ describe("Argus administrator console", () => {
     await screen.findByRole("heading", { name: "运行态势总览" });
     await user.click(screen.getByRole("button", { name: "告警中心" }));
 
-    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
-    expect(screen.getByText("次数：3")).toBeInTheDocument();
-    expect(screen.getByText("程序：curl")).toBeInTheDocument();
-    expect(screen.getByText("端口：443")).toBeInTheDocument();
-    expect(screen.getByText("浏览器：firefox")).toBeInTheDocument();
-    expect(screen.getByText("https://unknown.example/report?token=%5BREDACTED%5D&file=42")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "安全告警流水" })).toBeInTheDocument();
+    expect(screen.getByText("daily-cloudcode-pa.googleapis.com")).toBeInTheDocument();
+    expect(screen.getByText("连接观测 · 非放行结果")).toBeInTheDocument();
+    expect(screen.queryByText(/次数：/)).not.toBeInTheDocument();
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/alerts?status=all&limit=200",
+        "/api/v1/alerts/stream?limit=200",
         expect.objectContaining({ credentials: "include" })
       )
     );
-    await user.click(screen.getByRole("button", { name: "未处理" }));
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/alerts?status=open&limit=200",
-        expect.objectContaining({ credentials: "include" })
-      )
-    );
-    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "查看证据" }));
-    const drawer = screen.getByRole("dialog", { name: "告警证据" });
-    expect(within(drawer).getByText(/"destination_ip": "203\.0\.113\.9"/)).toBeInTheDocument();
-    await user.click(within(drawer).getByRole("button", { name: "关闭证据" }));
-
-    await user.click(screen.getByRole("button", { name: "确认告警" }));
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/alerts/alert-001/ack",
-        expect.objectContaining({ method: "POST", credentials: "include" })
-      )
-    );
-    await waitFor(() =>
-      expect(screen.queryByText("检测到外部目的地连接")).not.toBeInTheDocument()
-    );
-    await user.click(screen.getByRole("button", { name: "已确认" }));
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/alerts?status=acknowledged&limit=200",
-        expect.objectContaining({ credentials: "include" })
-      )
-    );
-    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
-    const article = screen.getByText("检测到外部目的地连接").closest("article");
-    expect(article).not.toBeNull();
-    expect(within(article as HTMLElement).getByText("已确认")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "关闭告警" }));
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/alerts/alert-001/close",
-        expect.objectContaining({ method: "POST", credentials: "include" })
-      )
-    );
-    await waitFor(() =>
-      expect(screen.queryByText("检测到外部目的地连接")).not.toBeInTheDocument()
-    );
-    await user.click(screen.getByRole("button", { name: "已关闭" }));
-    expect(await screen.findByText("检测到外部目的地连接")).toBeInTheDocument();
-    const closedArticle = screen.getByText("检测到外部目的地连接").closest("article");
-    expect(closedArticle).not.toBeNull();
-    expect(within(closedArticle as HTMLElement).getByText("已关闭")).toBeInTheDocument();
+    await user.click(screen.getByText("daily-cloudcode-pa.googleapis.com").closest(".alert-stream-row") as HTMLElement);
+    const detail = screen.getByLabelText("当前告警详细证据");
+    expect(within(detail).getByText("连接观测，不是放行结果")).toBeInTheDocument();
   });
 });

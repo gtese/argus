@@ -521,36 +521,9 @@ func (c *LinuxCollector) pollNetwork(ctx interface{ Done() <-chan struct{} }, no
 		if !existed {
 			existing = flowState{firstSeen: now, proc: item.proc, socket: item.socket}
 			if !first || c.opts.EmitInitial {
-				domain, domainSource := domainFromArgs(item.proc.process.Args, item.proc.process.Executable)
-				if hinted, ok := c.hints.lookup(item.socket, now); ok {
-					domain, domainSource = hinted.Domain, hinted.Source
-				}
-				visibility := v1.VisibilityUnknown
-				if domain != "" {
-					visibility = v1.VisibilityKnown
-				}
-				viaProxy := c.opts.ProxyIP != "" && item.socket.remote.String() == c.opts.ProxyIP
-				records = append(records, Record{
-					ObservedAt: now,
-					Kind:       v1.EventKindNetworkConnect,
-					Actor:      cloneActor(item.proc.actor),
-					Process:    cloneProcess(item.proc.process),
-					Flow: &v1.Flow{
-						SourceIP:         item.socket.local.String(),
-						SourcePort:       item.socket.lport,
-						DestinationIP:    item.socket.remote.String(),
-						DestinationPort:  item.socket.rport,
-						Protocol:         item.socket.protocol,
-						Domain:           domain,
-						DomainSource:     domainSource,
-						DomainVisibility: visibility,
-						ViaProxy:         viaProxy,
-					},
-					Attributes: map[string]string{
-						"socket_state": item.socket.state,
-						"source":       "proc_net_fallback",
-					},
-				})
+				record := c.networkRecord(item, now, "proc_net_fallback")
+				record.Attributes["socket_state"] = item.socket.state
+				c.processNetworkRecord(record, item.socket, now, &records)
 			}
 		}
 		current[key] = existing

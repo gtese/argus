@@ -835,7 +835,21 @@ func newExternalAlert(id, key string, event v1.Event, actor, process string, now
 		LastEventID: event.ID, CreatedAt: now, UpdatedAt: now,
 	}
 	populateNetworkAlertDetails(&alert, event)
-	alert.Message = alertDestinationDisplay(alert.DestinationIP, alert.DestinationDomain, alert.DestinationPort)
+	if event.Flow.ViaProxy {
+		alert.Evidence["decision_basis"] = "observed_only"
+		alert.Evidence["proxy_transport"] = true
+		alert.Evidence["domain_source"] = event.Flow.DomainSource
+		alert.Severity = "medium"
+		if alert.DestinationDomain != "" {
+			alert.Title = "External domain observed through proxy"
+			alert.Message = fmt.Sprintf("%s via %s (proxy %s:%d)", alert.DestinationDomain, alert.ProgramName, alert.DestinationIP, alert.DestinationPort)
+		} else {
+			alert.Title = "Proxy connection observed; final domain unresolved"
+			alert.Message = fmt.Sprintf("Connected to proxy %s:%d; no CONNECT or SNI domain was observed", alert.DestinationIP, alert.DestinationPort)
+		}
+	} else {
+		alert.Message = alertDestinationDisplay(alert.DestinationIP, alert.DestinationDomain, alert.DestinationPort)
+	}
 	if alert.ProgramName != "" {
 		if alert.Message != "" {
 			alert.Message += " · " + alert.ProgramName

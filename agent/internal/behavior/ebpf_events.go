@@ -105,7 +105,8 @@ func (c *LinuxCollector) networkRecordsForProcess(info procInfo, now time.Time) 
 			continue
 		}
 		c.flows[key] = flowState{firstSeen: now, proc: item.proc, socket: item.socket}
-		records = append(records, c.networkRecord(item, now, "ebpf_connect"))
+		record := c.networkRecord(item, now, "ebpf_connect")
+		c.processNetworkRecord(record, item.socket, now, &records)
 	}
 	return records
 }

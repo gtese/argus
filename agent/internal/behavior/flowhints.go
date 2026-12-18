@@ -32,6 +32,7 @@ type flowHintCache struct {
 	byIP    map[string]domainHint
 	order   []flowHintKey
 	ipOrder []string
+	onHint  func(flowHintKey, domainHint)
 }
 
 func newFlowHintCache(max int, ttl time.Duration) *flowHintCache {
@@ -89,6 +90,7 @@ func (c *flowHintCache) observePacket(packet []byte, now time.Time) {
 	if ip[0]>>4 != 4 || ihl < 20 || len(ip) < ihl {
 		return
 	}
+	src := netip.AddrFrom4([4]byte{ip[12], ip[13], ip[14], ip[15]}).String()
 	dst := netip.AddrFrom4([4]byte{ip[16], ip[17], ip[18], ip[19]}).String()
 	payload := ip[ihl:]
 	switch ip[9] {
@@ -115,7 +117,10 @@ func (c *flowHintCache) observePacket(packet []byte, now time.Time) {
 		body := payload[dataOffset:]
 		domain, source := parseDomainProtocol(dport, body)
 		if domain != "" {
-			c.putFlow(flowHintKey{source, sport, dst, dport, "tcp"}, domainHint{domain, source, now.Add(c.ttl)})
+			c.putFlow(
+				flowHintKey{src, sport, dst, dport, "tcp"},
+				domainHint{domain, source, now.Add(c.ttl)},
+			)
 		}
 	}
 }
@@ -312,7 +317,6 @@ func dnsName(data []byte, start int) (string, int, bool) {
 
 func (c *flowHintCache) putFlow(key flowHintKey, hint domainHint) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if _, exists := c.byFlow[key]; !exists {
 		c.order = append(c.order, key)
 	}
@@ -321,6 +325,11 @@ func (c *flowHintCache) putFlow(key flowHintKey, hint domainHint) {
 		oldest := c.order[0]
 		c.order = c.order[1:]
 		delete(c.byFlow, oldest)
+	}
+	callback := c.onHint
+	c.mu.Unlock()
+	if callback != nil {
+		callback(key, hint)
 	}
 }
 

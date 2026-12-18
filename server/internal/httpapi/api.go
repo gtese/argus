@@ -94,6 +94,7 @@ func NewAdminHandler(service Service) http.Handler {
 	mux.HandleFunc("POST /api/v1/process-whitelist", s.requireSession(s.createProcessWhitelistEntry))
 	mux.HandleFunc("DELETE /api/v1/process-whitelist/{id}", s.requireSession(s.deleteProcessWhitelistEntry))
 	mux.HandleFunc("GET /api/v1/alerts", s.requireSession(s.listAlerts))
+	mux.HandleFunc("GET /api/v1/alerts/stream", s.requireSession(s.alertStream))
 	mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.requireSession(s.acknowledgeAlert))
 	mux.HandleFunc("POST /api/v1/alerts/{id}/close", s.requireSession(s.closeAlert))
 	mux.HandleFunc("GET /api/v1/fingerprints", s.requireSession(s.listFingerprintBundles))
