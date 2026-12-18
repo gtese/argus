@@ -141,6 +141,18 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 				item.Title = "Proxy connection observed; final domain unresolved"
 				item.Message = fmt.Sprintf("%s connected to proxy %s:%d; waiting for CONNECT/SNI evidence", firstNonEmpty(program, "process"), item.DestinationIP, item.DestinationPort)
 				if domains := gatewayDomainsNear(event, gateways); len(domains) > 0 {
+					externalDomains := make([]string, 0, len(domains))
+					for _, domain := range domains {
+						if store.ClassifyDestination(&v1.Flow{
+							ViaProxy: true, Domain: domain,
+						}, destinationRules) != "internal" {
+							externalDomains = append(externalDomains, domain)
+						}
+					}
+					if len(externalDomains) == 0 {
+						return alertStreamItem{}, false
+					}
+					domains = externalDomains
 					item.Evidence["proxy_domains"] = domains
 					item.Evidence["gateway_correlation"] = "source_ip_time_only"
 					item.Message += " · gateway observed " + strings.Join(domains, ", ")

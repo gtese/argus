@@ -145,7 +145,7 @@ func TestAlertStreamReturnsRawEventsWithProxyDomainLinkage(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Count != 2 {
+	if body.Count != 1 || len(body.Items) != 1 || body.Items[0].Kind != "remote_session_egress" {
 		t.Fatalf("whitelisted proxy domain still displayed: %#v", body)
 	}
 	for _, item := range body.Items {
