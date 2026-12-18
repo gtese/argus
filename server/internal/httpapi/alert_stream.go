@@ -46,7 +46,7 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 	var gatewaySummaries []store.GatewaySummaryRecord
 	for _, record := range records {
 		if record.Event.Kind == v1.EventKindNetworkConnect && record.Event.Flow != nil &&
-			record.Event.Flow.ViaProxy && record.Event.Flow.Domain == "" {
+			record.Event.Flow.ViaProxy {
 			gatewaySummaries, _ = s.Store.ListGatewaySummaries(r.Context(), store.GatewaySummaryQuery{Limit: 200})
 			break
 		}
@@ -113,6 +113,11 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 			if item.DestinationDomain != "" {
 				item.Title = "External domain observed through proxy"
 				item.Message = fmt.Sprintf("%s via %s through proxy %s:%d", item.DestinationDomain, firstNonEmpty(program, "process"), item.DestinationIP, item.DestinationPort)
+				if action := gatewayActionNear(event, item.DestinationDomain, gateways); action != "" {
+					item.Evidence["gateway_action"] = action
+					item.Evidence["gateway_correlation"] = "source_ip_time_domain"
+					item.Message += " · gateway " + action
+				}
 			} else {
 				item.Title = "Proxy connection observed; final domain unresolved"
 				item.Message = fmt.Sprintf("%s connected to proxy %s:%d; waiting for CONNECT/SNI evidence", firstNonEmpty(program, "process"), item.DestinationIP, item.DestinationPort)
@@ -214,6 +219,9 @@ func gatewayDomainsNear(event v1.Event, summaries []store.GatewaySummaryRecord) 
 	seen := make(map[string]struct{})
 	domains := make([]string, 0, 4)
 	for _, item := range candidates {
+		if len(domains) > 0 && item.delta != candidates[0].delta {
+			break
+		}
 		if _, exists := seen[item.domain]; exists {
 			continue
 		}
@@ -224,6 +232,28 @@ func gatewayDomainsNear(event v1.Event, summaries []store.GatewaySummaryRecord) 
 		}
 	}
 	return domains
+}
+
+func gatewayActionNear(event v1.Event, domain string, summaries []store.GatewaySummaryRecord) string {
+	var best *store.GatewaySummaryRecord
+	var bestDelta time.Duration
+	for index := range summaries {
+		summary := &summaries[index]
+		if summary.SourceDeviceID != event.DeviceID || summary.DestinationDomain != domain {
+			continue
+		}
+		delta := summary.CollectedAt.Sub(event.CollectedAt)
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta <= 4*time.Second && (best == nil || delta < bestDelta) {
+			best, bestDelta = summary, delta
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.Action
 }
 
 func streamContentSeverity(contentType string) string {

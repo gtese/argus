@@ -59,19 +59,25 @@ func TestAlertStreamReturnsRawEventsWithProxyDomainLinkage(t *testing.T) {
 	}, now); err != nil {
 		t.Fatal(err)
 	}
-	summary := v1.GatewaySummary{
-		ID: "0190f5be-6c00-7000-8000-000000020001", CollectedAt: now,
+	dailySummary := v1.GatewaySummary{
+		ID: "0190f5be-6c00-7000-8000-000000020001", CollectedAt: now.Add(-2 * time.Second),
+		SourceIP: "172.16.50.132", DestinationDomain: "daily-cloudcode-pa.googleapis.com",
+		DestinationPort: 443, Protocol: "tcp", Action: v1.GatewayActionAllowed,
+	}
+	playSummary := v1.GatewaySummary{
+		ID: "0190f5be-6c00-7000-8000-000000020002", CollectedAt: now.Add(-time.Second),
 		SourceIP: "172.16.50.132", DestinationDomain: "play.googleapis.com",
 		DestinationPort: 443, Protocol: "tcp", Action: v1.GatewayActionBlocked,
 	}
-	gatewayHash, err := v1.GatewayChainHash("", []v1.GatewaySummary{summary})
+	summaries := []v1.GatewaySummary{dailySummary, playSummary}
+	gatewayHash, err := v1.GatewayChainHash("", summaries)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.store.AcceptGatewayBatch(t.Context(), gatewayID, v1.GatewayBatch{
 		SchemaVersion: v1.GatewaySchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000020101",
 		GatewayID: gatewayID, BatchHash: gatewayHash, Signature: "test",
-		Summaries: []v1.GatewaySummary{summary},
+		Summaries: summaries,
 	}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +114,9 @@ func TestAlertStreamReturnsRawEventsWithProxyDomainLinkage(t *testing.T) {
 	}
 	if body.Items[2].DestinationDomain != "daily-cloudcode-pa.googleapis.com" ||
 		body.Items[2].Severity != "medium" ||
-		body.Items[2].Evidence["decision_basis"] != "observed_only" {
+		body.Items[2].Evidence["decision_basis"] != "observed_only" ||
+		body.Items[2].Evidence["gateway_action"] != "allowed" ||
+		body.Items[2].Evidence["gateway_correlation"] != "source_ip_time_domain" {
 		t.Fatalf("resolved proxy stream item = %#v", body.Items[2])
 	}
 }

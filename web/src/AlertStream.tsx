@@ -60,6 +60,14 @@ function destinationLabel(item: AlertStreamItem) {
   return "—";
 }
 
+function evidenceNature(item: AlertStreamItem) {
+  const gatewayAction = String(item.evidence?.gateway_action || "");
+  if (gatewayAction === "allowed") return "连接观测 · 网关已放行";
+  if (gatewayAction === "blocked") return "连接观测 · 网关已拒绝";
+  if (item.evidence?.decision_basis === "observed_only") return "连接观测 · 非放行结果";
+  return item.protocol || item.kind;
+}
+
 export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
   const [items, setItems] = useState<AlertStreamItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -184,7 +192,6 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
           <div className="alert-stream-body">
             {visibleItems.map((item) => {
               const selectedRow = selectedID === item.id;
-              const observedOnly = item.evidence?.decision_basis === "observed_only";
               return (
                 <div
                   aria-expanded={selectedRow}
@@ -205,7 +212,7 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
                   </span>
                   <span title={destinationLabel(item)}>
                     {destinationLabel(item)}
-                    <small>{observedOnly ? "连接观测 · 非放行结果" : item.protocol || item.kind}</small>
+                    <small>{evidenceNature(item)}</small>
                   </span>
                   <span title={item.message}>{item.message}</span>
                 </div>
@@ -231,7 +238,16 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
             <div><dt>账号</dt><dd>{selected.actor || "—"}</dd></div>
             <div><dt>进程</dt><dd>{selected.process || selected.program_name || "—"}</dd></div>
             <div><dt>目标</dt><dd>{destinationLabel(selected)}</dd></div>
-            <div><dt>判定性质</dt><dd>{selected.evidence?.decision_basis === "observed_only" ? "连接观测，不是放行结果" : "已确认安全事件"}</dd></div>
+            <div>
+              <dt>判定性质</dt>
+              <dd>
+                {selected.evidence?.gateway_action
+                  ? `Agent 连接观测；网关按源 IP、时间和域名关联结果为${selected.evidence.gateway_action === "allowed" ? "放行" : "拒绝"}`
+                  : selected.evidence?.decision_basis === "observed_only"
+                    ? "连接观测，不是放行结果"
+                    : "已确认安全事件"}
+              </dd>
+            </div>
           </dl>
           <pre>{JSON.stringify(sanitizeEvidence(selected.evidence), null, 2)}</pre>
         </section>

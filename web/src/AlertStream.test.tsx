@@ -62,7 +62,9 @@ const stream = {
       evidence: {
         decision_basis: "observed_only",
         proxy_transport: true,
-        domain_source: "proxy_connect"
+        domain_source: "proxy_connect",
+        gateway_action: "allowed",
+        gateway_correlation: "source_ip_time_domain"
       }
     },
     {
@@ -107,11 +109,12 @@ describe("real-time security alert stream", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/alerts/stream?limit=200");
     expect(screen.getByText("daily-cloudcode-pa.googleapis.com")).toBeInTheDocument();
     expect(screen.getByText("play.googleapis.com · 网关同期")).toBeInTheDocument();
-    expect(screen.getAllByText("连接观测 · 非放行结果").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("连接观测 · 网关已放行")).toBeInTheDocument();
+    expect(screen.getByText("连接观测 · 非放行结果")).toBeInTheDocument();
     expect(screen.queryByText(/MUST-NOT-LEAK/)).not.toBeInTheDocument();
   });
 
-  it("expands an occurrence and distinguishes observation from allow decision", async () => {
+  it("expands an occurrence and distinguishes agent observation from gateway decision", async () => {
     vi.mocked(fetch).mockImplementation(() => Promise.resolve(response(stream)));
     const user = userEvent.setup();
     render(<AlertStreamPage onSignedOut={vi.fn()} />);
@@ -119,7 +122,7 @@ describe("real-time security alert stream", () => {
     await user.click(domain.closest(".alert-stream-row") as HTMLElement);
 
     const detail = screen.getByLabelText("当前告警详细证据");
-    expect(within(detail).getByText("连接观测，不是放行结果")).toBeInTheDocument();
+    expect(within(detail).getByText(/网关按源 IP、时间和域名关联结果为放行/)).toBeInTheDocument();
     expect(within(detail).getByText("daily-cloudcode-pa.googleapis.com")).toBeInTheDocument();
     expect(within(detail).getByText(/"domain_source": "proxy_connect"/)).toBeInTheDocument();
   });
