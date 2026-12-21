@@ -292,7 +292,7 @@ function Console({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [enrollmentOpen, setEnrollmentOpen] = useState(false);
   const [page, setPage] = useState<
-    "overview" | "egress" | "accounts" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "fingerprints" | "retention"
+    "overview" | "egress" | "accounts" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "remote-return" | "fingerprints" | "retention"
   >("overview");
   const [auditScope, setAuditScope] = useState<"security" | "operations" | "content">("security");
 
@@ -448,7 +448,10 @@ function Console({
             外发通道
           </button>
           <button aria-current={page === "alerts" ? "page" : undefined} className={page === "alerts" ? "active" : ""} onClick={() => setPage("alerts")} type="button">
-            告警中心
+            安全告警
+          </button>
+          <button aria-current={page === "remote-return" ? "page" : undefined} className={page === "remote-return" ? "active" : ""} onClick={() => setPage("remote-return")} type="button">
+            回传告警
           </button>
           <button aria-current={page === "content" ? "page" : undefined} className={page === "content" ? "active" : ""} onClick={() => setPage("content")} type="button">
             内容审计
@@ -516,6 +519,15 @@ function Console({
           <ContentFindingsPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "alerts" ? (
           <AlertStreamPage onSignedOut={onSignedOut} />
+        ) : page === "remote-return" ? (
+          <AlertStreamPage
+            category="remote_session"
+            emptyText="当前没有确认的远程文件回传事件。"
+            eyebrow="REMOTE RETURN FILE TRANSFER AUDIT"
+            heading="回传告警"
+            onSignedOut={onSignedOut}
+            subtitle="最新 200 条由 SSH、SFTP 或 RDP 协议证据确认的文件回传原始事件，按采集时间滚动刷新，不做会话聚合。"
+          />
         ) : page === "fingerprints" ? (
           <FingerprintsPage onSignedOut={onSignedOut} />
         ) : page === "retention" ? (

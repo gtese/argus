@@ -36,9 +36,11 @@ type alertStreamItem struct {
 }
 
 func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
-	records, _, err := s.Store.ListEventsPage(r.Context(), store.EventQuery{
-		Scope: "security", Limit: 500,
-	})
+	eventQuery := store.EventQuery{Scope: "security", Limit: 500}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("category")), "remote_session") {
+		eventQuery.Kind = string(v1.EventKindRemoteEgress)
+	}
+	records, _, err := s.Store.ListEventsPage(r.Context(), eventQuery)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load alert stream")
 		return
@@ -193,6 +195,9 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 			return alertStreamItem{}, false
 		}
 		item.Kind, item.Category, item.Severity = "remote_session_egress", "remote_session", "high"
+		if protocol := event.Attributes["protocol"]; protocol != "" {
+			item.Protocol = protocol
+		}
 		if event.Attributes["protocol"] == "rdp" {
 			item.Title = "File transfer returned through remote RDP session"
 			item.Message = fmt.Sprintf("Server returned %s to %s during an RDP transfer confirmed by xrdp-chansrv", event.Attributes["file_name"], firstNonEmpty(event.Attributes["remote_computer"], event.Attributes["remote_ip"]))
@@ -237,7 +242,9 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 		item.Evidence["destination_ip"] = event.Flow.DestinationIP
 		item.Evidence["destination_domain"] = event.Flow.Domain
 		item.Evidence["destination_port"] = event.Flow.DestinationPort
-		item.Evidence["protocol"] = event.Flow.Protocol
+		if event.Kind != v1.EventKindRemoteEgress || event.Attributes["protocol"] == "" {
+			item.Evidence["protocol"] = event.Flow.Protocol
+		}
 	}
 	return item, true
 }

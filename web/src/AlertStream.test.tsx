@@ -114,6 +114,27 @@ describe("real-time security alert stream", () => {
     expect(screen.queryByText(/MUST-NOT-LEAK/)).not.toBeInTheDocument();
   });
 
+  it("requests the dedicated remote-return stream without offering a misleading whitelist action", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation(() => Promise.resolve(response({ ...stream, count: 1, items: [stream.items[0]] })));
+    const user = userEvent.setup();
+    render(
+      <AlertStreamPage
+        category="remote_session"
+        emptyText="当前没有确认的远程文件回传事件。"
+        heading="回传告警"
+        onSignedOut={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByRole("heading", { name: "回传告警" })).toBeInTheDocument();
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/alerts/stream?limit=200&category=remote_session");
+    await user.click(await screen.findByText("Server returned source.zip through a confirmed RDP transfer"));
+    const detail = screen.getByRole("dialog", { name: "告警详细信息" });
+    expect(within(detail).getByText("回传告警说明")).toBeInTheDocument();
+    expect(within(detail).queryByText("快速加入白名单")).not.toBeInTheDocument();
+  });
+
   it("expands an occurrence and distinguishes agent observation from gateway decision", async () => {
     vi.mocked(fetch).mockImplementation(() => Promise.resolve(response(stream)));
     const user = userEvent.setup();

@@ -209,6 +209,70 @@ func TestAlertStreamCapsAt200NewestItems(t *testing.T) {
 	}
 }
 
+func TestAlertStreamRemoteCategoryKeepsConfirmedReturnEventsSeparate(t *testing.T) {
+	env := newTestEnv(t)
+	deviceID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "source-135", "172.16.50.135")
+	events := []v1.Event{{
+		ID: "0190f5be-6c00-7000-8000-000000040001", SchemaVersion: v1.SchemaVersion,
+		DeviceID: deviceID, Sequence: 1, CollectedAt: env.now,
+		ClockTrust: v1.ClockTrustReliable, Kind: v1.EventKindRemoteEgress,
+		Host:    v1.Host{Hostname: "source-135", IP: "172.16.50.135"},
+		Actor:   &v1.Actor{UID: 1423602104, Username: "linyiyao"},
+		Process: &v1.Process{PID: 128042, Executable: "/usr/sbin/xrdp-chansrv"},
+		Flow: &v1.Flow{
+			SourceIP: "172.16.50.135", DestinationIP: "172.16.10.253", DestinationPort: 3389, Protocol: "tcp",
+		},
+		Attributes: map[string]string{
+			"file_transfer_confirmed": "true", "transfer_process": "xrdp-chansrv",
+			"protocol": "rdp", "file_name": "source.zip", "remote_computer": "tri-mac-006",
+		},
+	}}
+	for index := 0; index < 205; index++ {
+		events = append(events, v1.Event{
+			ID:            fmt.Sprintf("0190f5be-6c00-7000-8000-%012d", index+10000),
+			SchemaVersion: v1.SchemaVersion, DeviceID: deviceID, Sequence: uint64(index + 2),
+			CollectedAt: env.now.Add(time.Duration(index+1) * time.Second),
+			ClockTrust:  v1.ClockTrustReliable, Kind: v1.EventKindClientDegraded,
+			Host:       v1.Host{Hostname: "source-135", IP: "172.16.50.135"},
+			Attributes: map[string]string{"reasons": fmt.Sprintf("test-%d", index)},
+		})
+	}
+	hash, err := v1.ChainHash("", events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptBatch(t.Context(), deviceID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000040101",
+		DeviceID: deviceID, BatchHash: hash, Signature: "test", Events: events,
+	}, env.now); err != nil {
+		t.Fatal(err)
+	}
+
+	cookie := env.login(t)
+	resp := perform(t, env.admin, http.MethodGet,
+		"/api/v1/alerts/stream?limit=200&category=remote_session", nil,
+		map[string]string{"Cookie": cookie})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remote alert stream status = %d", resp.StatusCode)
+	}
+	var body struct {
+		Items []alertStreamItem `json:"items"`
+		Count int               `json:"count"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Count != 1 || len(body.Items) != 1 {
+		t.Fatalf("remote stream count = %d len = %d, want 1", body.Count, len(body.Items))
+	}
+	item := body.Items[0]
+	if item.Kind != "remote_session_egress" || item.Category != "remote_session" ||
+		item.Protocol != "rdp" || item.Evidence["protocol"] != "rdp" ||
+		item.Evidence["file_name"] != "source.zip" || item.Actor != "linyiyao" {
+		t.Fatalf("remote stream item = %#v", item)
+	}
+}
+
 func TestGatewayObservationDistanceUsesRequestInterval(t *testing.T) {
 	end := time.Date(2026, 12, 18, 1, 29, 28, 0, time.UTC)
 	duration := uint64(90_000)

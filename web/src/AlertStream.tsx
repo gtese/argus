@@ -69,7 +69,22 @@ function evidenceNature(item: AlertStreamItem) {
   return item.protocol || item.kind;
 }
 
-export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
+export function AlertStreamPage({
+  onSignedOut,
+  category = "",
+  eyebrow = "LIVE SECURITY EVENT STREAM",
+  heading = "安全告警",
+  subtitle = "最新 200 条原始安全告警，按采集时间滚动刷新，不做会话聚合。这里的“观测”表示网络连接证据，不代表防火墙或代理已经放行。",
+  emptyText = "当前没有匹配的安全告警记录。"
+}: {
+  onSignedOut: () => void;
+  category?: string;
+  eyebrow?: string;
+  heading?: string;
+  subtitle?: string;
+  emptyText?: string;
+}) {
+  const remoteReturnMode = category === "remote_session";
   const [items, setItems] = useState<AlertStreamItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -87,7 +102,7 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
     else setLoading(true);
     setError("");
     try {
-      const payload = await api.alertStream(200);
+      const payload = await api.alertStream(200, category);
       setItems(Array.isArray(payload.items) ? payload.items.slice(0, 200) : []);
       setUpdatedAt(payload.generated_at || new Date().toISOString());
     } catch (reason) {
@@ -100,7 +115,7 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [onSignedOut]);
+  }, [category, onSignedOut]);
 
   useEffect(() => {
     void load();
@@ -198,11 +213,9 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
     <div className="operations-page alert-stream-page">
       <section className="hero-row">
         <div>
-          <p className="eyebrow eyebrow--dark">LIVE SECURITY EVENT STREAM</p>
-          <h1>安全告警</h1>
-          <p className="page-subtitle">
-            最新 200 条原始安全告警，按采集时间滚动刷新，不做会话聚合。这里的“观测”表示网络连接证据，不代表防火墙或代理已经放行。
-          </p>
+          <p className="eyebrow eyebrow--dark">{eyebrow}</p>
+          <h1>{heading}</h1>
+          <p className="page-subtitle">{subtitle}</p>
         </div>
         <div className="hero-actions">
           <button className="secondary-button" onClick={() => setPaused((value) => !value)} type="button">
@@ -243,7 +256,7 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
         {loading && items.length === 0 ? (
           <div className="alert-stream-empty">正在读取安全事件流…</div>
         ) : visibleItems.length === 0 ? (
-          <div className="alert-stream-empty">当前没有匹配的安全告警记录。</div>
+          <div className="alert-stream-empty">{emptyText}</div>
         ) : (
           <div className="alert-stream-body">
             {visibleItems.map((item) => {
@@ -338,6 +351,12 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
               </div>
             </dl>
 
+            {remoteReturnMode ? (
+              <section className="alert-whitelist-actions" aria-label="回传告警说明">
+                <h3>回传告警说明</h3>
+                <p>该告警由 SSH、SFTP 或 RDP 的协议证据确认，记录真实文件回传。进程、域名或 IP 白名单不会抑制这类告警。</p>
+              </section>
+            ) : (
             <section className="alert-whitelist-actions" aria-label="快速加入白名单">
               <h3>快速加入白名单</h3>
               <p>直接把本次告警中确认安全的程序或目的地加入对应白名单，添加原因会自动关联告警 ID。</p>
@@ -390,6 +409,7 @@ export function AlertStreamPage({ onSignedOut }: { onSignedOut: () => void }) {
               {actionMessage ? <div className="alert-whitelist-success" role="status">{actionMessage}</div> : null}
               {actionError ? <div className="banner banner--error" role="alert">{actionError}</div> : null}
             </section>
+            )}
 
             <h3>脱敏证据</h3>
             <pre className="alert-detail-evidence">{JSON.stringify(sanitizeEvidence(selected.evidence), null, 2)}</pre>

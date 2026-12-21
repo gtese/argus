@@ -439,7 +439,7 @@ describe("Argus administrator console", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "运行态势总览" });
-    await user.click(screen.getByRole("button", { name: "告警中心" }));
+    await user.click(screen.getByRole("button", { name: "安全告警" }));
 
     expect(await screen.findByRole("heading", { name: "安全告警" })).toBeInTheDocument();
     expect(screen.getByText("daily-cloudcode-pa.googleapis.com")).toBeInTheDocument();
@@ -454,5 +454,64 @@ describe("Argus administrator console", () => {
     await user.click(screen.getByText("daily-cloudcode-pa.googleapis.com").closest(".alert-stream-row") as HTMLElement);
     const detail = screen.getByRole("dialog", { name: "告警详细信息" });
     expect(within(detail).getByText("连接观测，不是放行结果")).toBeInTheDocument();
+  });
+
+  it("opens confirmed remote return transfers from the dedicated return-alert page", async () => {
+    const fetchMock = vi.mocked(fetch);
+    const remoteItems = [
+      {
+        id: "event-rdp-return",
+        kind: "remote_session_egress",
+        category: "remote_session",
+        severity: "high",
+        title: "File transfer returned through remote RDP session",
+        message: "Server returned source.zip to tri-mac-006 during an RDP transfer confirmed by xrdp-chansrv",
+        device_id: "device-135",
+        hostname: "trivm135.tri.local",
+        actor: "linyiyao",
+        process: "/usr/sbin/xrdp-chansrv",
+        program_name: "xrdp-chansrv",
+        destination_ip: "172.16.10.253",
+        destination_port: 3389,
+        protocol: "tcp",
+        collected_at: new Date().toISOString(),
+        received_at: new Date().toISOString(),
+        evidence: {
+          protocol: "rdp",
+          file_transfer_confirmed: true,
+          transfer_process: "xrdp-chansrv",
+          file_name: "source.zip",
+          remote_computer: "tri-mac-006"
+        }
+      }
+    ];
+    fetchMock.mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
+      if (url === "/api/v1/devices" || url.startsWith("/api/v1/events")) return jsonResponse([]);
+      if (url === "/api/v1/alerts/stream?limit=200&category=remote_session") {
+        return jsonResponse({ items: remoteItems, count: 1, limit: 200, generated_at: new Date().toISOString() });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "运行态势总览" });
+    await user.click(screen.getByRole("button", { name: "回传告警" }));
+
+    expect(await screen.findByRole("heading", { name: "回传告警" })).toBeInTheDocument();
+    const returnMessage = "Server returned source.zip to tri-mac-006 during an RDP transfer confirmed by xrdp-chansrv";
+    expect(screen.getByText(returnMessage)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/alerts/stream?limit=200&category=remote_session",
+        expect.objectContaining({ credentials: "include" })
+      )
+    );
+    await user.click(screen.getByText(returnMessage).closest(".alert-stream-row") as HTMLElement);
+    const detail = screen.getByRole("dialog", { name: "告警详细信息" });
+    expect(within(detail).getByText("回传告警说明")).toBeInTheDocument();
+    expect(within(detail).queryByText("快速加入白名单")).not.toBeInTheDocument();
   });
 });

@@ -256,8 +256,11 @@ export const api = {
     );
   },
 
-  alertStream: (limit = 200) =>
-    request<AlertStreamResponse>(`/api/v1/alerts/stream?limit=${limit}`),
+  alertStream: (limit = 200, category = "") => {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (category) query.set("category", category);
+    return request<AlertStreamResponse>(`/api/v1/alerts/stream?${query.toString()}`);
+  },
 
   acknowledgeAlert: (id: string) =>
     request<AlertRecord | void>(
