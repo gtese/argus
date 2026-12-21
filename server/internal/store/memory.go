@@ -48,6 +48,7 @@ type MemoryStore struct {
 	audits            []AuditRecord
 	rules             map[string]DestinationRule
 	processWhitelist  map[string]ProcessWhitelistEntry
+	userWhitelist     map[string]UserWhitelistEntry
 	alerts            map[string]Alert
 	alertOrder        []string
 	transitions       []AlertTransition
@@ -76,6 +77,7 @@ func NewMemoryStore() *MemoryStore {
 		gatewaySummaryIDs: make(map[string]struct{}),
 		eventIDs:          make(map[string]struct{}),
 		rules:             make(map[string]DestinationRule),
+		userWhitelist:     make(map[string]UserWhitelistEntry),
 		processWhitelist: map[string]ProcessWhitelistEntry{
 			DefaultProcessWhitelistID: {
 				ID: DefaultProcessWhitelistID, Executable: "/usr/sbin/chronyd",
@@ -366,6 +368,11 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 		processWhitelist = append(processWhitelist, entry)
 	}
 	whitelistSet := ProcessWhitelistSet(processWhitelist)
+	userWhitelist := make([]UserWhitelistEntry, 0, len(m.userWhitelist))
+	for _, entry := range m.userWhitelist {
+		userWhitelist = append(userWhitelist, entry)
+	}
+	userWhitelistSet := UserWhitelistSet(userWhitelist)
 	for _, event := range batch.Events {
 		classification := ""
 		if event.Flow != nil {
@@ -406,7 +413,12 @@ func (m *MemoryStore) AcceptBatch(_ context.Context, deviceID string, batch v1.B
 			if storedEvent.Process != nil {
 				executable = storedEvent.Process.Executable
 			}
-			if !processAlertSuppressed(executable, whitelistSet) {
+			actorName := ""
+			if storedEvent.Actor != nil {
+				actorName = storedEvent.Actor.Username
+			}
+			if !processAlertSuppressed(executable, whitelistSet) &&
+				!UserAlertSuppressed(actorName, userWhitelistSet) {
 				m.observeExternal(storedEvent, alertObservedAt(storedEvent, receivedAt))
 			}
 		}

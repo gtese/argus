@@ -11,6 +11,7 @@ import { AccountDirectoryPage } from "./AccountDirectory";
 import { WhitelistPage } from "./Operations";
 import { AlertStreamPage } from "./AlertStream";
 import { ProcessWhitelistPage } from "./ProcessWhitelist";
+import { UserWhitelistPage } from "./UserWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
 import { DiscoveryPage } from "./Discovery";
 import { EgressPage } from "./Egress";
@@ -292,7 +293,7 @@ function Console({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [enrollmentOpen, setEnrollmentOpen] = useState(false);
   const [page, setPage] = useState<
-    "overview" | "egress" | "accounts" | "discovery" | "content" | "whitelist" | "process-whitelist" | "alerts" | "remote-return" | "fingerprints" | "retention"
+    "overview" | "egress" | "accounts" | "discovery" | "content" | "whitelist" | "process-whitelist" | "user-whitelist" | "alerts" | "remote-return" | "fingerprints" | "retention"
   >("overview");
   const [auditScope, setAuditScope] = useState<"security" | "operations" | "content">("security");
 
@@ -474,6 +475,14 @@ function Console({
           >
             进程白名单
           </button>
+          <button
+            aria-current={page === "user-whitelist" ? "page" : undefined}
+            className={page === "user-whitelist" ? "active" : ""}
+            onClick={() => setPage("user-whitelist")}
+            type="button"
+          >
+            用户白名单
+          </button>
           <span className="nav-section-label">数据治理</span>
           <button aria-current={page === "fingerprints" ? "page" : undefined} className={page === "fingerprints" ? "active" : ""} onClick={() => setPage("fingerprints")} type="button">
             指纹库
@@ -515,6 +524,8 @@ function Console({
           <WhitelistPage onSignedOut={onSignedOut} />
         ) : page === "process-whitelist" ? (
           <ProcessWhitelistPage onSignedOut={onSignedOut} />
+        ) : page === "user-whitelist" ? (
+          <UserWhitelistPage onSignedOut={onSignedOut} />
         ) : page === "content" ? (
           <ContentFindingsPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "alerts" ? (

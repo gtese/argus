@@ -51,6 +51,12 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	processWhitelist := store.ProcessWhitelistSet(whitelistEntries)
+	userWhitelistEntries, err := s.Store.ListUserWhitelist(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load user whitelist")
+		return
+	}
+	userWhitelist := store.UserWhitelistSet(userWhitelistEntries)
 	destinationRules, err := s.Store.ListDestinationRules(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load destination whitelist")
@@ -66,7 +72,7 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	items := make([]alertStreamItem, 0, alertStreamLimit)
 	for _, record := range records {
-		item, ok := s.streamItem(record, gatewaySummaries, processWhitelist, destinationRules)
+		item, ok := s.streamItem(record, gatewaySummaries, processWhitelist, userWhitelist, destinationRules)
 		if !ok {
 			continue
 		}
@@ -81,7 +87,7 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 	})
 }
 
-func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySummaryRecord, processWhitelist map[string]struct{}, destinationRules []store.DestinationRule) (alertStreamItem, bool) {
+func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySummaryRecord, processWhitelist map[string]struct{}, userWhitelist map[string]struct{}, destinationRules []store.DestinationRule) (alertStreamItem, bool) {
 	event := record.Event
 	actor, process := "", ""
 	if event.Actor != nil {
@@ -124,6 +130,9 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 			if _, suppressed := processWhitelist[event.Process.Executable]; suppressed {
 				return alertStreamItem{}, false
 			}
+		}
+		if event.Actor != nil && store.UserAlertSuppressed(event.Actor.Username, userWhitelist) {
+			return alertStreamItem{}, false
 		}
 		if record.Classification != "external" && event.Flow != nil && !event.Flow.ViaProxy {
 			return alertStreamItem{}, false

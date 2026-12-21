@@ -28,7 +28,8 @@ import type {
   ScanPolicy,
   ScanRun,
   ScanScope,
-  SessionUser
+  SessionUser,
+  UserWhitelistEntry
 } from "./types";
 
 export class ApiError extends Error {
@@ -229,6 +230,31 @@ export const api = {
 
   deleteProcessWhitelistEntry: (id: string, reason: string) =>
     request<void>(`/api/v1/process-whitelist/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      body: JSON.stringify({ reason })
+    }),
+
+  userWhitelist: () =>
+    request<
+      UserWhitelistEntry[] | {
+        entries?: UserWhitelistEntry[];
+        rules?: UserWhitelistEntry[];
+        items?: UserWhitelistEntry[];
+      }
+    >("/api/v1/user-whitelist"),
+
+  createUserWhitelistEntry: (input: {
+    username: string;
+    label?: string;
+    reason: string;
+  }) =>
+    request<UserWhitelistEntry>("/api/v1/user-whitelist", {
+      method: "POST",
+      body: JSON.stringify(input)
+    }),
+
+  deleteUserWhitelistEntry: (id: string, reason: string) =>
+    request<void>(`/api/v1/user-whitelist/${encodeURIComponent(id)}`, {
       method: "DELETE",
       body: JSON.stringify({ reason })
     }),

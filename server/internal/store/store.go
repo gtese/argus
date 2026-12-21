@@ -230,6 +230,21 @@ type ProcessWhitelistDeleteResult struct {
 	DeleteReason string
 }
 
+type UserWhitelistEntry struct {
+	ID        string    `json:"id"`
+	Username  string    `json:"username"`
+	Label     string    `json:"label"`
+	Reason    string    `json:"reason"`
+	Enabled   bool      `json:"enabled"`
+	CreatedBy string    `json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type UserWhitelistDeleteResult struct {
+	Entry        UserWhitelistEntry
+	DeleteReason string
+}
+
 type Alert struct {
 	ID                 string          `json:"id"`
 	DedupeKey          string          `json:"-"`
@@ -354,6 +369,9 @@ type Store interface {
 	ListProcessWhitelist(context.Context) ([]ProcessWhitelistEntry, error)
 	CreateProcessWhitelist(context.Context, ProcessWhitelistEntry) (ProcessWhitelistEntry, error)
 	DeleteProcessWhitelist(context.Context, string, string, string, time.Time) (ProcessWhitelistDeleteResult, error)
+	ListUserWhitelist(context.Context) ([]UserWhitelistEntry, error)
+	CreateUserWhitelist(context.Context, UserWhitelistEntry) (UserWhitelistEntry, error)
+	DeleteUserWhitelist(context.Context, string, string, string, time.Time) (UserWhitelistDeleteResult, error)
 	ListAlerts(context.Context, string, int) ([]Alert, error)
 	ListAlertsPage(context.Context, AlertQuery) (AlertPage, error)
 	UpsertAlert(context.Context, Alert, time.Time, time.Duration) (Alert, error)

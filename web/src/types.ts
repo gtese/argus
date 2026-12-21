@@ -172,6 +172,16 @@ export type ProcessWhitelistEntry = {
   created_at?: string;
 };
 
+export type UserWhitelistEntry = {
+  id: string;
+  username: string;
+  label?: string;
+  reason: string;
+  enabled?: boolean;
+  created_by?: string;
+  created_at?: string;
+};
+
 export type AccountSource = "local" | "ad" | "nss" | "unknown";
 
 export type AccountDirectoryEntry = {

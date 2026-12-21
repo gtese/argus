@@ -69,6 +69,7 @@ func (s *Postgres) Migrate(ctx context.Context) error {
 		{13, "migrations/0013_event_policy.sql"},
 		{14, "migrations/0014_review_hardening.sql"},
 		{15, "migrations/0015_gateway_dlp_context.sql"},
+		{16, "migrations/0016_user_whitelist.sql"},
 	}
 	for _, migration := range versions {
 		var exists bool
@@ -575,6 +576,24 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 		return AcceptResult{}, err
 	}
 	processRows.Close()
+	userRows, err := tx.Query(ctx, `SELECT username FROM user_whitelist WHERE enabled=true`)
+	if err != nil {
+		return AcceptResult{}, err
+	}
+	userWhitelistSet := make(map[string]struct{})
+	for userRows.Next() {
+		var username string
+		if err := userRows.Scan(&username); err != nil {
+			userRows.Close()
+			return AcceptResult{}, err
+		}
+		userWhitelistSet[userWhitelistKey(username)] = struct{}{}
+	}
+	if err := userRows.Err(); err != nil {
+		userRows.Close()
+		return AcceptResult{}, err
+	}
+	userRows.Close()
 	last := lastSequence
 	for _, event := range batch.Events {
 		if event.DeviceID != deviceID || event.Sequence <= last {
@@ -637,7 +656,12 @@ func (s *Postgres) AcceptBatch(ctx context.Context, deviceID string, batch v1.Ba
 			if storedEvent.Process != nil {
 				executable = storedEvent.Process.Executable
 			}
-			if !processAlertSuppressed(executable, whitelistSet) {
+			actorName := ""
+			if storedEvent.Actor != nil {
+				actorName = storedEvent.Actor.Username
+			}
+			if !processAlertSuppressed(executable, whitelistSet) &&
+				!UserAlertSuppressed(actorName, userWhitelistSet) {
 				if err := upsertExternalAlertTx(ctx, tx, storedEvent, alertObservedAt(storedEvent, receivedAt)); err != nil {
 					return AcceptResult{}, err
 				}
