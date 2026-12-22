@@ -10,6 +10,7 @@ import { ApiError, api } from "./api";
 import { AccountDirectoryPage } from "./AccountDirectory";
 import { WhitelistPage } from "./Operations";
 import { AlertStreamPage } from "./AlertStream";
+import { SituationDashboard } from "./SituationDashboard";
 import { ProcessWhitelistPage } from "./ProcessWhitelist";
 import { UserWhitelistPage } from "./UserWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
@@ -443,7 +444,7 @@ function Console({
         <nav className="topnav" aria-label="主导航">
           <span className="nav-section-label">态势</span>
           <button aria-current={page === "overview" ? "page" : undefined} className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")} type="button">
-            资产总览
+            态势总览
           </button>
           <button aria-current={page === "egress" ? "page" : undefined} className={page === "egress" ? "active" : ""} onClick={() => setPage("egress")} type="button">
             外发通道
@@ -543,6 +544,18 @@ function Console({
           <FingerprintsPage onSignedOut={onSignedOut} />
         ) : page === "retention" ? (
           <RetentionPage onSignedOut={onSignedOut} />
+        ) : page === "overview" ? (
+          <SituationDashboard
+            devices={devices}
+            events={events}
+            logs={telemetryEvents}
+            loading={loading}
+            refreshing={refreshing}
+            error={error}
+            onRefresh={() => void load(true)}
+            onEnroll={() => setEnrollmentOpen(true)}
+            onSignedOut={onSignedOut}
+          />
         ) : (
           <>
         <section className="hero-row" id="overview">
