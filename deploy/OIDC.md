@@ -24,8 +24,9 @@ applications do not automatically grant Argus administration.
 accounts that may also enter Argus without the `sec:admin` role claim. Match is
 case-insensitive and applies only after the IdP signed identity token has been
 verified by Argus. The deployed control node currently grants named access to
-`panhongyang` and `wangxinyao`; group-based `sec:admin` authorization remains
-unchanged. After changing this environment value, restart `argus-server`.
+`panhongyang`, `wangxinyao`, and `traceuser`; group-based `sec:admin`
+authorization remains unchanged. After changing this environment value,
+restart `argus-server`.
 
 The deployed identity configuration on `trivm101` is maintained by
 `/home/linyiyao/projects/oidc-work/deploy/scripts/configure.py`. The Argus
