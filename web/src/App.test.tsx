@@ -398,40 +398,40 @@ describe("Argus administrator console", () => {
     );
   });
 
-  it("streams the newest 200 raw alerts without aggregated occurrence cards", async () => {
+  it("restores the initial categorized alert center from the main security alerts entry", async () => {
     const fetchMock = vi.mocked(fetch);
-    const items = [
+    const alerts = [
       {
-        id: "event-proxy-001",
+        id: "alert-proxy-001",
+        status: "open",
         kind: "external_destination",
         category: "egress",
-        severity: "medium",
+        severity: "high",
         title: "External domain observed through proxy",
         message: "daily-cloudcode-pa.googleapis.com via agy through proxy 172.16.10.253:3129",
         device_id: "device-001",
         hostname: "trivm132.tri.local",
         actor: "wangxinyao",
+        actor_account_source: "ad",
         process: "/home/wangxinyao/.local/opt/antigravity/agy",
         program_name: "agy",
         destination_ip: "172.16.10.253",
         destination_domain: "daily-cloudcode-pa.googleapis.com",
         destination_port: 3129,
         protocol: "tcp",
-        collected_at: new Date().toISOString(),
-        received_at: new Date().toISOString(),
-        evidence: {
-          decision_basis: "observed_only",
-          proxy_transport: true,
-          domain_source: "proxy_connect"
-        }
+        occurrence_count: 3,
+        last_seen_at: new Date().toISOString(),
+        evidence: { decision_basis: "observed_only" }
       }
     ];
     fetchMock.mockImplementation((input) => {
       const url = String(input);
       if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
-      if (url === "/api/v1/devices" || url.startsWith("/api/v1/events")) return jsonResponse([]);
-      if (url === "/api/v1/alerts/stream?limit=200") {
-        return jsonResponse({ items, count: 1, limit: 200, generated_at: new Date().toISOString() });
+      if (url === "/api/v1/devices" || url.startsWith("/api/v1/events")) {
+        return jsonResponse({ devices: [{ id: "device-001", hostname: "trivm132.tri.local", online: true }] });
+      }
+      if (url.startsWith("/api/v1/alerts?")) {
+        return jsonResponse({ alerts, has_more: false });
       }
       return jsonResponse({}, 404);
     });
@@ -441,19 +441,17 @@ describe("Argus administrator console", () => {
     await screen.findByRole("heading", { name: "运行态势总览" });
     await user.click(screen.getByRole("button", { name: "安全告警" }));
 
-    expect(await screen.findByRole("heading", { name: "安全告警" })).toBeInTheDocument();
-    expect(screen.getByText("daily-cloudcode-pa.googleapis.com")).toBeInTheDocument();
-    expect(screen.getByText("连接观测 · 非放行结果")).toBeInTheDocument();
-    expect(screen.queryByText(/次数：/)).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "安全告警中心" })).toBeInTheDocument();
+    expect(await screen.findByText("External domain observed through proxy")).toBeInTheDocument();
+    expect(screen.getByText(/daily-cloudcode-pa\.googleapis\.com/)).toBeInTheDocument();
+    expect(screen.getByText("账号：wangxinyao（AD）")).toBeInTheDocument();
+    expect(screen.queryByText("实时接收中")).not.toBeInTheDocument();
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/alerts/stream?limit=200",
+        "/api/v1/alerts?status=all&limit=200",
         expect.objectContaining({ credentials: "include" })
       )
     );
-    await user.click(screen.getByText("daily-cloudcode-pa.googleapis.com").closest(".alert-stream-row") as HTMLElement);
-    const detail = screen.getByRole("dialog", { name: "告警详细信息" });
-    expect(within(detail).getByText("连接观测，不是放行结果")).toBeInTheDocument();
   });
 
   it("opens confirmed remote return transfers from the dedicated return-alert page", async () => {

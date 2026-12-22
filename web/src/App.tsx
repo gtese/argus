@@ -8,7 +8,7 @@ import {
 import type { ReactNode } from "react";
 import { ApiError, api } from "./api";
 import { AccountDirectoryPage } from "./AccountDirectory";
-import { WhitelistPage } from "./Operations";
+import { AlertsPage, WhitelistPage } from "./Operations";
 import { AlertStreamPage } from "./AlertStream";
 import { SituationDashboard } from "./SituationDashboard";
 import { ProcessWhitelistPage } from "./ProcessWhitelist";
@@ -530,7 +530,7 @@ function Console({
         ) : page === "content" ? (
           <ContentFindingsPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "alerts" ? (
-          <AlertStreamPage onSignedOut={onSignedOut} />
+          <AlertsPage devices={devices} onSignedOut={onSignedOut} />
         ) : page === "remote-return" ? (
           <AlertStreamPage
             category="remote_session"
