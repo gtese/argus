@@ -142,6 +142,11 @@ type EventQuery struct {
 	Limit           int
 	IncludeInternal bool
 	Scope           string
+	// NetworkAlertCandidates keeps only external connections and proxy
+	// connections whose final destination may still be resolved by a gateway
+	// correlation. It prevents high-volume internal traffic from starving the
+	// alert stream's bounded per-kind reads.
+	NetworkAlertCandidates bool
 }
 
 const (

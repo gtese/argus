@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -14,6 +15,15 @@ import (
 )
 
 const alertStreamLimit = 200
+const alertStreamSourceLimit = 500
+
+var alertStreamKinds = []v1.EventKind{
+	v1.EventKindNetworkConnect,
+	v1.EventKindContentMatch,
+	v1.EventKindRemoteEgress,
+	v1.EventKindBrowserNavigate,
+	v1.EventKindClientDegraded,
+}
 
 type alertStreamItem struct {
 	ID                string         `json:"id"`
@@ -37,11 +47,7 @@ type alertStreamItem struct {
 }
 
 func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
-	eventQuery := store.EventQuery{Scope: "security", Limit: 500}
-	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("category")), "remote_session") {
-		eventQuery.Kind = string(v1.EventKindRemoteEgress)
-	}
-	records, _, err := s.Store.ListEventsPage(r.Context(), eventQuery)
+	records, err := s.alertStreamRecords(r.Context(), r.URL.Query().Get("category"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load alert stream")
 		return
@@ -86,6 +92,33 @@ func (s *server) alertStream(w http.ResponseWriter, r *http.Request, _ string) {
 		"items": items, "count": len(items), "limit": alertStreamLimit,
 		"generated_at": s.Now().UTC(),
 	})
+}
+
+func (s *server) alertStreamRecords(ctx context.Context, category string) ([]store.EventRecord, error) {
+	kinds := alertStreamKinds
+	if strings.EqualFold(strings.TrimSpace(category), "remote_session") {
+		kinds = []v1.EventKind{v1.EventKindRemoteEgress}
+	}
+	records := make([]store.EventRecord, 0, len(kinds)*alertStreamSourceLimit)
+	for _, kind := range kinds {
+		query := store.EventQuery{
+			Scope: "security", Kind: string(kind), Limit: alertStreamSourceLimit,
+			NetworkAlertCandidates: kind == v1.EventKindNetworkConnect,
+		}
+		found, _, err := s.Store.ListEventsPage(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, found...)
+	}
+	sort.Slice(records, func(i, j int) bool {
+		left, right := records[i].Event, records[j].Event
+		if !left.CollectedAt.Equal(right.CollectedAt) {
+			return left.CollectedAt.After(right.CollectedAt)
+		}
+		return left.ID > right.ID
+	})
+	return records, nil
 }
 
 func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySummaryRecord, processWhitelist map[string]struct{}, userWhitelist map[string]struct{}, destinationRules []store.DestinationRule) (alertStreamItem, bool) {

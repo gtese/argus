@@ -210,6 +210,71 @@ func TestAlertStreamCapsAt200NewestItems(t *testing.T) {
 	}
 }
 
+func TestAlertStreamIsNotStarvedByInternalNetworkFlood(t *testing.T) {
+	env := newTestEnv(t)
+	deviceID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "demo-source", "203.0.113.50")
+	if _, err := env.store.CreateDestinationRule(t.Context(), store.DestinationRule{
+		RuleType: "cidr", Value: "172.16.0.0/16", Reason: "internal network",
+		CreatedBy: "admin", CreatedAt: env.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events := []v1.Event{{
+		ID: "0190f5be-6c00-7000-8000-000000030001", SchemaVersion: v1.SchemaVersion,
+		DeviceID: deviceID, Sequence: 1, CollectedAt: env.now.Add(-time.Minute),
+		ClockTrust: v1.ClockTrustReliable, Kind: v1.EventKindContentMatch,
+		Host:    v1.Host{Hostname: "demo-source", IP: "203.0.113.50"},
+		Actor:   &v1.Actor{UID: 900001, EUID: 900001, Username: "demo_zhang"},
+		Process: &v1.Process{PID: 4520, Executable: "/usr/local/bin/ai-assistant"},
+		Flow: &v1.Flow{
+			SourceIP: "203.0.113.50", DestinationIP: "203.0.113.88", DestinationPort: 443,
+			Protocol: "tcp", Domain: "api.ai-assistant.example.invalid",
+			DomainVisibility: v1.VisibilityObserved,
+		},
+		Content: &v1.ContentEvidence{
+			Visibility: v1.VisibilityScanned, RuleIDs: []string{"credential.aws-access-key"},
+			ContentType: "credential", MatchCount: 1, MaskedHash: "hmac-sha256:9f3a6c2e1b8047d1",
+		},
+	}}
+	for index := 0; index < 505; index++ {
+		events = append(events, v1.Event{
+			ID:            fmt.Sprintf("0190f5be-6c00-7000-8000-%012d", index+10000),
+			SchemaVersion: v1.SchemaVersion, DeviceID: deviceID, Sequence: uint64(index + 2),
+			CollectedAt: env.now.Add(time.Duration(index) * time.Millisecond),
+			ClockTrust:  v1.ClockTrustReliable, Kind: v1.EventKindNetworkConnect,
+			Host: v1.Host{Hostname: "demo-source", IP: "203.0.113.50"},
+			Flow: &v1.Flow{
+				SourceIP: "203.0.113.50", DestinationIP: "172.16.10.253", DestinationPort: 3129,
+				Protocol: "tcp", DomainVisibility: v1.VisibilityUnknown,
+			},
+		})
+	}
+	hash, err := v1.ChainHash("", events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptBatch(t.Context(), deviceID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000030101",
+		DeviceID: deviceID, BatchHash: hash, Signature: "test", Events: events,
+	}, env.now); err != nil {
+		t.Fatal(err)
+	}
+	cookie := env.login(t)
+	resp := perform(t, env.admin, http.MethodGet, "/api/v1/alerts/stream?limit=200", nil,
+		map[string]string{"Cookie": cookie})
+	var body struct {
+		Items []alertStreamItem `json:"items"`
+		Count int               `json:"count"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Count != 1 || len(body.Items) != 1 || body.Items[0].Category != "content" ||
+		body.Items[0].Severity != "critical" {
+		t.Fatalf("content alert was starved by internal network noise: %#v", body)
+	}
+}
+
 func TestAlertStreamRemoteCategoryKeepsConfirmedReturnEventsSeparate(t *testing.T) {
 	env := newTestEnv(t)
 	deviceID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "source-135", "172.16.50.135")

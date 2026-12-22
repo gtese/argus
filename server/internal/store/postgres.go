@@ -801,6 +801,9 @@ func (s *Postgres) ListEventsPage(ctx context.Context, eventQuery EventQuery) ([
 	if !eventQuery.IncludeInternal {
 		filters = append(filters, `internal_only=false`)
 	}
+	if eventQuery.NetworkAlertCandidates {
+		filters = append(filters, `(classification='external' OR event_json->'flow'->>'via_proxy'='true')`)
+	}
 	switch eventQuery.Scope {
 	case "", "all":
 	case "security":

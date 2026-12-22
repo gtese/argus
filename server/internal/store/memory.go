@@ -541,6 +541,13 @@ func (m *MemoryStore) ListEventsPage(_ context.Context, query EventQuery) ([]Eve
 		if query.Kind != "" && string(stored.Event.Kind) != query.Kind {
 			continue
 		}
+		if query.NetworkAlertCandidates {
+			external := stored.Classification == "external"
+			viaProxy := stored.Event.Flow != nil && stored.Event.Flow.ViaProxy
+			if !external && !viaProxy {
+				continue
+			}
+		}
 		if !eventpolicy.ScopeIncludes(stored.SecurityRelevance, query.Scope) {
 			continue
 		}
