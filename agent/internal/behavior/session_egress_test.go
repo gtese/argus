@@ -93,6 +93,9 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 			process: v1.Process{PID: 4101, PPID: 4100, Executable: "/usr/libexec/openssh/sftp-server"},
 		},
 	}
+	collector.sessionTransferFiles[4100] = []transferFileMetadata{{
+		Name: "report.txt", Size: 7873, SizeKnown: true, Observed: now,
+	}}
 	auth := []Record{{
 		Kind:  v1.EventKindSessionStart,
 		Actor: &v1.Actor{Username: "alice"},
@@ -130,6 +133,9 @@ func TestRemoteSessionEgressAggregatesDeltaAndAttributesSSHUser(t *testing.T) {
 		ssh.Attributes["transfer_process"] != "sftp-server" ||
 		ssh.Attributes["audit_level"] != "file_transfer_confirmed" {
 		t.Fatalf("SSH transfer evidence = %#v", ssh.Attributes)
+	}
+	if ssh.Attributes["file_name"] != "report.txt" || ssh.Attributes["file_size_bytes"] != "7873" {
+		t.Fatalf("SSH file metadata = %#v", ssh.Attributes)
 	}
 	now = now.Add(30 * time.Second)
 	next, _ := collector.pollRemoteSessions(context.Background(), now, nil)

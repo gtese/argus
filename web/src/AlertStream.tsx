@@ -40,6 +40,45 @@ function categoryLabel(value: string) {
   }
 }
 
+function formatTransferBytes(value: unknown): string {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let amount = bytes;
+  let index = 0;
+  while (amount >= 1024 && index < units.length) {
+    amount /= 1024;
+    index += 1;
+  }
+  return `${amount.toFixed(1)} ${units[index - 1]}`;
+}
+
+function returnFileNames(evidence?: Record<string, unknown>): string[] {
+  if (!evidence) return [];
+  if (Array.isArray(evidence.file_names)) {
+    const names = evidence.file_names.map(String).filter(Boolean);
+    if (names.length > 0) return names;
+  }
+  if (typeof evidence.file_names === "string" && evidence.file_names.trim()) {
+    return evidence.file_names.split("|").map((value) => value.trim()).filter(Boolean);
+  }
+  return typeof evidence.file_name === "string" && evidence.file_name.trim()
+    ? [evidence.file_name.trim()]
+    : [];
+}
+
+function returnFileSizes(evidence?: Record<string, unknown>): string[] {
+  if (!evidence) return [];
+  if (typeof evidence.file_sizes_bytes === "string" && evidence.file_sizes_bytes.trim()) {
+    return evidence.file_sizes_bytes.split("|").map((value) => value.trim() ? formatTransferBytes(value) : "未知");
+  }
+  if (evidence.file_size_bytes !== undefined && evidence.file_size_bytes !== null && evidence.file_size_bytes !== "") {
+    return [formatTransferBytes(evidence.file_size_bytes)];
+  }
+  return [];
+}
+
 function proxyDomains(item: AlertStreamItem): string[] {
   const value = item.evidence?.proxy_domains;
   return Array.isArray(value)
@@ -349,6 +388,22 @@ export function AlertStreamPage({
                       : "已确认安全事件"}
                 </dd>
               </div>
+              {remoteReturnMode ? (
+                <>
+                  <div>
+                    <dt>回传文件</dt>
+                    <dd>{returnFileNames(selected.evidence).join("、") || "未采集到"}</dd>
+                  </div>
+                  <div>
+                    <dt>文件大小</dt>
+                    <dd>{returnFileSizes(selected.evidence).join("、") || "未采集到"}</dd>
+                  </div>
+                  <div>
+                    <dt>本次回传流量</dt>
+                    <dd>{formatTransferBytes(selected.evidence?.bytes_out_delta || selected.evidence?.bytes_out_total)}</dd>
+                  </div>
+                </>
+              ) : null}
             </dl>
 
             {remoteReturnMode ? (

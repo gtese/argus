@@ -69,6 +69,7 @@ func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
 		"remote_ip": "203.0.113.20", "remote_port": "51515",
 		"program": "sshd", "process": "/usr/sbin/sshd", "account": "alice",
 		"bytes_out_delta": "2048", "bytes_out_total": "4096",
+		"file_name": "report.txt", "file_size_bytes": "7873",
 		"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
 		"audit_level": "file_transfer_confirmed", "content_visibility": "unsupported",
 	})
@@ -86,6 +87,10 @@ func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
 		ssh.Evidence["remote_port"] != 51515 ||
 		ssh.ProgramName != "sshd" || ssh.Actor != "alice" || ssh.Process != "/usr/sbin/sshd" {
 		t.Fatalf("ssh alert fields = %#v", ssh)
+	}
+	if ssh.Evidence["file_name"] != "report.txt" || fmt.Sprint(ssh.Evidence["file_size_bytes"]) != "7873" ||
+		!strings.Contains(ssh.Message, "report.txt") || !strings.Contains(ssh.Message, "7.7 KiB") {
+		t.Fatalf("SSH file metadata missing from alert: %#v", ssh)
 	}
 
 	// A subsequent sample for the same session updates the same alert without

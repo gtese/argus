@@ -831,6 +831,15 @@ export function AlertsPage({
                   <dd>{selected.evidence.file_names.map(String).join("、")}</dd>
                 </div>
               ) : null}
+              {typeof selected.evidence?.file_name === "string" && selected.evidence.file_name && !Array.isArray(selected.evidence?.file_names) ? (
+                <div>
+                  <dt>回传文件</dt>
+                  <dd>{selected.evidence.file_name}</dd>
+                </div>
+              ) : null}
+              {selected.evidence?.file_size_bytes ? (
+                <div><dt>文件大小</dt><dd>{formatBytes(selected.evidence.file_size_bytes)}</dd></div>
+              ) : null}
               {selected.evidence?.source_path ? (
                 <div><dt>最近来源路径</dt><dd>{String(selected.evidence.source_path)}</dd></div>
               ) : null}

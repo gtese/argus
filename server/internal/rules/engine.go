@@ -454,6 +454,18 @@ func (e *Engine) evaluateRemoteSessionEgress(
 		}
 		title := "File transfer returned through remote SSH session"
 		message := fmt.Sprintf("%s returned data to %s:%d during a transfer confirmed by %s (%s)", formatByteCount(delta), remoteIP, remotePort, transferProcess, classification)
+		if isSSH {
+			switch {
+			case fileName != "":
+				if fileSize := intAttr(attrs, "file_size_bytes"); fileSize > 0 {
+					message = fmt.Sprintf("Server returned %s (%s) to %s:%d during a transfer confirmed by %s", fileName, formatByteCount(int64(fileSize)), remoteIP, remotePort, transferProcess)
+				} else {
+					message = fmt.Sprintf("Server returned %s (%s transferred) to %s:%d during a transfer confirmed by %s", fileName, formatByteCount(delta), remoteIP, remotePort, transferProcess)
+				}
+			case delta > 0:
+				message = fmt.Sprintf("Server returned %s to %s:%d during a transfer confirmed by %s", formatByteCount(delta), remoteIP, remotePort, transferProcess)
+			}
+		}
 		evidence := map[string]any{
 			"session_id": sessionKey, "protocol": protocol,
 			"remote_ip": remoteIP, "remote_port": remotePort, "service_port": servicePort,
@@ -476,6 +488,16 @@ func (e *Engine) evaluateRemoteSessionEgress(
 				if value := strings.TrimSpace(attrs[key]); value != "" {
 					evidence[key] = value
 				}
+			}
+		}
+		if isSSH {
+			for _, key := range []string{"file_name", "file_names", "file_sizes_bytes"} {
+				if value := strings.TrimSpace(attrs[key]); value != "" {
+					evidence[key] = value
+				}
+			}
+			if fileSize := intAttr(attrs, "file_size_bytes"); fileSize > 0 {
+				evidence["file_size_bytes"] = fileSize
 			}
 		}
 		if err := emit(store.Alert{

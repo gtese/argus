@@ -22,6 +22,14 @@ tracepoint is installed.
   Records include the confirmed transfer process, server account/UID,
   cumulative session bytes, per-poll delta and session age. Raw payloads are
   never read.
+- For `sftp-server` returns, an optional `sys_enter_openat` eBPF probe filters
+  in-kernel to the `sftp-server` process and reports read-only file opens. The
+  agent resolves the already-open regular file through `/proc/<pid>/fd`
+  metadata to record only `file_name` and exact `file_size_bytes`; it never
+  reads file contents, traverses directories, or records paths. System
+  library/config opens are ignored. If the descriptor closes before metadata
+  resolution, the event still reports `bytes_out_delta` as transferred bytes
+  and leaves the exact file size unavailable.
 - `--rdp-file-channel` (default true) collects confirmed RDP file return
   events. The root agent discovers only log files currently open by a process
   whose resolved executable is a trusted installed `xrdp-chansrv`, verifies

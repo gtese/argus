@@ -109,13 +109,13 @@ func (c *LinuxCollector) pollRemoteSessions(ctx context.Context, now time.Time, 
 		if delta == 0 {
 			continue
 		}
-		transferProcess := c.confirmedFileTransferProcess(sample, protocol, now)
+		transferProcess, transferFiles := c.confirmedFileTransferProcess(sample, protocol, now)
 		if transferProcess == "" {
 			// Raw SSH terminal output, desktop frames, and other protocol
 			// traffic are not evidence that a file was transferred.
 			continue
 		}
-		record := c.remoteSessionRecord(sessionKey(key), sample, protocol, transferProcess, delta, now.Sub(firstSeen), now)
+		record := c.remoteSessionRecord(sessionKey(key), sample, protocol, transferProcess, transferFiles, delta, now.Sub(firstSeen), now)
 		records = append(records, record)
 	}
 	for key, state := range c.sessionStates {
@@ -126,6 +126,7 @@ func (c *LinuxCollector) pollRemoteSessions(ctx context.Context, now time.Time, 
 	for pid, hint := range c.sessionTransferHints {
 		if !now.Before(hint.Expires) {
 			delete(c.sessionTransferHints, pid)
+			delete(c.sessionTransferFiles, pid)
 		}
 	}
 	for len(c.sessionStates) > defaultMaxRemoteSessions {
@@ -145,7 +146,7 @@ func (c *LinuxCollector) pollRemoteSessions(ctx context.Context, now time.Time, 
 	return records, nil
 }
 
-func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgressSample, protocol, transferProcess string, delta uint64, duration time.Duration, now time.Time) Record {
+func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgressSample, protocol, transferProcess string, transferFiles []transferFileMetadata, delta uint64, duration time.Duration, now time.Time) Record {
 	program := sample.ProcessName
 	if program == "" {
 		program = sessionFallbackProgram(protocol)
@@ -191,33 +192,37 @@ func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgr
 		Protocol: "tcp", DomainVisibility: v1.VisibilityUnknown,
 		BytesOut: delta, DurationMillis: uint64(duration / time.Millisecond),
 	}
+	attributes := map[string]string{
+		"session_id":              sessionID,
+		"protocol":                protocol,
+		"audit_level":             "file_transfer_confirmed",
+		"file_transfer_confirmed": "true",
+		"transfer_process":        cleanValue(transferProcess),
+		"local_ip":                sample.LocalIP,
+		"local_port":              strconv.Itoa(int(sample.LocalPort)),
+		"remote_ip":               sample.RemoteIP,
+		"remote_port":             strconv.Itoa(int(sample.RemotePort)),
+		"bytes_out_total":         strconv.FormatUint(sample.BytesSent, 10),
+		"bytes_out_delta":         strconv.FormatUint(delta, 10),
+		"bytes_in_total":          strconv.FormatUint(sample.BytesReceived, 10),
+		"program_name":            cleanValue(program),
+		"account_source":          accountSource,
+		"content_visibility":      string(v1.VisibilityUnsupported),
+		"session_scope":           "confirmed_file_transfer_return",
+	}
+	for key, value := range transferFileAttributes(transferFiles) {
+		attributes[key] = value
+	}
 	return Record{
 		ObservedAt: now, Kind: v1.EventKindRemoteEgress,
 		Actor: actor, Process: process, Flow: flow,
-		Attributes: map[string]string{
-			"session_id":              sessionID,
-			"protocol":                protocol,
-			"audit_level":             "file_transfer_confirmed",
-			"file_transfer_confirmed": "true",
-			"transfer_process":        cleanValue(transferProcess),
-			"local_ip":                sample.LocalIP,
-			"local_port":              strconv.Itoa(int(sample.LocalPort)),
-			"remote_ip":               sample.RemoteIP,
-			"remote_port":             strconv.Itoa(int(sample.RemotePort)),
-			"bytes_out_total":         strconv.FormatUint(sample.BytesSent, 10),
-			"bytes_out_delta":         strconv.FormatUint(delta, 10),
-			"bytes_in_total":          strconv.FormatUint(sample.BytesReceived, 10),
-			"program_name":            cleanValue(program),
-			"account_source":          accountSource,
-			"content_visibility":      string(v1.VisibilityUnsupported),
-			"session_scope":           "confirmed_file_transfer_return",
-		},
+		Attributes: attributes,
 	}
 }
 
-func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample, protocol string, now time.Time) string {
+func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample, protocol string, now time.Time) (string, []transferFileMetadata) {
 	if protocol != "ssh" || sample.ProcessPID <= 0 {
-		return ""
+		return "", nil
 	}
 	byPID := make(map[int]procInfo, len(c.processes))
 	for _, info := range c.processes {
@@ -231,7 +236,8 @@ func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample
 		for depth := 0; depth < 32 && parent > 1; depth++ {
 			if parent == sample.ProcessPID {
 				delete(c.sessionTransferHints, sample.ProcessPID)
-				return filepathBase(child.process.Executable)
+				files := append([]transferFileMetadata(nil), c.sessionTransferFiles[sample.ProcessPID]...)
+				return filepathBase(child.process.Executable), files
 			}
 			info, ok := byPID[parent]
 			if !ok || info.process.PPID == parent {
@@ -243,10 +249,12 @@ func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample
 	if hint, ok := c.sessionTransferHints[sample.ProcessPID]; ok && now.Before(hint.Expires) {
 		// A short-lived transfer process may have exited before this poll.
 		// Consume the hint so later terminal output is never attributed to it.
+		files := append([]transferFileMetadata(nil), c.sessionTransferFiles[sample.ProcessPID]...)
 		delete(c.sessionTransferHints, sample.ProcessPID)
-		return hint.Process
+		delete(c.sessionTransferFiles, sample.ProcessPID)
+		return hint.Process, files
 	}
-	return ""
+	return "", nil
 }
 
 func (c *LinuxCollector) noteSessionFileTransfer(info procInfo, now time.Time) {
@@ -277,6 +285,7 @@ func (c *LinuxCollector) noteSessionFileTransfer(info procInfo, now time.Time) {
 				Process: filepathBase(info.process.Executable),
 				Expires: now.Add(defaultTransferHintTTL),
 			}
+			c.transferProcessParents[info.process.PID] = parent
 			c.sessionMu.Unlock()
 			return
 		}

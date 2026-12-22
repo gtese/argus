@@ -5,7 +5,7 @@ const maxAlertFileNames = 50
 // mergeRemoteFileEvidence preserves every distinct transferred filename while
 // an RDP session alert aggregates multiple occurrences.
 func mergeRemoteFileEvidence(existing, candidate map[string]any) map[string]any {
-	if candidate == nil || candidate["protocol"] != "rdp" || candidate["file_name"] == nil {
+	if candidate == nil || candidate["file_name"] == nil {
 		return candidate
 	}
 	merged := cloneEvidence(candidate)

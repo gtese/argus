@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,6 +271,60 @@ func TestAlertStreamRemoteCategoryKeepsConfirmedReturnEventsSeparate(t *testing.
 		item.Protocol != "rdp" || item.Evidence["protocol"] != "rdp" ||
 		item.Evidence["file_name"] != "source.zip" || item.Actor != "linyiyao" {
 		t.Fatalf("remote stream item = %#v", item)
+	}
+}
+
+func TestAlertStreamSSHReturnIncludesFileMetadataAndTransferBytes(t *testing.T) {
+	env := newTestEnv(t)
+	deviceID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "source-131", "172.16.50.131")
+	event := v1.Event{
+		ID: "0190f5be-6c00-7000-8000-000000050001", SchemaVersion: v1.SchemaVersion,
+		DeviceID: deviceID, Sequence: 1, CollectedAt: env.now,
+		ClockTrust: v1.ClockTrustReliable, Kind: v1.EventKindRemoteEgress,
+		Host:    v1.Host{Hostname: "source-131", IP: "172.16.50.131"},
+		Actor:   &v1.Actor{UID: 1423602170, Username: "chenang", AccountSource: "ad"},
+		Process: &v1.Process{PID: 543759, Executable: "/usr/sbin/sshd"},
+		Flow: &v1.Flow{
+			SourceIP: "172.16.50.131", SourcePort: 22,
+			DestinationIP: "172.16.10.253", DestinationPort: 58854, Protocol: "tcp",
+		},
+		Attributes: map[string]string{
+			"file_transfer_confirmed": "true", "transfer_process": "sftp-server",
+			"protocol": "ssh", "session_id": "session-ssh",
+			"bytes_out_delta": "8120", "bytes_out_total": "8120",
+			"file_name": "report.txt", "file_size_bytes": "7873",
+		},
+	}
+	hash, err := v1.ChainHash("", []v1.Event{event})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptBatch(t.Context(), deviceID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000050101",
+		DeviceID: deviceID, BatchHash: hash, Signature: "test", Events: []v1.Event{event},
+	}, env.now); err != nil {
+		t.Fatal(err)
+	}
+	cookie := env.login(t)
+	resp := perform(t, env.admin, http.MethodGet,
+		"/api/v1/alerts/stream?limit=200&category=remote_session", nil,
+		map[string]string{"Cookie": cookie})
+	var body struct {
+		Items []alertStreamItem `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 1 {
+		t.Fatalf("SSH return stream items = %#v", body.Items)
+	}
+	item := body.Items[0]
+	if item.Protocol != "ssh" || item.Evidence["file_name"] != "report.txt" ||
+		item.Evidence["file_size_bytes"] != "7873" || item.Evidence["bytes_out_delta"] != "8120" {
+		t.Fatalf("SSH return item = %#v", item)
+	}
+	if !strings.Contains(item.Message, "report.txt") || !strings.Contains(item.Message, "7.7 KiB") {
+		t.Fatalf("SSH return message = %q", item.Message)
 	}
 }
 

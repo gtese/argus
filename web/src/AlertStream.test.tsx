@@ -135,6 +135,38 @@ describe("real-time security alert stream", () => {
     expect(within(detail).queryByText("快速加入白名单")).not.toBeInTheDocument();
   });
 
+  it("shows SSH return file name, exact file size and transferred bytes", async () => {
+    const sshReturn = {
+      ...stream.items[0],
+      id: "event-ssh-return",
+      title: "File transfer returned through remote SSH session",
+      message: "Server returned report.txt (7.7 KiB) to 172.16.10.253:58854 via ssh; transfer confirmed by sftp-server",
+      process: "/usr/sbin/sshd",
+      program_name: "sshd",
+      destination_ip: "172.16.10.253",
+      destination_port: 58854,
+      evidence: {
+        protocol: "ssh",
+        file_transfer_confirmed: true,
+        transfer_process: "sftp-server",
+        file_name: "report.txt",
+        file_size_bytes: "7873",
+        bytes_out_delta: "8120"
+      }
+    };
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(response({ ...stream, count: 1, items: [sshReturn] })));
+    const user = userEvent.setup();
+    render(<AlertStreamPage category="remote_session" heading="回传告警" onSignedOut={vi.fn()} />);
+    await user.click(await screen.findByText(sshReturn.message));
+    const detail = screen.getByRole("dialog", { name: "告警详细信息" });
+    expect(within(detail).getByText("回传文件")).toBeInTheDocument();
+    expect(within(detail).getAllByText("report.txt").length).toBeGreaterThan(0);
+    expect(within(detail).getByText("文件大小")).toBeInTheDocument();
+    expect(within(detail).getByText("7.7 KiB")).toBeInTheDocument();
+    expect(within(detail).getByText("本次回传流量")).toBeInTheDocument();
+    expect(within(detail).getByText("7.9 KiB")).toBeInTheDocument();
+  });
+
   it("expands an occurrence and distinguishes agent observation from gateway decision", async () => {
     vi.mocked(fetch).mockImplementation(() => Promise.resolve(response(stream)));
     const user = userEvent.setup();

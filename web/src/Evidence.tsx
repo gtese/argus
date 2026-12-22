@@ -39,6 +39,8 @@ const SAFE_EVIDENCE_KEYS = new Set([
   "failed",
   "file_name",
   "file_names",
+  "file_size_bytes",
+  "file_sizes_bytes",
   "file_transfer_confirmed",
   "fingerprint_key_id",
   "first_seen_at",

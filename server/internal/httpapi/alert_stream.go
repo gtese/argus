@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -212,7 +213,42 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 			item.Message = fmt.Sprintf("Server returned %s to %s during an RDP transfer confirmed by xrdp-chansrv", event.Attributes["file_name"], firstNonEmpty(event.Attributes["remote_computer"], event.Attributes["remote_ip"]))
 		} else {
 			item.Title = "File transfer returned through remote SSH session"
-			item.Message = fmt.Sprintf("%s transfer confirmed by %s", firstNonEmpty(event.Attributes["protocol"], "remote"), event.Attributes["transfer_process"])
+			protocol := firstNonEmpty(event.Attributes["protocol"], "remote")
+			fileName := strings.TrimSpace(event.Attributes["file_name"])
+			if fileName == "" && event.Attributes["file_names"] != "" {
+				names := strings.Split(event.Attributes["file_names"], "|")
+				cleanNames := make([]string, 0, len(names))
+				for _, name := range names {
+					if name = strings.TrimSpace(name); name != "" {
+						cleanNames = append(cleanNames, name)
+					}
+				}
+				fileName = strings.Join(cleanNames, ", ")
+			}
+			transferBytes := uint64(0)
+			if value := event.Attributes["bytes_out_delta"]; value != "" {
+				transferBytes, _ = strconv.ParseUint(value, 10, 64)
+			}
+			fileSize := uint64(0)
+			if value := event.Attributes["file_size_bytes"]; value != "" {
+				fileSize, _ = strconv.ParseUint(value, 10, 64)
+			}
+			target := item.DestinationIP
+			if item.DestinationPort > 0 {
+				target = fmt.Sprintf("%s:%d", target, item.DestinationPort)
+			}
+			switch {
+			case fileName != "" && fileSize > 0:
+				item.Message = fmt.Sprintf("Server returned %s (%s) to %s via %s; transfer confirmed by %s", fileName, formatStreamBytes(fileSize), target, protocol, event.Attributes["transfer_process"])
+			case fileName != "" && transferBytes > 0:
+				item.Message = fmt.Sprintf("Server returned %s (%s transferred) to %s via %s; transfer confirmed by %s", fileName, formatStreamBytes(transferBytes), target, protocol, event.Attributes["transfer_process"])
+			case fileName != "":
+				item.Message = fmt.Sprintf("Server returned %s to %s via %s; transfer confirmed by %s", fileName, target, protocol, event.Attributes["transfer_process"])
+			case transferBytes > 0:
+				item.Message = fmt.Sprintf("Server returned %s to %s via %s; transfer confirmed by %s", formatStreamBytes(transferBytes), target, protocol, event.Attributes["transfer_process"])
+			default:
+				item.Message = fmt.Sprintf("%s transfer confirmed by %s", protocol, event.Attributes["transfer_process"])
+			}
 		}
 		for key, value := range event.Attributes {
 			item.Evidence[key] = value
@@ -256,6 +292,23 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 		}
 	}
 	return item, true
+}
+
+func formatStreamBytes(value uint64) string {
+	if value < 1024 {
+		return fmt.Sprintf("%d B", value)
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	number := float64(value)
+	unit := 0
+	for number >= 1024 && unit < len(units) {
+		number /= 1024
+		unit++
+	}
+	if unit == 0 {
+		return fmt.Sprintf("%d B", value)
+	}
+	return fmt.Sprintf("%.1f %s", number, units[unit-1])
 }
 
 func gatewayDomainsNear(event v1.Event, summaries []store.GatewaySummaryRecord) []string {

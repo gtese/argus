@@ -64,15 +64,17 @@ type LinuxCollector struct {
 	startupMu         sync.Mutex
 	startupReasons    []string
 
-	sessionMu            sync.Mutex
-	sessionStates        map[string]remoteSessionState
-	sessionUsers         map[string]string
-	sessionTransferHints map[int]sessionTransferHint
-	pendingProxyMu       sync.Mutex
-	pendingProxy         map[flowHintKey]pendingProxyRecord
-	pendingTCPMu         sync.Mutex
-	pendingTCP           map[tcpConfirmKey]pendingTCPRecord
-	confirmedTCP         map[tcpConfirmKey]time.Time
+	sessionMu              sync.Mutex
+	sessionStates          map[string]remoteSessionState
+	sessionUsers           map[string]string
+	sessionTransferHints   map[int]sessionTransferHint
+	sessionTransferFiles   map[int][]transferFileMetadata
+	transferProcessParents map[int]int
+	pendingProxyMu         sync.Mutex
+	pendingProxy           map[flowHintKey]pendingProxyRecord
+	pendingTCPMu           sync.Mutex
+	pendingTCP             map[tcpConfirmKey]pendingTCPRecord
+	confirmedTCP           map[tcpConfirmKey]time.Time
 }
 
 type pendingProxyRecord struct {
@@ -125,15 +127,17 @@ func NewLinuxCollector(opts LinuxOptions) *LinuxCollector {
 		})
 	}
 	collector := &LinuxCollector{
-		opts:        opts,
-		accounts:    opts.Accounts,
-		auth:        newAuthTailer(opts.AuthLogPath, opts.ReadExistingAuth),
-		coverage:    DefaultCoverage(),
-		processes:   make(map[procKey]procInfo),
-		flows:       make(map[flowKey]flowState),
-		recentFlows: make(map[int]recentFlow),
-		hints:       newFlowHintCache(DefaultMaxFlowHints, 10*time.Minute),
-		ebpfCh:      make(chan ebpfObservation, opts.MaxQueue),
+		opts:                   opts,
+		accounts:               opts.Accounts,
+		auth:                   newAuthTailer(opts.AuthLogPath, opts.ReadExistingAuth),
+		coverage:               DefaultCoverage(),
+		processes:              make(map[procKey]procInfo),
+		flows:                  make(map[flowKey]flowState),
+		recentFlows:            make(map[int]recentFlow),
+		hints:                  newFlowHintCache(DefaultMaxFlowHints, 10*time.Minute),
+		ebpfCh:                 make(chan ebpfObservation, opts.MaxQueue),
+		sessionTransferFiles:   make(map[int][]transferFileMetadata),
+		transferProcessParents: make(map[int]int),
 	}
 	collector.hints.onHint = collector.observeProxyDomainHint
 	collector.coverage.CollectedAt = opts.Now().UTC()

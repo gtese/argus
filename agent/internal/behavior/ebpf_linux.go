@@ -23,6 +23,7 @@ type ebpfRuntime struct {
 	reader *perf.Reader
 	progs  []*ebpf.Program
 	links  []link.Link
+	openat bool
 }
 
 func (r *ebpfRuntime) Close() error {
@@ -102,6 +103,20 @@ func startEBPF(_ context.Context, out chan<- ebpfObservation) (*ebpfRuntime, err
 		return nil, fmt.Errorf("attach sock/inet_sock_set_state: %w", err)
 	}
 	runtime.links = append(runtime.links, tcpLink)
+	openat, err := ebpf.NewProgram(ebpfOpenatProgramSpec(events.FD()))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "argus-agent: SFTP file metadata probe unavailable: %v\n", err)
+	} else {
+		openatLink, attachErr := link.Tracepoint("syscalls", "sys_enter_openat", openat, nil)
+		if attachErr != nil {
+			_ = openat.Close()
+			fmt.Fprintf(os.Stderr, "argus-agent: SFTP file metadata probe attach failed: %v\n", attachErr)
+		} else {
+			runtime.progs = append(runtime.progs, openat)
+			runtime.links = append(runtime.links, openatLink)
+			runtime.openat = true
+		}
+	}
 	go func() {
 		for {
 			record, err := reader.Read()
@@ -121,6 +136,17 @@ func startEBPF(_ context.Context, out chan<- ebpfObservation) (*ebpfRuntime, err
 				continue
 			}
 			kind := binary.LittleEndian.Uint32(record.RawSample[0:4])
+			if kind == ebpfEventOpen {
+				observation, ok := decodeOpenatSample(record.RawSample, record.LostSamples, time.Now())
+				if !ok {
+					continue
+				}
+				select {
+				case out <- observation:
+				default:
+				}
+				continue
+			}
 			if kind == ebpfEventTCPState {
 				if len(record.RawSample) < 64 {
 					continue
@@ -169,6 +195,59 @@ func startEBPF(_ context.Context, out chan<- ebpfObservation) (*ebpfRuntime, err
 		}
 	}()
 	return runtime, nil
+}
+
+// ebpfOpenatProgramSpec emits read-only file opens performed by the
+// sftp-server process. The path is metadata only; file contents are never
+// read or copied into the event.
+func ebpfOpenatProgramSpec(eventsFD int) *ebpf.ProgramSpec {
+	instructions := asm.Instructions{
+		asm.Mov.Reg(asm.R6, asm.R1),
+		asm.Mov.Imm(asm.R2, 0),
+	}
+	for offset := int16(-320); offset <= -36; offset += 4 {
+		instructions = append(instructions, asm.StoreMem(asm.RFP, offset, asm.R2, asm.Word))
+	}
+	instructions = append(instructions,
+		asm.Mov.Reg(asm.R1, asm.RFP),
+		asm.Add.Imm(asm.R1, -32),
+		asm.Mov.Imm(asm.R2, 16),
+		asm.FnGetCurrentComm.Call(),
+		asm.LoadMem(asm.R0, asm.RFP, -32, asm.Word),
+		asm.JNE.Imm(asm.R0, int32(0x70746673), "exit"), // sftp
+		asm.LoadMem(asm.R0, asm.RFP, -28, asm.Word),
+		asm.JNE.Imm(asm.R0, int32(0x7265732d), "exit"), // -ser
+		asm.LoadMem(asm.R0, asm.RFP, -24, asm.Word),
+		asm.JNE.Imm(asm.R0, int32(0x00726576), "exit"), // ver\0
+		asm.Mov.Imm(asm.R2, int32(ebpfEventOpen)),
+		asm.StoreMem(asm.RFP, -320, asm.R2, asm.Word),
+		asm.FnGetCurrentPidTgid.Call(),
+		asm.StoreMem(asm.RFP, -316, asm.R0, asm.Word),
+		asm.Mov.Reg(asm.R1, asm.R0),
+		asm.RSh.Imm(asm.R1, 32),
+		asm.StoreMem(asm.RFP, -312, asm.R1, asm.Word),
+		asm.LoadMem(asm.R3, asm.R6, 24, asm.DWord), // filename pointer
+		asm.JEq.Imm(asm.R3, 0, "exit"),
+		asm.Mov.Reg(asm.R1, asm.RFP),
+		asm.Add.Imm(asm.R1, -304),
+		asm.Mov.Imm(asm.R2, 256),
+		asm.FnProbeReadUserStr.Call(),
+		asm.LoadMem(asm.R0, asm.R6, 32, asm.Word), // flags
+		asm.StoreMem(asm.RFP, -308, asm.R0, asm.Word),
+		asm.Mov.Reg(asm.R1, asm.R6),
+		asm.LoadMapPtr(asm.R2, eventsFD),
+		asm.LoadImm(asm.R3, 0xffffffff, asm.DWord),
+		asm.Mov.Reg(asm.R4, asm.RFP),
+		asm.Add.Imm(asm.R4, -320),
+		asm.Mov.Imm(asm.R5, 288),
+		asm.FnPerfEventOutput.Call(),
+		asm.Mov.Imm(asm.R0, 0).WithSymbol("exit"),
+		asm.Return(),
+	)
+	return &ebpf.ProgramSpec{
+		Name: "argus_openat", Type: ebpf.TracePoint, License: "GPL",
+		Instructions: instructions,
+	}
 }
 
 func ebpfTCPStateProgramSpec(eventsFD int) *ebpf.ProgramSpec {

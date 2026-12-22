@@ -11,6 +11,7 @@ const (
 	ebpfEventExit     uint32 = 2
 	ebpfEventConnect  uint32 = 3
 	ebpfEventTCPState uint32 = 4
+	ebpfEventOpen     uint32 = 5
 )
 
 type ebpfObservation struct {
@@ -23,6 +24,8 @@ type ebpfObservation struct {
 	DestinationIP   string
 	SourcePort      uint16
 	DestinationPort uint16
+	OpenFlags       uint32
+	FilePath        string
 	Lost            uint64
 	ObservedAt      time.Time
 }
@@ -40,6 +43,10 @@ func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 		c.pollMu.Lock()
 		c.handleTCPStateObservation(observation, now)
 		c.pollMu.Unlock()
+		return
+	}
+	if observation.Kind == ebpfEventOpen {
+		c.observeTransferOpen(observation)
 		return
 	}
 	if observation.PID == 0 {
@@ -81,6 +88,11 @@ func (c *LinuxCollector) handleEBPF(observation ebpfObservation) {
 			}
 		}
 		if found {
+			if isFileTransferProcess(old.process.Executable) {
+				c.sessionMu.Lock()
+				delete(c.transferProcessParents, pid)
+				c.sessionMu.Unlock()
+			}
 			c.enqueueRelevant([]Record{{
 				ObservedAt: now,
 				Kind:       v1.EventKindProcessExit,
