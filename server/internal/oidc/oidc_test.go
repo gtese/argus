@@ -23,6 +23,7 @@ type mockIDP struct {
 	nonce          string
 	challenge      string
 	roles          []string
+	username       string
 	issueNonce     string
 	code           string
 	clientID       string
@@ -38,7 +39,7 @@ func newMockIDP(t *testing.T) *mockIDP {
 		t.Fatal(err)
 	}
 	m := &mockIDP{
-		key: key, roles: []string{"sec:admin"}, code: "auth-code",
+		key: key, roles: []string{"sec:admin"}, username: "alice", code: "auth-code",
 		clientID: "sec", clientSecret: "client-secret",
 	}
 	mux := http.NewServeMux()
@@ -98,7 +99,7 @@ func (m *mockIDP) token(w http.ResponseWriter, r *http.Request) {
 	token := m.signToken(map[string]any{
 		"iss": m.server.URL, "sub": "user-subject", "aud": m.clientID,
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "nonce": nonce,
-		"preferred_username": "alice", "name": "Alice", "email": "alice@tri.local",
+		"preferred_username": m.username, "name": "Alice", "email": "alice@tri.local",
 		"roles": m.roles,
 	})
 	w.Header().Set("Content-Type", "application/json")
@@ -210,6 +211,48 @@ func TestSafeUsernameRejectsControlCharacters(t *testing.T) {
 	}
 	if got := safeUsername(fmt.Sprintf(" %s ", "a")); got != "a" {
 		t.Fatalf("safeUsername trim = %q", got)
+	}
+}
+
+func TestManagerAllowsExplicitOIDCAdminWithoutRoleClaim(t *testing.T) {
+	idp := newMockIDP(t)
+	idp.roles = []string{"other"}
+	idp.username = "PanHongYang"
+	manager := NewManager(Config{
+		Issuer: idp.server.URL, ClientID: idp.clientID, ClientSecret: idp.clientSecret,
+		RedirectURL: "https://sec.tri.local/api/v1/auth/oidc/callback",
+		AdminUsers:  []string{"panhongyang"},
+	})
+	start, err := manager.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = idp.acceptStart(t, start.AuthorizationURL)
+	identity, err := manager.Complete(t.Context(), start.State, idp.code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.Username != "PanHongYang" {
+		t.Fatalf("identity.Username = %q", identity.Username)
+	}
+}
+
+func TestManagerRejectsUnlistedOIDCUserWithoutRoleClaim(t *testing.T) {
+	idp := newMockIDP(t)
+	idp.roles = []string{"other"}
+	idp.username = "wangxinyao"
+	manager := NewManager(Config{
+		Issuer: idp.server.URL, ClientID: idp.clientID, ClientSecret: idp.clientSecret,
+		RedirectURL: "https://sec.tri.local/api/v1/auth/oidc/callback",
+		AdminUsers:  []string{"panhongyang"},
+	})
+	start, err := manager.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = idp.acceptStart(t, start.AuthorizationURL)
+	if _, err := manager.Complete(t.Context(), start.State, idp.code); err != ErrForbidden {
+		t.Fatalf("Complete() error = %v, want ErrForbidden", err)
 	}
 }
 

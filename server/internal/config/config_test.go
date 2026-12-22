@@ -75,6 +75,7 @@ func TestLoadParsesOIDCConfiguration(t *testing.T) {
 		"ARGUS_OIDC_CLIENT_ID":     "sec",
 		"ARGUS_OIDC_CLIENT_SECRET": "client-secret",
 		"ARGUS_OIDC_REDIRECT_URL":  "https://sec.tri.local/api/v1/auth/oidc/callback",
+		"ARGUS_OIDC_ADMIN_USERS":   "PanHongYang, wangxinyao,panhongyang",
 	}
 	cfg, err := Load(func(key string) string { return values[key] })
 	if err != nil {
@@ -82,6 +83,20 @@ func TestLoadParsesOIDCConfiguration(t *testing.T) {
 	}
 	if !cfg.OIDCEnabled || cfg.OIDCClientID != "sec" || cfg.OIDCRedirectURL == "" {
 		t.Fatalf("OIDC config = %#v", cfg)
+	}
+	if len(cfg.OIDCAdminUsers) != 2 || cfg.OIDCAdminUsers[0] != "panhongyang" || cfg.OIDCAdminUsers[1] != "wangxinyao" {
+		t.Fatalf("OIDCAdminUsers = %#v", cfg.OIDCAdminUsers)
+	}
+}
+
+func TestLoadRejectsInvalidOIDCAdminUsername(t *testing.T) {
+	if _, err := Load(func(key string) string {
+		if key == "ARGUS_OIDC_ADMIN_USERS" {
+			return "alice,../../root"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("Load accepted an invalid OIDC admin username")
 	}
 }
 

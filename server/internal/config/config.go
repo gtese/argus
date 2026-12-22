@@ -28,6 +28,7 @@ type Config struct {
 	OIDCClientID         string
 	OIDCClientSecret     string
 	OIDCRedirectURL      string
+	OIDCAdminUsers       []string
 	FingerprintPublicKey string
 	FingerprintKeyIDs    map[string]struct{}
 	ArchiveDirectory     string
@@ -99,6 +100,10 @@ func Load(getenv func(string) string) (Config, error) {
 	oidcRedirect := strings.TrimSpace(getenv("ARGUS_OIDC_REDIRECT_URL"))
 	if oidcRedirect == "" {
 		oidcRedirect = "https://sec.tri.local/api/v1/auth/oidc/callback"
+	}
+	oidcAdminUsers, err := parseOIDCAdminUsers(getenv("ARGUS_OIDC_ADMIN_USERS"))
+	if err != nil {
+		return Config{}, err
 	}
 	archiveOnlineDays, err := positiveIntEnv(getenv, "ARGUS_ARCHIVE_ONLINE_DAYS", 30)
 	if err != nil {
@@ -205,6 +210,7 @@ func Load(getenv func(string) string) (Config, error) {
 		AllowedOrigin: allowedOrigin,
 		OIDCEnabled:   oidcEnabled, OIDCIssuer: oidcIssuer, OIDCClientID: oidcClientID,
 		OIDCClientSecret: getenv("ARGUS_OIDC_CLIENT_SECRET"), OIDCRedirectURL: oidcRedirect,
+		OIDCAdminUsers:       oidcAdminUsers,
 		FingerprintPublicKey: strings.TrimSpace(getenv("ARGUS_FINGERPRINT_PUBLIC_KEY")),
 		FingerprintKeyIDs:    fingerprintKeyIDs,
 		ArchiveDirectory:     strings.TrimSpace(getenv("ARGUS_ARCHIVE_DIR")),
@@ -242,6 +248,33 @@ func splitList(raw, fallback string) ([]string, error) {
 }
 
 var fingerprintKeyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func parseOIDCAdminUsers(raw string) ([]string, error) {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, item := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+	}) {
+		username := strings.ToLower(strings.TrimSpace(item))
+		if username == "" {
+			continue
+		}
+		if len(username) > 255 || strings.ContainsAny(username, "/\\") {
+			return nil, fmt.Errorf("ARGUS_OIDC_ADMIN_USERS contains an invalid username")
+		}
+		for _, r := range username {
+			if r < 0x20 || r == 0x7f {
+				return nil, fmt.Errorf("ARGUS_OIDC_ADMIN_USERS contains an invalid username")
+			}
+		}
+		if _, ok := seen[username]; ok {
+			continue
+		}
+		seen[username] = struct{}{}
+		out = append(out, username)
+	}
+	return out, nil
+}
 
 func parseFingerprintKeyIDs(raw string) (map[string]struct{}, error) {
 	out := make(map[string]struct{})

@@ -253,6 +253,7 @@ func runServer() error {
 		service.OIDC = argusoidc.NewManager(argusoidc.Config{
 			Issuer: cfg.OIDCIssuer, ClientID: cfg.OIDCClientID,
 			ClientSecret: cfg.OIDCClientSecret, RedirectURL: cfg.OIDCRedirectURL,
+			AdminUsers: cfg.OIDCAdminUsers,
 		})
 	}
 	admin := &http.Server{

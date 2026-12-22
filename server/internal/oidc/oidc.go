@@ -32,6 +32,7 @@ type Config struct {
 	ClientID     string
 	ClientSecret string
 	RedirectURL  string
+	AdminUsers   []string
 }
 
 type Identity struct {
@@ -61,10 +62,18 @@ type Manager struct {
 	discovered *gooidc.Provider
 	oauth      *oauth2.Config
 	flows      map[string]flow
+	adminUsers map[string]struct{}
 }
 
 func NewManager(cfg Config) *Manager {
-	return &Manager{cfg: cfg, flows: make(map[string]flow)}
+	adminUsers := make(map[string]struct{}, len(cfg.AdminUsers))
+	for _, username := range cfg.AdminUsers {
+		username = strings.ToLower(strings.TrimSpace(username))
+		if username != "" {
+			adminUsers[username] = struct{}{}
+		}
+	}
+	return &Manager{cfg: cfg, flows: make(map[string]flow), adminUsers: adminUsers}
 }
 
 func (m *Manager) Enabled() bool {
@@ -208,16 +217,24 @@ func (m *Manager) Complete(ctx context.Context, state, code string) (Identity, e
 	if err := idToken.Claims(&claims); err != nil {
 		return Identity{}, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
-	if !hasAdminRole(claims.Roles) && !hasAdminRole(claims.RealmAccess.Roles) {
-		return Identity{}, ErrForbidden
-	}
 	username := safeUsername(firstNonEmpty(claims.PreferredUsername, claims.Email, claims.Subject))
 	if username == "" {
 		return Identity{}, ErrInvalidToken
 	}
+	if !m.isAdmin(username, claims.Roles) && !hasAdminRole(claims.RealmAccess.Roles) {
+		return Identity{}, ErrForbidden
+	}
 	return Identity{
 		Subject: claims.Subject, Username: username, Name: claims.Name, Email: claims.Email,
 	}, nil
+}
+
+func (m *Manager) isAdmin(username string, roles []string) bool {
+	if hasAdminRole(roles) {
+		return true
+	}
+	_, ok := m.adminUsers[strings.ToLower(username)]
+	return ok
 }
 
 func (m *Manager) Cancel(state string) {

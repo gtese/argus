@@ -20,6 +20,13 @@ The role is mapped to the independent `Group_ArgusAdmins` group. It is
 deliberately not mapped to `Group_Roots`, so administrative rights in other
 applications do not automatically grant Argus administration.
 
+`ARGUS_OIDC_ADMIN_USERS` is an optional comma-separated list of named domain
+accounts that may also enter Argus without the `sec:admin` role claim. Match is
+case-insensitive and applies only after the IdP signed identity token has been
+verified by Argus. The deployed control node currently grants named access to
+`panhongyang` and `wangxinyao`; group-based `sec:admin` authorization remains
+unchanged. After changing this environment value, restart `argus-server`.
+
 The deployed identity configuration on `trivm101` is maintained by
 `/home/linyiyao/projects/oidc-work/deploy/scripts/configure.py`. The Argus
 configuration adds client `sec`, creates role `sec:admin`, maps it to
