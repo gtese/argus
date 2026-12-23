@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
@@ -54,6 +55,7 @@ type remoteSessionState struct {
 
 type sessionTransferHint struct {
 	Process string
+	Args    []string
 	Expires time.Time
 }
 
@@ -109,13 +111,13 @@ func (c *LinuxCollector) pollRemoteSessions(ctx context.Context, now time.Time, 
 		if delta == 0 {
 			continue
 		}
-		transferProcess, transferFiles := c.confirmedFileTransferProcess(sample, protocol, now)
+		transferProcess, transferArgs, transferFiles := c.confirmedFileTransferProcess(sample, protocol, now)
 		if transferProcess == "" {
 			// Raw SSH terminal output, desktop frames, and other protocol
 			// traffic are not evidence that a file was transferred.
 			continue
 		}
-		record := c.remoteSessionRecord(sessionKey(key), sample, protocol, transferProcess, transferFiles, delta, now.Sub(firstSeen), now)
+		record := c.remoteSessionRecord(sessionKey(key), sample, protocol, transferProcess, transferArgs, transferFiles, delta, now.Sub(firstSeen), now)
 		records = append(records, record)
 	}
 	for key, state := range c.sessionStates {
@@ -146,7 +148,7 @@ func (c *LinuxCollector) pollRemoteSessions(ctx context.Context, now time.Time, 
 	return records, nil
 }
 
-func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgressSample, protocol, transferProcess string, transferFiles []transferFileMetadata, delta uint64, duration time.Duration, now time.Time) Record {
+func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgressSample, protocol, transferProcess string, transferArgs []string, transferFiles []transferFileMetadata, delta uint64, duration time.Duration, now time.Time) Record {
 	program := sample.ProcessName
 	if program == "" {
 		program = sessionFallbackProgram(protocol)
@@ -210,6 +212,11 @@ func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgr
 		"content_visibility":      string(v1.VisibilityUnsupported),
 		"session_scope":           "confirmed_file_transfer_return",
 	}
+	if len(transferArgs) > 0 {
+		if encoded, err := json.Marshal(transferArgs); err == nil {
+			attributes["transfer_args"] = string(encoded)
+		}
+	}
 	for key, value := range transferFileAttributes(transferFiles) {
 		attributes[key] = value
 	}
@@ -220,9 +227,9 @@ func (c *LinuxCollector) remoteSessionRecord(sessionID string, sample sessionEgr
 	}
 }
 
-func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample, protocol string, now time.Time) (string, []transferFileMetadata) {
+func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample, protocol string, now time.Time) (string, []string, []transferFileMetadata) {
 	if protocol != "ssh" || sample.ProcessPID <= 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	byPID := make(map[int]procInfo, len(c.processes))
 	for _, info := range c.processes {
@@ -237,7 +244,8 @@ func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample
 			if parent == sample.ProcessPID {
 				delete(c.sessionTransferHints, sample.ProcessPID)
 				files := append([]transferFileMetadata(nil), c.sessionTransferFiles[sample.ProcessPID]...)
-				return filepathBase(child.process.Executable), files
+				args := append([]string(nil), child.process.Args...)
+				return filepathBase(child.process.Executable), args, files
 			}
 			info, ok := byPID[parent]
 			if !ok || info.process.PPID == parent {
@@ -250,11 +258,12 @@ func (c *LinuxCollector) confirmedFileTransferProcess(sample sessionEgressSample
 		// A short-lived transfer process may have exited before this poll.
 		// Consume the hint so later terminal output is never attributed to it.
 		files := append([]transferFileMetadata(nil), c.sessionTransferFiles[sample.ProcessPID]...)
+		args := append([]string(nil), hint.Args...)
 		delete(c.sessionTransferHints, sample.ProcessPID)
 		delete(c.sessionTransferFiles, sample.ProcessPID)
-		return hint.Process, files
+		return hint.Process, args, files
 	}
-	return "", nil
+	return "", nil, nil
 }
 
 func (c *LinuxCollector) noteSessionFileTransfer(info procInfo, now time.Time) {
@@ -283,6 +292,7 @@ func (c *LinuxCollector) noteSessionFileTransfer(info procInfo, now time.Time) {
 			}
 			c.sessionTransferHints[parent] = sessionTransferHint{
 				Process: filepathBase(info.process.Executable),
+				Args:    append([]string(nil), info.process.Args...),
 				Expires: now.Add(defaultTransferHintTTL),
 			}
 			c.transferProcessParents[info.process.PID] = parent

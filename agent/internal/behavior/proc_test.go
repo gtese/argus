@@ -357,6 +357,51 @@ func TestLinuxCollectorResolvesADProcessUIDWithAccountSource(t *testing.T) {
 	t.Fatalf("missing resolved process.exec record: %+v", records)
 }
 
+func TestArchiveToolsRetainExtendedArgumentsAndRedactPasswords(t *testing.T) {
+	procRoot := filepath.Join(t.TempDir(), "proc")
+	resolve := func(uid uint32) identity.Account {
+		return identity.Account{UID: uid, Username: "engineer", Source: identity.SourceAD, Known: true}
+	}
+
+	tarArgs := []string{"/usr/bin/tar", "-cf", "-"}
+	for index := 0; index < 40; index++ {
+		tarArgs = append(tarArgs, "/data/project/rtl/file_"+strconv.Itoa(index)+".v")
+	}
+	createProc(t, procRoot, 501, 1423602134, 1, tarArgs, "/data/project", "")
+	if err := os.Remove(filepath.Join(procRoot, "501", "exe")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin/tar", filepath.Join(procRoot, "501", "exe")); err != nil {
+		t.Fatal(err)
+	}
+	tar, err := readProcessWithLookup(procRoot, 501, DefaultMaxArgs, DefaultMaxArgBytes, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tar.process.Args) != len(tarArgs) || strings.Join(tar.process.Args, "\x00") != strings.Join(tarArgs, "\x00") {
+		t.Fatalf("tar args len=%d, want %d: %#v", len(tar.process.Args), len(tarArgs), tar.process.Args)
+	}
+
+	zipArgs := []string{"/usr/bin/zip", "-P", "do-not-store-this", "-r", "/tmp/review.zip", "/data/project/rtl"}
+	createProc(t, procRoot, 502, 1423602134, 1, zipArgs, "/data/project", "")
+	if err := os.Remove(filepath.Join(procRoot, "502", "exe")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin/zip", filepath.Join(procRoot, "502", "exe")); err != nil {
+		t.Fatal(err)
+	}
+	zip, err := readProcessWithLookup(procRoot, 502, DefaultMaxArgs, DefaultMaxArgBytes, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zip.process.Args) != len(zipArgs) || zip.process.Args[2] != "[REDACTED]" {
+		t.Fatalf("zip args were truncated or password leaked: %#v", zip.process.Args)
+	}
+	if zip.process.Args[4] != "/tmp/review.zip" || zip.process.Args[5] != "/data/project/rtl" {
+		t.Fatalf("zip paths were not preserved: %#v", zip.process.Args)
+	}
+}
+
 func createProc(t *testing.T, procRoot string, pid, uid, ppid int, args []string, cwd, inode string) {
 	t.Helper()
 	base := filepath.Join(procRoot, strconv.Itoa(pid))

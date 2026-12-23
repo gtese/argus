@@ -71,6 +71,7 @@ const SAFE_EVIDENCE_KEYS = new Set([
   "transfer_direction",
   "transfer_evidence",
   "tool",
+  "transfer_args",
   "transfer_process",
   "tab_id",
   "url",

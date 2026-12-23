@@ -38,6 +38,7 @@ describe("content evidence and retention views", () => {
       content_type: "credential",
       masked_hash: "hmac:1234",
       rule_ids: ["private-key"],
+      transfer_args: `["/usr/bin/tar","-cf","-","/data/project"]`,
       body: "TOP-SECRET-BODY",
       raw_payload: "MORE-SECRET",
       nested: { snippet: "SECRET-SNIPPET", destination_ip: "203.0.113.9" }
@@ -45,7 +46,8 @@ describe("content evidence and retention views", () => {
     expect(safe).toEqual({
       content_type: "credential",
       masked_hash: "hmac:1234",
-      rule_ids: ["private-key"]
+      rule_ids: ["private-key"],
+      transfer_args: `["/usr/bin/tar","-cf","-","/data/project"]`
     });
     expect(JSON.stringify(safe)).not.toContain("SECRET");
   });

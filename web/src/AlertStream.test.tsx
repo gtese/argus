@@ -151,7 +151,8 @@ describe("real-time security alert stream", () => {
         transfer_process: "sftp-server",
         file_name: "report.txt",
         file_size_bytes: "7873",
-        bytes_out_delta: "8120"
+        bytes_out_delta: "8120",
+        transfer_args: `["/usr/bin/tar","-C","/data/my project","-cf","-","rtl"]`
       }
     };
     vi.mocked(fetch).mockImplementation(() => Promise.resolve(response({ ...stream, count: 1, items: [sshReturn] })));
@@ -165,6 +166,8 @@ describe("real-time security alert stream", () => {
     expect(within(detail).getByText("7.7 KiB")).toBeInTheDocument();
     expect(within(detail).getByText("本次回传流量")).toBeInTheDocument();
     expect(within(detail).getByText("7.9 KiB")).toBeInTheDocument();
+    expect(within(detail).getByText("传输命令")).toBeInTheDocument();
+    expect(within(detail).getByText("/usr/bin/tar -C '/data/my project' -cf - rtl")).toBeInTheDocument();
   });
 
   it("expands an occurrence and distinguishes agent observation from gateway decision", async () => {

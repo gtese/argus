@@ -15,7 +15,7 @@ var transferExecutableNames = map[string]struct{}{
 	"ncat": {}, "netcat": {}, "socat": {}, "sshfs": {}, "smbclient": {},
 	"mount.cifs": {}, "openssl": {}, "firefox": {}, "firefox-esr": {},
 	"chrome": {}, "google-chrome": {}, "chromium": {}, "chromium-browser": {},
-	"microsoft-edge": {}, "msedge": {},
+	"microsoft-edge": {}, "msedge": {}, "tar": {}, "zip": {},
 }
 
 var containerRuntimeExecutables = map[string]struct{}{

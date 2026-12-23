@@ -79,6 +79,27 @@ function returnFileSizes(evidence?: Record<string, unknown>): string[] {
   return [];
 }
 
+function transferArguments(evidence?: Record<string, unknown>): string[] {
+  const value = evidence?.transfer_args;
+  if (Array.isArray(value)) {
+    return value.map(String).filter(Boolean);
+  }
+  if (typeof value !== "string" || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
+  } catch {
+    return [value];
+  }
+  return [value];
+}
+
+function displayTransferCommand(args: string[]): string {
+  return args.map((arg) =>
+    /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`
+  ).join(" ");
+}
+
 function proxyDomains(item: AlertStreamItem): string[] {
   const value = item.evidence?.proxy_domains;
   return Array.isArray(value)
@@ -402,6 +423,12 @@ export function AlertStreamPage({
                     <dt>本次回传流量</dt>
                     <dd>{formatTransferBytes(selected.evidence?.bytes_out_delta || selected.evidence?.bytes_out_total)}</dd>
                   </div>
+                  {transferArguments(selected.evidence).length > 0 ? (
+                    <div>
+                      <dt>传输命令</dt>
+                      <dd><code>{displayTransferCommand(transferArguments(selected.evidence))}</code></dd>
+                    </div>
+                  ) : null}
                 </>
               ) : null}
             </dl>

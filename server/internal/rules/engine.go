@@ -491,7 +491,7 @@ func (e *Engine) evaluateRemoteSessionEgress(
 			}
 		}
 		if isSSH {
-			for _, key := range []string{"file_name", "file_names", "file_sizes_bytes"} {
+			for _, key := range []string{"file_name", "file_names", "file_sizes_bytes", "transfer_args"} {
 				if value := strings.TrimSpace(attrs[key]); value != "" {
 					evidence[key] = value
 				}

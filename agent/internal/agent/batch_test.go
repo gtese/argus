@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -321,6 +322,39 @@ func TestBuildBatchWithBehaviorRedactsAndMarksDegradedCoverage(t *testing.T) {
 	if !VerifyBatchSignature(&key.PublicKey, batch) {
 		t.Fatal("batch signature did not verify")
 	}
+}
+
+func TestBuildBatchKeepsExtendedTarArguments(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"/usr/bin/tar", "-C", "/data/project", "-cf", "-"}
+	for index := 0; index < 40; index++ {
+		args = append(args, "/data/project/rtl/file_"+strconv.Itoa(index)+".v")
+	}
+	records := []behavior.Record{{
+		ObservedAt: time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC),
+		Kind:       v1.EventKindProcessExec,
+		Actor:      &v1.Actor{UID: 1423602134, Username: "wangzi", AccountSource: "ad"},
+		Process:    &v1.Process{PID: 42, PPID: 1, Executable: "/usr/bin/tar", Args: args},
+	}}
+	batch, err := BuildBatchWithBehavior(testSnapshot(), records, behavior.Coverage{Mode: "ebpf_proc_authlog"}, 1, "", RunOptions{
+		DeviceID: "device-1", AgentVersion: "0.5.9", Interval: time.Minute, Key: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range batch.Events {
+		if event.Kind == v1.EventKindProcessExec {
+			if event.Process == nil || len(event.Process.Args) != len(args) ||
+				event.Process.Args[len(args)-1] != args[len(args)-1] {
+				t.Fatalf("tar arguments were truncated: %#v", event.Process)
+			}
+			return
+		}
+	}
+	t.Fatal("tar process.exec event missing")
 }
 
 func TestBuildBatchSuppressesUnchangedDegradedEventButKeepsHeartbeatStatus(t *testing.T) {

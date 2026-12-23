@@ -22,6 +22,11 @@ tracepoint is installed.
   Records include the confirmed transfer process, server account/UID,
   cumulative session bytes, per-poll delta and session age. Raw payloads are
   never read.
+- Human `tar` and `zip` executions retain their complete bounded command line
+  (up to 256 arguments and 64 KiB) in `process.exec`, with known password or
+  token values redacted. When these tools confirm an SSH return, the same
+  sanitized argument array is attached to the remote-egress evidence as
+  `transfer_args`, preserving archive names, options and file paths.
 - For `sftp-server` returns, an optional `sys_enter_openat` eBPF probe filters
   in-kernel to the `sftp-server` process and reports read-only file opens. The
   agent resolves the already-open regular file through `/proc/<pid>/fd`

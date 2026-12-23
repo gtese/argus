@@ -173,8 +173,11 @@ func TestShortFileTransferLeavesConfirmedProcessHint(t *testing.T) {
 		process: v1.Process{PID: 4100, PPID: 1, Executable: "/usr/sbin/sshd"},
 	}
 	scp := procInfo{
-		key:     procKey{pid: 4101, start: 2},
-		process: v1.Process{PID: 4101, PPID: 4100, Executable: "/usr/bin/scp"},
+		key: procKey{pid: 4101, start: 2},
+		process: v1.Process{
+			PID: 4101, PPID: 4100, Executable: "/usr/bin/scp",
+			Args: []string{"/usr/bin/scp", "/data/report.txt", "client:/tmp/"},
+		},
 	}
 	polls := 0
 	collector := NewLinuxCollector(LinuxOptions{
@@ -195,12 +198,70 @@ func TestShortFileTransferLeavesConfirmedProcessHint(t *testing.T) {
 	records, reasons := collector.pollRemoteSessions(context.Background(), now.Add(30*time.Second), nil)
 	if len(reasons) != 0 || len(records) != 1 ||
 		records[0].Attributes["transfer_process"] != "scp" ||
-		records[0].Attributes["file_transfer_confirmed"] != "true" {
+		records[0].Attributes["file_transfer_confirmed"] != "true" ||
+		records[0].Attributes["transfer_args"] != `["/usr/bin/scp","/data/report.txt","client:/tmp/"]` {
 		t.Fatalf("short transfer hint was not retained: records=%#v reasons=%v", records, reasons)
 	}
 	after, reasons := collector.pollRemoteSessions(context.Background(), now.Add(time.Minute), nil)
 	if len(reasons) != 0 || len(after) != 0 {
 		t.Fatalf("one-shot transfer hint attributed later terminal traffic: records=%#v reasons=%v", after, reasons)
+	}
+}
+
+func TestTarTransferKeepsCommandArgumentsOnProcessAndEgressEvents(t *testing.T) {
+	now := time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC)
+	args := []string{"/usr/bin/tar", "-C", "/data/research", "-czf", "-", "rtl", "verification"}
+	collector := NewLinuxCollector(LinuxOptions{
+		SessionEgress: true,
+		SessionSource: func(context.Context) ([]byte, error) {
+			return []byte(strings.Replace(sessionSSFixture, "bytes_sent:2529", "bytes_sent:4096", 1)), nil
+		},
+		Now: func() time.Time { return now },
+	})
+	sshd := procInfo{
+		key:     procKey{pid: 4100, start: 1},
+		process: v1.Process{PID: 4100, PPID: 1, Executable: "/usr/sbin/sshd"},
+	}
+	tar := procInfo{
+		key: procKey{pid: 4102, start: 3},
+		actor: v1.Actor{
+			UID: 1423602134, EUID: 1423602134, Username: "wangzi", AccountSource: identity.SourceAD,
+		},
+		process: v1.Process{PID: 4102, PPID: 4100, Executable: "/usr/bin/tar", Args: args},
+	}
+	collector.processes = map[procKey]procInfo{sshd.key: sshd, tar.key: tar}
+	collector.noteSessionFileTransfer(tar, now)
+
+	execRecords := filterSessionFocused([]Record{{
+		Kind: v1.EventKindProcessExec, Actor: cloneActor(tar.actor), Process: cloneProcess(tar.process),
+	}})
+	if len(execRecords) != 1 || strings.Join(execRecords[0].Process.Args, "\x00") != strings.Join(args, "\x00") {
+		t.Fatalf("tar process.exec arguments were filtered or changed: %#v", execRecords)
+	}
+
+	records, reasons := collector.pollRemoteSessions(context.Background(), now, nil)
+	if len(reasons) != 0 || len(records) != 1 {
+		t.Fatalf("tar records=%#v reasons=%v", records, reasons)
+	}
+	record := records[0]
+	if record.Attributes["transfer_process"] != "tar" ||
+		record.Attributes["transfer_args"] != `["/usr/bin/tar","-C","/data/research","-czf","-","rtl","verification"]` {
+		t.Fatalf("tar egress evidence = %#v", record.Attributes)
+	}
+
+	zip := procInfo{
+		key:   procKey{pid: 4103, start: 4},
+		actor: tar.actor,
+		process: v1.Process{
+			PID: 4103, PPID: 4100, Executable: "/usr/bin/zip",
+			Args: []string{"/usr/bin/zip", "-r", "/tmp/review.zip", "/data/research"},
+		},
+	}
+	kept := filterSessionFocused([]Record{{
+		Kind: v1.EventKindProcessExec, Actor: cloneActor(zip.actor), Process: cloneProcess(zip.process),
+	}})
+	if len(kept) != 1 || kept[0].Process.Executable != "/usr/bin/zip" {
+		t.Fatalf("zip process.exec was filtered: %#v", kept)
 	}
 }
 

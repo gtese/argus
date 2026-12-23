@@ -289,8 +289,9 @@ func snapshotEvents(snapshot inventory.Snapshot, behaviorRecords []behavior.Reco
 		event.Content = cloneContent(record.Content)
 		if event.Process != nil {
 			event.Process.Args = v1.RedactArgs(event.Process.Args)
-			if len(event.Process.Args) > DefaultMaxArgs {
-				event.Process.Args = event.Process.Args[:DefaultMaxArgs]
+			maxArgs := behavior.MaxCapturedProcessArgs(event.Process.Executable)
+			if len(event.Process.Args) > maxArgs {
+				event.Process.Args = event.Process.Args[:maxArgs]
 			}
 		}
 		if event.Flow != nil && event.Flow.DomainVisibility == "" {

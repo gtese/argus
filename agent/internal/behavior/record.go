@@ -8,15 +8,17 @@ import (
 )
 
 const (
-	DefaultPollInterval     = 10 * time.Second
-	DefaultMaxProcesses     = 2048
-	DefaultMaxSockets       = 4096
-	DefaultMaxFDScans       = 65536
-	DefaultMaxQueue         = 8192
-	DefaultMaxRecordsPerRun = 2048
-	DefaultMaxArgs          = 32
-	DefaultMaxArgBytes      = 4096
-	DefaultMaxFileBytes     = 256 * 1024
+	DefaultPollInterval      = 10 * time.Second
+	DefaultMaxProcesses      = 2048
+	DefaultMaxSockets        = 4096
+	DefaultMaxFDScans        = 65536
+	DefaultMaxQueue          = 8192
+	DefaultMaxRecordsPerRun  = 2048
+	DefaultMaxArgs           = 32
+	DefaultMaxArgBytes       = 4096
+	DefaultTransferMaxArgs   = 256
+	DefaultTransferArgsBytes = 64 * 1024
+	DefaultMaxFileBytes      = 256 * 1024
 )
 
 // Record is an event observed by the bounded fallback collector. The agent

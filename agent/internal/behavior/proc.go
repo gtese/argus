@@ -143,6 +143,14 @@ func readProcessWithLookup(
 		}
 	}
 	workdir, _ := os.Readlink(filepath.Join(base, "cwd"))
+	if isArchiveTransferTool(executable) {
+		if maxArgs < DefaultTransferMaxArgs {
+			maxArgs = DefaultTransferMaxArgs
+		}
+		if maxArgBytes < DefaultTransferArgsBytes {
+			maxArgBytes = DefaultTransferArgsBytes
+		}
+	}
 	args := readArguments(filepath.Join(base, "cmdline"), maxArgs, maxArgBytes)
 	if len(args) == 0 && executable != "" {
 		args = []string{filepath.Base(executable)}
@@ -173,6 +181,25 @@ func readProcessWithLookup(
 			Cgroup:     cgroup,
 		},
 	}, nil
+}
+
+func isArchiveTransferTool(executable string) bool {
+	switch strings.ToLower(filepathBase(executable)) {
+	case "tar", "zip":
+		return true
+	default:
+		return false
+	}
+}
+
+// MaxCapturedProcessArgs returns the retained argv count for an executable.
+// Archive tools commonly receive long file lists, so they retain a larger
+// bounded command line than ordinary processes.
+func MaxCapturedProcessArgs(executable string) int {
+	if isArchiveTransferTool(executable) {
+		return DefaultTransferMaxArgs
+	}
+	return DefaultMaxArgs
 }
 
 func readProcessCgroup(base string) string {
