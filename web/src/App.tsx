@@ -305,13 +305,18 @@ function Console({
     try {
       const devicePayload = await api.devices();
       const nextDevices = collection(devicePayload, "devices");
-      const [securityPayloads, operationsPayloads] = await Promise.all([
+      const [securityPayloads, operationsPayloads, remotePayload] = await Promise.all([
         Promise.all(
           nextDevices.map((device) => api.events(100, deviceId(device), undefined, "security"))
         ),
         Promise.all(
           nextDevices.map((device) => api.events(100, deviceId(device), undefined, "operations"))
-        )
+        ),
+        // Remote-return samples are sparse compared with process/network
+        // noise. Load their bounded overview stream independently so a noisy
+        // per-device security query cannot hide them from the investigation
+        // feed. Authoritative totals come from the server-side summary API.
+        api.events(500, undefined, "remote.session.egress", "all")
       ]);
       const collectEvents = (payloads: Awaited<ReturnType<typeof api.events>>[]) => {
         const deduplicated = new Map<string, EventRecord>();
@@ -327,7 +332,7 @@ function Console({
         return [...deduplicated.values()];
       };
       setDevices(nextDevices);
-      setEvents(collectEvents(securityPayloads));
+      setEvents(collectEvents([...securityPayloads, remotePayload]));
       setTelemetryEvents(collectEvents(operationsPayloads));
       setSelectedId((current) => current || (nextDevices[0] ? deviceId(nextDevices[0]) : null));
     } catch (reason) {

@@ -319,6 +319,17 @@ export type AlertStreamResponse = {
   generated_at: string;
 };
 
+export type RemoteTransferSummary = {
+  generated_at: string;
+  raw_events: number;
+  sessions: number;
+  bytes_out_delta: number;
+  accounts: number;
+  ssh_sessions: number;
+  rdp_sessions: number;
+  activity: Array<{ at: string; count: number }>;
+};
+
 export type AlertListResponse = {
   alerts?: AlertRecord[];
   items?: AlertRecord[];

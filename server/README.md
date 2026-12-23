@@ -131,6 +131,11 @@ rejected before storage.
   labelled gateway observations from the same source server and a four-second
   time window; those fallback values are never presented as exact
   process-to-domain attribution.
+- `GET /api/v1/posture/remote-summary` — complete server-side aggregate for
+  remote SSH/SFTP/RDP returns. It counts unique sessions separately from raw
+  poll samples, sums `bytes_out_delta`, normalizes account names and returns
+  24 hourly activity buckets. Supported filters are `since`, `device_id`,
+  `risk` and `q`.
 
 All mutation requests retain exact `Origin` enforcement and write an audit
 record.

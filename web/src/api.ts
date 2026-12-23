@@ -23,6 +23,7 @@ import type {
   ProcessWhitelistEntry,
   DeploymentRecord,
   RetentionStatus,
+  RemoteTransferSummary,
   SavedCredential,
   ScanHost,
   ScanPolicy,
@@ -286,6 +287,17 @@ export const api = {
     const query = new URLSearchParams({ limit: String(limit) });
     if (category) query.set("category", category);
     return request<AlertStreamResponse>(`/api/v1/alerts/stream?${query.toString()}`);
+  },
+
+  remoteTransferSummary: (query: { since?: string; deviceId?: string; risk?: string; search?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.since) params.set("since", query.since);
+    if (query.deviceId) params.set("device_id", query.deviceId);
+    if (query.risk && query.risk !== "all") params.set("risk", query.risk);
+    if (query.search?.trim()) params.set("q", query.search.trim());
+    return request<RemoteTransferSummary>(
+      `/api/v1/posture/remote-summary${params.size ? `?${params.toString()}` : ""}`
+    );
   },
 
   acknowledgeAlert: (id: string) =>

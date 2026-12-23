@@ -149,6 +149,33 @@ type EventQuery struct {
 	NetworkAlertCandidates bool
 }
 
+type RemoteSummaryQuery struct {
+	Since    time.Time
+	Until    time.Time
+	DeviceID string
+	Risk     string
+	Search   string
+}
+
+type RemoteActivityBucket struct {
+	At    time.Time `json:"at"`
+	Count int64     `json:"count"`
+}
+
+// RemoteTransferSummary is calculated from the complete event set rather than
+// the bounded event/alert streams used by the UI. A session may produce many
+// one-minute delta samples, so sessions and samples are reported separately.
+type RemoteTransferSummary struct {
+	GeneratedAt   time.Time              `json:"generated_at"`
+	RawEvents     int64                  `json:"raw_events"`
+	Sessions      int64                  `json:"sessions"`
+	BytesOutDelta int64                  `json:"bytes_out_delta"`
+	Accounts      int64                  `json:"accounts"`
+	SSHSessions   int64                  `json:"ssh_sessions"`
+	RDPSessions   int64                  `json:"rdp_sessions"`
+	Activity      []RemoteActivityBucket `json:"activity"`
+}
+
 const (
 	GatewayCorrelationMatched   = "matched"
 	GatewayCorrelationUnmatched = "unmatched"
@@ -367,6 +394,7 @@ type Store interface {
 	GatewayCoverage(context.Context, time.Time, time.Duration) (GatewayCoverage, error)
 	ListEvents(context.Context, string, int) ([]EventRecord, error)
 	ListEventsPage(context.Context, EventQuery) ([]EventRecord, bool, error)
+	SummarizeRemoteTransfers(context.Context, RemoteSummaryQuery) (RemoteTransferSummary, error)
 	WriteAudit(context.Context, AuditRecord) error
 	ListDestinationRules(context.Context) ([]DestinationRule, error)
 	CreateDestinationRule(context.Context, DestinationRule) (DestinationRule, error)

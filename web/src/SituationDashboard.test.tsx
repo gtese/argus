@@ -151,14 +151,33 @@ const alerts: AlertStreamItem[] = [
   }
 ];
 
+const remoteSummary = {
+  generated_at: now,
+  raw_events: 299,
+  sessions: 30,
+  bytes_out_delta: 2153206312,
+  accounts: 10,
+  ssh_sessions: 29,
+  rdp_sessions: 1,
+  activity: Array.from({ length: 24 }, (_, index) => ({
+    at: new Date(Date.parse(now) - (23 - index) * 3_600_000).toISOString(),
+    count: index === 23 ? 299 : 0
+  }))
+};
+
 describe("security situation dashboard", () => {
   beforeEach(() => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(response({
-      items: alerts,
-      count: alerts.length,
-      limit: 200,
-      generated_at: now
-    }))));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      if (String(input).startsWith("/api/v1/posture/remote-summary")) {
+        return Promise.resolve(response(remoteSummary));
+      }
+      return Promise.resolve(response({
+        items: alerts,
+        count: alerts.length,
+        limit: 200,
+        generated_at: now
+      }));
+    }));
   });
 
   afterEach(() => {
@@ -193,8 +212,14 @@ describe("security situation dashboard", () => {
 
     await user.click(viewTabs.getByRole("tab", { name: /回传审计/ }));
     expect(viewTabs.getByRole("tab", { name: /回传审计/ })).toHaveAttribute("aria-selected", "true");
+    expect(await viewTabs.findByRole("tab", { name: /回传审计.*299/ })).toBeInTheDocument();
     expect(screen.getByLabelText("回传审计关键指标")).toHaveTextContent("确认回传");
-    expect(screen.getByLabelText("回传审计关键指标")).toHaveTextContent("1");
+    expect(await screen.findByLabelText("回传审计关键指标")).toHaveTextContent("30");
+    expect(screen.getByLabelText("回传审计关键指标")).toHaveTextContent("2.0 GiB");
+    expect(screen.getByLabelText("回传审计关键指标")).toHaveTextContent("10");
+    expect(screen.getByLabelText("回传审计关键指标")).toHaveTextContent("29 / 1");
+    expect(screen.getByRole("button", { name: /远程回传\s*30/ })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /近24小时共299个信号/ })).toBeInTheDocument();
 
     const feedTabs = screen.getByRole("tablist", { name: "明细类型" });
     expect(within(feedTabs).getByRole("tab", { name: /告警/ })).toHaveAttribute("aria-selected", "true");

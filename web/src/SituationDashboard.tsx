@@ -24,7 +24,7 @@ import {
   lastSeen
 } from "./normalize";
 import { useDialogFocus } from "./useDialogFocus";
-import type { AlertStreamItem, Device, EventRecord, InventoryView } from "./types";
+import type { AlertStreamItem, Device, EventRecord, InventoryView, RemoteTransferSummary } from "./types";
 
 type DashboardID = "global" | "egress" | "remote" | "content" | "fleet";
 type FeedMode = "events" | "alerts" | "logs";
@@ -360,6 +360,7 @@ export function SituationDashboard({
   const [query, setQuery] = useState("");
   const [focusDeviceId, setFocusDeviceId] = useState("");
   const [alerts, setAlerts] = useState<AlertStreamItem[]>([]);
+  const [remoteSummary, setRemoteSummary] = useState<RemoteTransferSummary | null>(null);
   const [alertsUpdatedAt, setAlertsUpdatedAt] = useState("");
   const [streamPaused, setStreamPaused] = useState(false);
   const [streamWarning, setStreamWarning] = useState("");
@@ -386,15 +387,47 @@ export function SituationDashboard({
     }
   }, [onSignedOut]);
 
+  const loadRemoteSummary = useCallback(async () => {
+    const duration = TIME_RANGES.find((entry) => entry.value === timeRange)?.duration;
+    try {
+      const payload = await api.remoteTransferSummary({
+        since: duration ? new Date(Date.now() - duration).toISOString() : undefined,
+        deviceId: serverFilter || undefined,
+        risk: riskFilter,
+        search: query
+      });
+      setRemoteSummary(
+        payload && typeof payload.sessions === "number" && Array.isArray(payload.activity)
+          ? payload
+          : null
+      );
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401) {
+        onSignedOut();
+        return;
+      }
+      setRemoteSummary(null);
+    }
+  }, [onSignedOut, query, riskFilter, serverFilter, timeRange]);
+
   useEffect(() => {
     void loadAlertStream();
   }, [loadAlertStream]);
 
   useEffect(() => {
     if (streamPaused) return;
-    const timer = window.setInterval(() => void loadAlertStream(true), 10_000);
+    const timer = window.setInterval(() => {
+      void loadAlertStream(true);
+      if (activeDashboard === "remote") void loadRemoteSummary();
+    }, 10_000);
     return () => window.clearInterval(timer);
-  }, [loadAlertStream, streamPaused]);
+  }, [activeDashboard, loadAlertStream, loadRemoteSummary, streamPaused]);
+
+  useEffect(() => {
+    if (activeDashboard !== "remote") return;
+    setRemoteSummary(null);
+    void loadRemoteSummary();
+  }, [activeDashboard, loadRemoteSummary]);
 
   const allInventoryEvents = useMemo(() => [...events, ...logs], [events, logs]);
   const visibleDevices = useMemo(
@@ -470,10 +503,13 @@ export function SituationDashboard({
     });
   }, [activeDashboard, alerts, deviceMatches, query, riskFilter]);
 
-  const activityBuckets = useMemo(
+  const localActivityBuckets = useMemo(
     () => buildActivityBuckets(chartEvents, chartAlerts),
     [chartAlerts, chartEvents]
   );
+  const activityBuckets = activeDashboard === "remote" && remoteSummary
+    ? remoteSummary.activity
+    : localActivityBuckets;
   const activityMax = Math.max(1, ...activityBuckets.map((bucket) => bucket.count));
   const activityTotal = activityBuckets.reduce((sum, bucket) => sum + bucket.count, 0);
 
@@ -487,11 +523,14 @@ export function SituationDashboard({
   }, [alerts, deviceMatches, query, riskFilter, timeRange]);
 
   const riskCounts = RISK_CATEGORIES.map((category) => {
-    const count = distributionAlerts.filter((alert) =>
+    let count = distributionAlerts.filter((alert) =>
       category.id === "egress"
         ? alert.category === "egress"
         : alert.category === category.id
     ).length;
+    if (activeDashboard === "remote" && remoteSummary && category.id === "remote_session") {
+      count = remoteSummary.sessions;
+    }
     return { ...category, count };
   });
   const riskTotal = Math.max(1, riskCounts.reduce((sum, category) => sum + category.count, 0));
@@ -508,7 +547,7 @@ export function SituationDashboard({
   const dashboardBadge = (id: DashboardID): string => {
     if (id === "global") return alertHighCount ? String(alertHighCount) : "实时";
     if (id === "egress") return String(egressSignalCount);
-    if (id === "remote") return String(remoteSignalCount);
+    if (id === "remote") return String(remoteSummary?.raw_events ?? remoteSignalCount);
     if (id === "content") return String(contentSignalCount);
     return `${onlineDevices}/${visibleDevices.length}`;
   };
@@ -553,7 +592,8 @@ export function SituationDashboard({
     events: scopedEvents,
     alerts: scopedAlerts,
     allEvents: events,
-    allLogs: logs
+    allLogs: logs,
+    remoteSummary
   });
 
   const feedTabs: Array<{ id: FeedMode; label: string; count: number }> = [
@@ -635,6 +675,7 @@ export function SituationDashboard({
             onClick={() => {
               onRefresh();
               void loadAlertStream(true);
+              if (activeDashboard === "remote") void loadRemoteSummary();
             }}
             type="button"
           >
@@ -837,7 +878,7 @@ export function SituationDashboard({
             })}
           </div>
           <p className="situation-panel-note">
-            点击任一分组直接切换到对应态势大屏；数值来自当前告警流和筛选条件。
+            点击任一分组直接切换态势大屏；远程回传按会话去重，其余数值来自当前告警流和筛选条件。
           </p>
         </article>
 
@@ -965,7 +1006,8 @@ function buildKpis({
   events,
   alerts,
   allEvents,
-  allLogs
+  allLogs,
+  remoteSummary
 }: {
   dashboard: DashboardID;
   devices: Device[];
@@ -975,6 +1017,7 @@ function buildKpis({
   alerts: AlertStreamItem[];
   allEvents: EventRecord[];
   allLogs: EventRecord[];
+  remoteSummary?: RemoteTransferSummary | null;
 }): Kpi[] {
   const pendingInventory = devices.filter((device) => {
     const inventory = inventoryFor(device, [...allEvents, ...allLogs]);
@@ -986,9 +1029,6 @@ function buildKpis({
   ));
   const remoteEvents = events.filter((event) => event.kind === "remote.session.egress");
   const contentEvents = events.filter((event) => event.kind === "content.match");
-  const protocols = remoteEvents.map((event) => eventAttributes(event).protocol);
-  const rdpCount = protocols.filter((protocol) => protocol === "rdp").length;
-  const sshCount = protocols.filter((protocol) => protocol === "ssh").length;
   const returnBytes = remoteEvents.reduce((sum, event) => {
     return sum + Number(eventAttributes(event).bytes_out_delta || 0);
   }, 0);
@@ -1010,11 +1050,36 @@ function buildKpis({
       ];
     }
     case "remote": {
+      const fallbackSessions = countDistinct(remoteEvents.map((event) =>
+        eventAttributes(event).session_id || event.event_id || event.id
+      ));
+      const fallbackAccounts = countDistinct(remoteEvents.map((event) => event.actor?.username));
+      const fallbackSSH = countDistinct(remoteEvents
+        .filter((event) => eventAttributes(event).protocol === "ssh")
+        .map((event) => eventAttributes(event).session_id || event.event_id || event.id));
+      const fallbackRDP = countDistinct(remoteEvents
+        .filter((event) => eventAttributes(event).protocol === "rdp")
+        .map((event) => eventAttributes(event).session_id || event.event_id || event.id));
       return [
-        { label: "确认回传", value: String(remoteEvents.length), detail: "SSH / SFTP / RDP 协议确认", tone: "red", icon: <CopyIcon /> },
-        { label: "回传流量", value: formatBytes(returnBytes), detail: "当前事件中的回传字节增量", tone: "amber", icon: <ActivityIcon /> },
-        { label: "涉及账号", value: String(countDistinct(remoteEvents.map((event) => event.actor?.username))), detail: "发起回传的服务器账号", tone: "blue", icon: <KeyIcon /> },
-        { label: "SSH / RDP", value: `${sshCount} / ${rdpCount}`, detail: "按确认的协议分类", tone: "green", icon: <ServerIcon /> }
+        {
+          label: "确认回传", value: String(remoteSummary?.sessions ?? fallbackSessions),
+          detail: "按 SSH / SFTP / RDP 会话去重", tone: "red", icon: <CopyIcon />
+        },
+        {
+          label: "回传流量", value: formatBytes(remoteSummary?.bytes_out_delta ?? returnBytes),
+          detail: "当前筛选范围内的回传字节增量", tone: "amber", icon: <ActivityIcon />
+        },
+        {
+          label: "涉及账号", value: String(remoteSummary?.accounts ?? fallbackAccounts),
+          detail: "发起回传的服务器账号", tone: "blue", icon: <KeyIcon />
+        },
+        {
+          label: "SSH / RDP",
+          value: remoteSummary
+            ? `${remoteSummary.ssh_sessions} / ${remoteSummary.rdp_sessions}`
+            : `${fallbackSSH} / ${fallbackRDP}`,
+          detail: "按确认的会话分类", tone: "green", icon: <ServerIcon />
+        }
       ];
     }
     case "content": {

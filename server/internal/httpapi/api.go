@@ -83,6 +83,7 @@ func NewAdminHandler(service Service) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/v1/me", s.requireSession(s.me))
 	mux.HandleFunc("GET /api/v1/dashboard", s.requireSession(s.dashboard))
+	mux.HandleFunc("GET /api/v1/posture/remote-summary", s.requireSession(s.remoteTransferSummary))
 	mux.HandleFunc("GET /api/v1/devices", s.requireSession(s.listDevices))
 	mux.HandleFunc("GET /api/v1/accounts", s.requireSession(s.listAccounts))
 	mux.HandleFunc("GET /api/v1/events", s.requireSession(s.listEvents))
