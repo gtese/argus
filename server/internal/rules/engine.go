@@ -407,6 +407,11 @@ func (e *Engine) evaluateRemoteSessionEgress(
 		if attrs["file_transfer_confirmed"] != "true" || transferProcess == "" {
 			continue
 		}
+		if v1.EventRemoteTransferDirection(attrs) == v1.TransferDirectionInbound {
+			// Client-to-server uploads are explicitly permitted and remain
+			// visible as process.exec audit evidence, not return alerts.
+			continue
+		}
 		isSSH := protocol == "ssh"
 		fileName := strings.TrimSpace(attrs["file_name"])
 		isRDP := protocol == "rdp" && transferProcess == "xrdp-chansrv" &&

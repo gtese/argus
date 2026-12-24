@@ -27,6 +27,12 @@ tracepoint is installed.
   token values redacted. When these tools confirm an SSH return, the same
   sanitized argument array is attached to the remote-egress evidence as
   `transfer_args`, preserving archive names, options and file paths.
+- Client-to-server uploads are permitted without generating return alerts.
+  The collector suppresses `rsync` receivers (no `--sender`), `tar` extraction
+  or local-archive operations, `scp` sink (`-t`) and local `zip` progress.
+  Their `process.exec` records remain in the audit trail. Server-side senders
+  such as `rsync --sender`, `tar czf -`, `scp -f` and stdout archive streams
+  continue to produce remote-return evidence.
 - For `sftp-server` returns, an optional `sys_enter_openat` eBPF probe filters
   in-kernel to the `sftp-server` process and reports read-only file opens. The
   agent resolves the already-open regular file through `/proc/<pid>/fd`

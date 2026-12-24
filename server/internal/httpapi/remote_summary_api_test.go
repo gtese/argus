@@ -34,6 +34,10 @@ func TestRemoteTransferSummaryUsesCompleteSessionAndDeltaAggregates(t *testing.T
 		event("0190f5be-6c00-7000-8000-000000050002", 2, env.now.Add(-time.Minute), "ssh-1", "ssh", "alice", 2000),
 		event("0190f5be-6c00-7000-8000-000000050003", 3, env.now.Add(-30*time.Second), "rdp-1", "rdp", "bob", 500),
 	}
+	inboundUpload := event("0190f5be-6c00-7000-8000-000000050004", 4, env.now, "upload-1", "ssh", "chenang", 14544)
+	inboundUpload.Attributes["transfer_process"] = "rsync"
+	inboundUpload.Attributes["transfer_args"] = `["rsync","--server","-logDtpr",".","/data/destination"]`
+	events = append(events, inboundUpload)
 	hash, err := v1.ChainHash("", events)
 	if err != nil {
 		t.Fatal(err)

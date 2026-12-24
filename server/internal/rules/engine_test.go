@@ -129,6 +129,28 @@ func TestRemoteSessionEgressAlertsAndWindowClassification(t *testing.T) {
 	}
 }
 
+func TestInboundRsyncUploadDoesNotCreateReturnAlert(t *testing.T) {
+	h := newRuleHarness(t, "172.16.50.131")
+	engine := newUserTransferEngine(h.repo, h.ops)
+	attrs := map[string]string{
+		"session_id": "rsync-upload", "protocol": "ssh",
+		"remote_ip": "172.16.10.253", "remote_port": "60022",
+		"account": "chenang", "bytes_out_delta": "14544",
+		"file_transfer_confirmed": "true", "transfer_process": "rsync",
+		"transfer_args": `["rsync","--server","-logDtpr",".","/data/destination"]`,
+	}
+	h.add(h.base, v1.EventKindRemoteEgress, attrs)
+	alerts, err := engine.Evaluate(context.Background(), h.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alert := range alerts {
+		if alert.Kind == "remote_session_egress" {
+			t.Fatalf("inbound rsync upload produced return alert: %#v", alert)
+		}
+	}
+}
+
 func TestConfirmedRDPFileReturnProducesHighAlert(t *testing.T) {
 	h := newRuleHarness(t, "172.16.50.135")
 	engine := newUserTransferEngine(h.repo, h.ops)

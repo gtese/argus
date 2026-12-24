@@ -135,7 +135,8 @@ rejected before storage.
   remote SSH/SFTP/RDP returns. It counts unique sessions separately from raw
   poll samples, sums `bytes_out_delta`, normalizes account names and returns
   24 hourly activity buckets. Supported filters are `since`, `device_id`,
-  `risk` and `q`.
+  `risk` and `q`. Explicit client-to-server upload operations are excluded
+  from return totals while remaining available as execution audit records.
 
 All mutation requests retain exact `Origin` enforcement and write an audit
 record.

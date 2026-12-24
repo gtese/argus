@@ -117,6 +117,12 @@ func (c *LinuxCollector) pollRemoteSessions(ctx context.Context, now time.Time, 
 			// traffic are not evidence that a file was transferred.
 			continue
 		}
+		if v1.RemoteTransferDirection(transferProcess, transferArgs) == v1.TransferDirectionInbound {
+			// Client-to-server uploads are permitted. Their process.exec record
+			// remains in the audit trail, but SSH socket acknowledgements or
+			// terminal progress must not be labelled as returned files.
+			continue
+		}
 		record := c.remoteSessionRecord(sessionKey(key), sample, protocol, transferProcess, transferArgs, transferFiles, delta, now.Sub(firstSeen), now)
 		records = append(records, record)
 	}

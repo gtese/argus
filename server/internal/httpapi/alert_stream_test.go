@@ -339,6 +339,53 @@ func TestAlertStreamRemoteCategoryKeepsConfirmedReturnEventsSeparate(t *testing.
 	}
 }
 
+func TestAlertStreamSuppressesAllowedInboundUploads(t *testing.T) {
+	env := newTestEnv(t)
+	deviceID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "source-131", "172.16.50.131")
+	event := func(id, session, args string, sequence uint64, at time.Time) v1.Event {
+		return v1.Event{
+			ID: id, SchemaVersion: v1.SchemaVersion, DeviceID: deviceID,
+			Sequence: sequence, CollectedAt: at, ClockTrust: v1.ClockTrustReliable,
+			Kind:    v1.EventKindRemoteEgress,
+			Host:    v1.Host{Hostname: "source-131", IP: "172.16.50.131"},
+			Actor:   &v1.Actor{UID: 1000, Username: "chenang"},
+			Process: &v1.Process{PID: 42, Executable: "/usr/sbin/sshd"},
+			Attributes: map[string]string{
+				"session_id": session, "protocol": "ssh", "remote_ip": "172.16.10.253",
+				"bytes_out_delta": "1024", "file_transfer_confirmed": "true",
+				"transfer_process": "rsync", "transfer_args": args,
+			},
+		}
+	}
+	events := []v1.Event{
+		event("0190f5be-6c00-7000-8000-000000060001", "receiver", `["rsync","--server",".","/data/dest"]`, 1, env.now),
+		event("0190f5be-6c00-7000-8000-000000060002", "sender", `["rsync","--server","--sender","/data/source","."]`, 2, env.now.Add(time.Second)),
+	}
+	hash, err := v1.ChainHash("", events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptBatch(t.Context(), deviceID, v1.Batch{
+		SchemaVersion: v1.SchemaVersion, BatchID: "0190f5be-6c00-7000-8000-000000060101",
+		DeviceID: deviceID, BatchHash: hash, Signature: "test", Events: events,
+	}, env.now); err != nil {
+		t.Fatal(err)
+	}
+	cookie := env.login(t)
+	resp := perform(t, env.admin, http.MethodGet,
+		"/api/v1/alerts/stream?limit=200&category=remote_session", nil,
+		map[string]string{"Cookie": cookie})
+	var body struct {
+		Items []alertStreamItem `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 1 || body.Items[0].Evidence["session_id"] != "sender" {
+		t.Fatalf("inbound upload suppression = %#v", body.Items)
+	}
+}
+
 func TestAlertStreamSSHReturnIncludesFileMetadataAndTransferBytes(t *testing.T) {
 	env := newTestEnv(t)
 	deviceID, _ := enrollGatewayForTest(t, env, store.DeviceRoleAgent, "source-131", "172.16.50.131")

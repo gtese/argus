@@ -11,14 +11,21 @@ import (
 	v1 "github.com/gtese/argus/contracts/v1"
 )
 
-func remoteActivityBuckets(until time.Time) []RemoteActivityBucket {
+func remoteActivityBuckets(query RemoteSummaryQuery) []RemoteActivityBucket {
+	until := query.Until
 	if until.IsZero() {
 		until = time.Now().UTC()
 	}
-	currentHour := until.UTC().Truncate(time.Hour)
+	start := until.UTC().Add(-24 * time.Hour)
+	if !query.Since.IsZero() {
+		duration := until.Sub(query.Since)
+		if duration >= 23*time.Hour && duration <= 24*time.Hour+time.Minute {
+			start = query.Since.UTC()
+		}
+	}
 	buckets := make([]RemoteActivityBucket, 24)
 	for index := range buckets {
-		buckets[index].At = currentHour.Add(time.Duration(index-23) * time.Hour)
+		buckets[index].At = start.Add(time.Duration(index) * time.Hour)
 	}
 	return buckets
 }
@@ -34,7 +41,7 @@ func emptyRemoteSummary(query RemoteSummaryQuery) RemoteTransferSummary {
 		until = time.Now().UTC()
 	}
 	return RemoteTransferSummary{
-		GeneratedAt: until, Activity: remoteActivityBuckets(until),
+		GeneratedAt: until, Activity: remoteActivityBuckets(query),
 	}
 }
 
@@ -49,7 +56,16 @@ func (s *Postgres) SummarizeRemoteTransfers(ctx context.Context, query RemoteSum
 	}
 	buildWhere := func(includeSince bool, activity bool) (string, []any) {
 		args := []any{string(v1.EventKindRemoteEgress)}
-		clauses := []string{`kind=$1`, `internal_only=false`}
+		clauses := []string{`kind=$1`, `internal_only=false`, `NOT (
+			(event_json->'attributes'->>'transfer_process'='rsync'
+			 AND coalesce(event_json->'attributes'->>'transfer_args','') <> ''
+			 AND coalesce(event_json->'attributes'->>'transfer_args','') NOT LIKE '%"--sender"%')
+			OR (event_json->'attributes'->>'transfer_process'='tar'
+			 AND (coalesce(event_json->'attributes'->>'transfer_args','') LIKE '%xzf","%'
+			      OR coalesce(event_json->'attributes'->>'transfer_args','') LIKE '%xf","%'))
+			OR (event_json->'attributes'->>'transfer_process' IN ('scp','scp-server')
+			 AND coalesce(event_json->'attributes'->>'transfer_args','') LIKE '%"-t"%')
+		)`}
 		if includeSince && !query.Since.IsZero() {
 			args = append(args, query.Since)
 			clauses = append(clauses, fmt.Sprintf(`collected_at >= $%d`, len(args)))
@@ -91,7 +107,8 @@ func (s *Postgres) SummarizeRemoteTransfers(ctx context.Context, query RemoteSum
 
 	where, args = buildWhere(false, true)
 	rows, err := s.pool.Query(ctx, `
-		SELECT date_trunc('hour', collected_at) AS hour, count(*)::bigint
+		SELECT floor(extract(epoch FROM (collected_at - $`+fmt.Sprint(len(args))+`::timestamptz))/3600)::bigint AS bucket,
+		       count(*)::bigint
 		FROM events WHERE `+where+`
 		GROUP BY 1 ORDER BY 1`, args...)
 	if err != nil {
@@ -99,16 +116,14 @@ func (s *Postgres) SummarizeRemoteTransfers(ctx context.Context, query RemoteSum
 	}
 	defer rows.Close()
 	counts := make(map[int64]int64, 24)
-	firstHour := summary.Activity[0].At.Unix()
 	for rows.Next() {
-		var hour time.Time
+		var bucket int64
 		var count int64
-		if err := rows.Scan(&hour, &count); err != nil {
+		if err := rows.Scan(&bucket, &count); err != nil {
 			return RemoteTransferSummary{}, err
 		}
-		index := hour.UTC().Unix() - firstHour
-		if index >= 0 && index%3600 == 0 && index/3600 < 24 {
-			counts[index/3600] = count
+		if bucket >= 0 && bucket < 24 {
+			counts[bucket] = count
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -139,6 +154,9 @@ func (m *MemoryStore) SummarizeRemoteTransfers(_ context.Context, query RemoteSu
 		if event.Kind != v1.EventKindRemoteEgress || record.Internal {
 			continue
 		}
+		if v1.EventRemoteTransferDirection(event.Attributes) == v1.TransferDirectionInbound {
+			continue
+		}
 		if query.DeviceID != "" && event.DeviceID != query.DeviceID {
 			continue
 		}
@@ -154,10 +172,10 @@ func (m *MemoryStore) SummarizeRemoteTransfers(_ context.Context, query RemoteSu
 			sessionID = event.ID
 		}
 		protocol := strings.ToLower(strings.TrimSpace(event.Attributes["protocol"]))
-		if event.CollectedAt.After(activityStart) && !event.CollectedAt.After(sum.GeneratedAt) {
-			index := event.CollectedAt.UTC().Truncate(time.Hour).Unix() - activityStart.Unix()
-			if index >= 0 && index%3600 == 0 && index/3600 < 24 {
-				counts[index/3600]++
+		if !event.CollectedAt.Before(activityStart) && !event.CollectedAt.After(sum.GeneratedAt) {
+			index := int64(event.CollectedAt.Sub(activityStart) / time.Hour)
+			if index >= 0 && index < 24 {
+				counts[index]++
 			}
 		}
 		if !query.Since.IsZero() && event.CollectedAt.Before(query.Since) {

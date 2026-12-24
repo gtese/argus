@@ -237,6 +237,9 @@ func (s *server) streamItem(record store.EventRecord, gateways []store.GatewaySu
 		if event.Attributes["file_transfer_confirmed"] != "true" {
 			return alertStreamItem{}, false
 		}
+		if v1.EventRemoteTransferDirection(event.Attributes) == v1.TransferDirectionInbound {
+			return alertStreamItem{}, false
+		}
 		item.Kind, item.Category, item.Severity = "remote_session_egress", "remote_session", "high"
 		if protocol := event.Attributes["protocol"]; protocol != "" {
 			item.Protocol = protocol

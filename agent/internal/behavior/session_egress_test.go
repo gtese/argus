@@ -265,6 +265,77 @@ func TestTarTransferKeepsCommandArgumentsOnProcessAndEgressEvents(t *testing.T) 
 	}
 }
 
+func TestRemoteTransferDirectionSeparatesUploadsFromReturns(t *testing.T) {
+	tests := []struct {
+		name    string
+		process string
+		args    []string
+		want    v1.TransferDirection
+	}{
+		{"rsync receiver", "rsync", []string{"rsync", "--server", "-logDtpr", ".", "/data/dest"}, v1.TransferDirectionInbound},
+		{"rsync sender", "rsync", []string{"rsync", "--server", "--sender", "-logDtpr", "/data/source", "."}, v1.TransferDirectionReturn},
+		{"tar stdout with leading dir", "tar", []string{"tar", "-C", "/data/job", "-czf", "-", "results"}, v1.TransferDirectionReturn},
+		{"tar old style stdout", "tar", []string{"tar", "czf", "-", "--", "proof.json", "results"}, v1.TransferDirectionReturn},
+		{"tar stdin extract", "tar", []string{"tar", "xzf", "-"}, v1.TransferDirectionInbound},
+		{"tar local extract", "tar", []string{"tar", "-xzf", "/tmp/input.tar.gz"}, v1.TransferDirectionInbound},
+		{"tar local archive", "tar", []string{"tar", "-czf", "/tmp/out.tar.gz", "results"}, v1.TransferDirectionInbound},
+		{"scp receiver", "scp", []string{"scp", "-t", "/data/dest"}, v1.TransferDirectionInbound},
+		{"scp sender", "scp", []string{"scp", "-f", "/data/source"}, v1.TransferDirectionReturn},
+		{"zip local archive", "zip", []string{"zip", "-r", "/tmp/review.zip", "/data/source"}, v1.TransferDirectionInbound},
+		{"zip stdout", "zip", []string{"zip", "-r", "-", "/data/source"}, v1.TransferDirectionReturn},
+		{"unknown preserved", "sftp-server", []string{"/usr/libexec/openssh/sftp-server"}, v1.TransferDirectionUnknown},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := v1.RemoteTransferDirection(test.process, test.args); got != test.want {
+				t.Fatalf("direction = %s, want %s for %#v", got, test.want, test.args)
+			}
+		})
+	}
+}
+
+func TestRemoteSessionSuppressesRsyncReceiverButKeepsSenderReturn(t *testing.T) {
+	now := time.Date(2026, 12, 23, 4, 0, 0, 0, time.UTC)
+	first := strings.Replace(sessionSSFixture, "bytes_sent:2529", "bytes_sent:1000", 1)
+	second := strings.Replace(sessionSSFixture, "bytes_sent:2529", "bytes_sent:1800", 1)
+	outputs := [][]byte{[]byte(first), []byte(second)}
+	collector := NewLinuxCollector(LinuxOptions{
+		SessionEgress: true,
+		SessionSource: func(context.Context) ([]byte, error) {
+			value := outputs[0]
+			outputs = outputs[1:]
+			return value, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	sshd := procInfo{
+		key:     procKey{pid: 4100, start: 1},
+		process: v1.Process{PID: 4100, PPID: 1, Executable: "/usr/sbin/sshd"},
+	}
+	rsync := procInfo{
+		key:   procKey{pid: 4105, start: 5},
+		actor: v1.Actor{UID: 1423602170, Username: "chenang", AccountSource: identity.SourceAD},
+		process: v1.Process{
+			PID: 4105, PPID: 4100, Executable: "/usr/bin/rsync",
+			Args: []string{"rsync", "--server", "-logDtpr", ".", "/data/destination"},
+		},
+	}
+	collector.processes = map[procKey]procInfo{sshd.key: sshd, rsync.key: rsync}
+	records, reasons := collector.pollRemoteSessions(context.Background(), now, nil)
+	if len(reasons) != 0 || len(records) != 0 {
+		t.Fatalf("rsync receiver generated return evidence: records=%#v reasons=%v", records, reasons)
+	}
+
+	rsync.process.Args = []string{"rsync", "--server", "--sender", "-logDtpr", "/data/source", "."}
+	collector.processes[rsync.key] = rsync
+	records, reasons = collector.pollRemoteSessions(context.Background(), now.Add(30*time.Second), nil)
+	if len(reasons) != 0 || len(records) != 1 ||
+		records[0].Attributes["transfer_process"] != "rsync" ||
+		!strings.Contains(records[0].Attributes["transfer_args"], "--sender") {
+		t.Fatalf("rsync sender return was not retained: records=%#v reasons=%v", records, reasons)
+	}
+}
+
 func TestRemoteSessionEgressSourceFailureIsDegradedNotFatal(t *testing.T) {
 	collector := NewLinuxCollector(LinuxOptions{
 		SessionEgress: true,
