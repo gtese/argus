@@ -1,0 +1,118 @@
+/* Argus application shell built on the shadcn-style token layer. */
+
+@media (min-width: 1025px) {
+  .topbar {
+    position: fixed;
+    z-index: 30;
+    inset: 0 auto 0 0;
+    display: flex;
+    width: 264px;
+    height: 100vh;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 22px 14px 16px;
+    overflow-y: auto;
+    background: color-mix(in srgb, var(--surface) 94%, transparent);
+    border: 0;
+    border-right: 1px solid var(--line);
+    backdrop-filter: blur(18px);
+  }
+
+  .topbar::before {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--security-primary) 7%, transparent), transparent 16rem);
+    content: "";
+  }
+
+  .topbar-brand {
+    width: auto;
+    margin: 0 6px 18px;
+    padding: 0 6px 20px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .topnav {
+    display: flex;
+    height: auto;
+    flex: 1;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+  }
+
+  .topnav .nav-section-label {
+    margin: 16px 12px 5px;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .topnav button {
+    height: 39px;
+    justify-content: flex-start;
+    padding: 0 12px;
+    color: var(--muted-strong);
+    border-radius: 10px;
+    font-size: 13px;
+  }
+
+  .topnav button:hover,
+  .topnav button.active {
+    color: var(--text);
+    background: color-mix(in srgb, var(--security-primary) 9%, transparent);
+  }
+
+  .topnav button.active::after {
+    top: 7px;
+    right: 0;
+    bottom: 7px;
+    left: auto;
+    width: 3px;
+    height: auto;
+    background: var(--security-primary);
+    border-radius: 3px 0 0 3px;
+  }
+
+  .topbar-actions {
+    margin: 16px 0 0;
+    padding: 14px 4px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .admin-chip {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .admin-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .page {
+    width: auto;
+    max-width: none;
+    margin-left: 264px;
+    padding: 38px clamp(24px, 4vw, 64px) 70px;
+  }
+}
+
+@media (max-width: 1024px) {
+  .topbar {
+    position: sticky;
+  }
+
+  .page {
+    margin-left: 0;
+  }
+}
+
+.enrollment-dialog-card {
+  background: var(--surface);
+}

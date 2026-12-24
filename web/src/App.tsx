@@ -16,11 +16,14 @@ import { UserWhitelistPage } from "./UserWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
 import { DiscoveryPage } from "./Discovery";
 import { EgressPage } from "./Egress";
-import { useDialogFocus } from "./useDialogFocus";
+import { Button } from "./components/ui/button";
+import { Badge } from "./components/ui/badge";
+import { Card } from "./components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./components/ui/dialog";
+import { Input } from "./components/ui/input";
 import {
   ActivityIcon,
   BellIcon,
-  CloseIcon,
   CopyIcon,
   KeyIcon,
   LogOutIcon,
@@ -224,16 +227,16 @@ function LoginScreen({
 
           {oidc?.enabled && oidc.login_url ? (
             <>
-              <a className="sso-button" href={oidc.login_url}>
-                使用企业统一身份登录
-              </a>
+              <Button asChild className="sso-button w-full" size="lg" variant="outline">
+                <a href={oidc.login_url}>使用企业统一身份登录</a>
+              </Button>
               <div className="login-divider"><span>或使用本地应急管理员</span></div>
             </>
           ) : null}
 
           <label className="field">
             <span>管理员账号</span>
-            <input
+            <Input
               autoComplete="username"
               autoFocus
               name="username"
@@ -246,7 +249,7 @@ function LoginScreen({
 
           <label className="field">
             <span>密码</span>
-            <input
+            <Input
               autoComplete="current-password"
               name="password"
               onChange={(event) => setPassword(event.target.value)}
@@ -263,9 +266,9 @@ function LoginScreen({
             </div>
           ) : null}
 
-          <button className="primary-button" disabled={submitting} type="submit">
+          <Button className="primary-button w-full" disabled={submitting} type="submit">
             {submitting ? "正在登录..." : "进入安全控制台"}
-          </button>
+          </Button>
 
           <p className="login-footnote">
             管理员会话仅保存在受保护的 Cookie 中，平台不会在浏览器存储密码或令牌。
@@ -498,24 +501,26 @@ function Console({
           </button>
         </nav>
         <div className="topbar-actions">
-          <button
+          <Button
             aria-label="刷新数据"
             className="icon-button"
             disabled={refreshing}
             onClick={() => void load(true)}
+            size="icon"
             title="刷新数据"
             type="button"
+            variant="ghost"
           >
             <RefreshIcon className={refreshing ? "spin" : ""} />
-          </button>
+          </Button>
           <div className="admin-chip" title={user.username}>
             <span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span>
             <span className="admin-name">{user.display_name || user.username}</span>
           </div>
-          <button className="ghost-button" onClick={() => void signOut()} type="button">
+          <Button className="ghost-button" onClick={() => void signOut()} type="button" variant="ghost">
             <LogOutIcon />
             退出
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -571,14 +576,15 @@ function Console({
               只读监测 Rocky Linux 服务器配置与访问行为，当前处于一期审计模式。
             </p>
           </div>
-          <button
+          <Button
             className="primary-button primary-button--compact"
             onClick={() => setEnrollmentOpen(true)}
             type="button"
+            variant="default"
           >
             <KeyIcon />
             接入新服务器
-          </button>
+          </Button>
         </section>
 
         {error ? <div className="banner banner--error" role="alert">{error}</div> : null}
@@ -661,10 +667,10 @@ function Console({
                         <strong>{relativeTime(lastSeen(device))}</strong>
                         <small>{device.agent_version ? `Agent ${device.agent_version}` : "客户端已注册"}</small>
                       </span>
-                      <span className={`status-pill ${online ? "online" : "offline"}`}>
+                      <Badge className={`status-pill ${online ? "online" : "offline"}`} variant={online ? "success" : "secondary"}>
                         <i className="status-dot" />
                         {online ? "在线" : "离线"}
-                      </span>
+                      </Badge>
                     </button>
                   );
                 })}
@@ -718,7 +724,8 @@ function Console({
               </div>
               <label className="search-box">
                 <span className="sr-only">筛选事件</span>
-                <input
+                <Input
+                  className="h-10"
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder="按服务器、账号、域名、规则或进程筛选"
                   value={query}
@@ -799,14 +806,14 @@ function MetricCard({
   tone: "blue" | "green" | "violet" | "amber";
 }) {
   return (
-    <article className={`metric-card metric-card--${tone}`}>
+    <Card className={`metric-card metric-card--${tone}`}>
       <div className="metric-icon">{icon}</div>
       <div>
         <span className="metric-label">{label}</span>
         <strong className="metric-value">{value}</strong>
         <p>{detail}</p>
       </div>
-    </article>
+    </Card>
   );
 }
 
@@ -827,10 +834,10 @@ function DeviceDetail({
           <h2>{device.hostname}</h2>
           <p>{device.ip || "未上报 IP"} · {inventory.os}</p>
         </div>
-        <span className={`status-pill ${online ? "online" : "offline"}`}>
+        <Badge className={`status-pill ${online ? "online" : "offline"}`} variant={online ? "success" : "secondary"}>
           <i className="status-dot" />
           {online ? "在线" : "离线"}
-        </span>
+        </Badge>
       </div>
 
       <div className="detail-grid">
@@ -922,10 +929,10 @@ function EmptyDevices({ onEnroll }: { onEnroll: () => void }) {
       <div className="empty-orbit"><ServerIcon /></div>
       <h3>还没有受管服务器</h3>
       <p>创建一个一次性注册令牌，然后在 Rocky Linux 8 服务器上运行客户端接入命令。</p>
-      <button className="secondary-button" onClick={onEnroll} type="button">
+      <Button className="secondary-button" onClick={onEnroll} type="button" variant="secondary">
         <KeyIcon />
         创建注册令牌
-      </button>
+      </Button>
     </div>
   );
 }
@@ -942,7 +949,6 @@ function EnrollmentDialog({
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
-  const dialogRef = useDialogFocus<HTMLElement>(true, onClose);
 
   const createToken = useCallback(async () => {
     setLoading(true);
@@ -1012,26 +1018,16 @@ function EnrollmentDialog({
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
-      if (event.currentTarget === event.target) onClose();
-    }}>
-      <section
-        aria-labelledby="enrollment-title"
-        aria-modal="true"
-        className="modal-card"
-        ref={dialogRef}
-        role="dialog"
-        tabIndex={-1}
-      >
-        <button aria-label="关闭" className="modal-close" onClick={onClose} type="button">
-          <CloseIcon />
-        </button>
-        <div className="modal-icon"><KeyIcon /></div>
-        <span className="panel-kicker">ONE-TIME ENROLLMENT</span>
-        <h2 id="enrollment-title">接入第一台服务器</h2>
-        <p className="modal-description">
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="enrollment-dialog-card">
+        <DialogHeader>
+          <div className="modal-icon"><KeyIcon /></div>
+          <span className="panel-kicker">ONE-TIME ENROLLMENT</span>
+          <DialogTitle id="enrollment-title">接入第一台服务器</DialogTitle>
+          <DialogDescription className="modal-description">
           令牌只能使用一次，请仅在当前安装窗口展示，不要粘贴到工单、聊天或文档中。
-        </p>
+          </DialogDescription>
+        </DialogHeader>
 
         {loading ? (
           <div className="modal-loading">正在签发一次性注册令牌...</div>
@@ -1050,10 +1046,10 @@ function EnrollmentDialog({
             <div className="command-card">
               <div className="command-heading">
                 <span>在目标 Rocky Linux 8 服务器上执行</span>
-                <button className="copy-button" onClick={() => void copy()} type="button">
+                <Button className="copy-button" onClick={() => void copy()} size="sm" type="button" variant="secondary">
                   <CopyIcon />
                   {copied ? "已复制" : "复制命令"}
-                </button>
+                </Button>
               </div>
               <pre><code>{command}</code></pre>
               {copyError ? <div className="banner banner--error" role="alert">{copyError}</div> : null}
@@ -1066,8 +1062,8 @@ function EnrollmentDialog({
             </div>
           </>
         ) : null}
-      </section>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
