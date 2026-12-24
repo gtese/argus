@@ -179,6 +179,104 @@
   border-color: var(--line);
 }
 
+/* The situation dashboard has its own paper tokens. Bridge them to the skin system. */
+[data-theme] .situation-dashboard {
+  --sx-paper: var(--surface);
+  --sx-paper-deep: var(--surface-raised);
+  --sx-paper-soft: var(--surface-soft);
+  --sx-ink: var(--text);
+  --sx-muted: var(--muted);
+  --sx-line: var(--line);
+  --sx-line-strong: var(--line-strong);
+  --sx-red: var(--red);
+  --sx-red-soft: color-mix(in srgb, var(--red) 12%, var(--surface));
+  --sx-green: var(--green);
+  --sx-green-soft: color-mix(in srgb, var(--green) 12%, var(--surface));
+  --sx-amber: var(--amber);
+  --sx-amber-soft: color-mix(in srgb, var(--amber) 12%, var(--surface));
+  --sx-blue: var(--blue);
+  --sx-blue-soft: color-mix(in srgb, var(--blue) 12%, var(--surface));
+  --sx-violet: var(--violet);
+}
+
+[data-theme] .situation-live {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--green) 26%, var(--line));
+}
+
+[data-theme] .situation-live.is-paused,
+[data-theme] .situation-stream-warning {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--amber) 28%, var(--line));
+}
+
+[data-theme] .situation-switch-card:hover,
+[data-theme] .situation-risk-row:hover,
+[data-theme] .situation-risk-row.active {
+  background: var(--surface-soft);
+  border-color: var(--line);
+}
+
+[data-theme] .situation-switch-card.active,
+[data-theme] .situation-asset-tabs button.active,
+[data-theme] .situation-feed-tabs button.active {
+  color: var(--security-primary-ink);
+  background: var(--security-primary);
+  border-color: var(--security-primary);
+}
+
+[data-theme] .situation-switch-icon,
+[data-theme] .situation-switch-count,
+[data-theme] .situation-feed-tabs button strong {
+  color: var(--muted-strong);
+  background: var(--surface-soft);
+  border-color: var(--line);
+}
+
+[data-theme] .situation-switch-card.active .situation-switch-icon,
+[data-theme] .situation-switch-card.active .situation-switch-count,
+[data-theme] .situation-feed-tabs button.active strong {
+  color: var(--security-primary-ink);
+  background: color-mix(in srgb, var(--security-primary-ink) 16%, transparent);
+  border-color: color-mix(in srgb, var(--security-primary-ink) 20%, transparent);
+}
+
+[data-theme] .situation-filter-field select,
+[data-theme] .situation-filter-search input {
+  color: var(--text);
+  background: var(--surface-raised);
+  border-color: var(--line-strong);
+}
+
+[data-theme] .situation-panel-head,
+[data-theme] .situation-feed-head,
+[data-theme] .situation-asset-facts > div,
+[data-theme] .situation-feed-foot {
+  background: var(--surface-raised);
+  border-color: var(--line);
+}
+
+[data-theme] .situation-risk-track,
+[data-theme] .situation-feed-tabs {
+  background: var(--surface-soft);
+}
+
+[data-theme] .situation-kpi-icon {
+  background: color-mix(in srgb, var(--sx-tone) 12%, var(--surface));
+}
+
+[data-theme] .situation-sudo code,
+[data-theme] .situation-detail-drawer pre {
+  color: var(--text);
+  background: var(--surface-soft);
+}
+
+[data-theme] .situation-detail-drawer {
+  background: var(--surface);
+}
+
 .theme-switcher select {
   height: 34px;
   max-width: 150px;
