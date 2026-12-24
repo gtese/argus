@@ -1,0 +1,203 @@
+/* Skin tokens. Components consume these variables instead of hard-coded colors. */
+
+:root,
+[data-theme="macos"] {
+  --bg: #f5f5f7;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-soft: #ececf0;
+  --panel: #ffffff;
+  --line: rgba(60, 60, 67, 0.16);
+  --line-strong: rgba(60, 60, 67, 0.28);
+  --text: #1d1d1f;
+  --muted: #6e6e73;
+  --muted-strong: #3c3c43;
+  --blue: #0a84ff;
+  --cyan: #5ac8fa;
+  --green: #34c759;
+  --amber: #ff9f0a;
+  --red: #ff3b30;
+  --violet: #af52de;
+  --security-primary: #0a84ff;
+  --security-primary-strong: #006edb;
+  --security-primary-ink: #ffffff;
+  --security-danger: #d70015;
+  --security-focus: #007aff;
+  --security-grid: rgba(60, 60, 67, 0.04);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 30px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="siem"] {
+  --bg: #0f1115;
+  --surface: #171a21;
+  --surface-raised: #20242d;
+  --surface-soft: #292f3a;
+  --panel: #171a21;
+  --line: rgba(215, 224, 236, 0.12);
+  --line-strong: rgba(215, 224, 236, 0.24);
+  --text: #f5f7fa;
+  --muted: #9aa4b2;
+  --muted-strong: #c9d1dc;
+  --blue: #5b9dff;
+  --cyan: #5ac8fa;
+  --green: #32d583;
+  --amber: #f7b955;
+  --red: #ff6b6b;
+  --violet: #b69cff;
+  --security-primary: #5b9dff;
+  --security-primary-strong: #3b82f6;
+  --security-primary-ink: #07111f;
+  --security-danger: #ff6b6b;
+  --security-focus: #82b6ff;
+  --security-grid: rgba(215, 224, 236, 0.045);
+  --shadow-panel: 0 16px 44px rgba(0, 0, 0, 0.24);
+}
+
+[data-theme="dlp"] {
+  --bg: #f3f1ed;
+  --surface: #fffefc;
+  --surface-raised: #fbf9f5;
+  --surface-soft: #e9e5de;
+  --panel: #fffefc;
+  --line: rgba(37, 35, 33, 0.14);
+  --line-strong: rgba(37, 35, 33, 0.25);
+  --text: #252321;
+  --muted: #706a63;
+  --muted-strong: #45413c;
+  --blue: #3867d6;
+  --cyan: #2d8c9e;
+  --green: #2f855a;
+  --amber: #c77d1a;
+  --red: #c53030;
+  --violet: #6b46c1;
+  --security-primary: #3867d6;
+  --security-primary-strong: #2853bd;
+  --security-primary-ink: #ffffff;
+  --security-danger: #c53030;
+  --security-focus: #3867d6;
+  --security-grid: rgba(37, 35, 33, 0.045);
+  --shadow-panel: 0 1px 2px rgba(37, 35, 33, 0.04), 0 12px 30px rgba(37, 35, 33, 0.06);
+}
+
+[data-theme] body {
+  color: var(--text);
+  background: var(--bg);
+}
+
+[data-theme] .topbar,
+[data-theme] .panel,
+[data-theme] .metric-card,
+[data-theme] .login-card,
+[data-theme] .login-panel,
+[data-theme] .enrollment-dialog-card {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: var(--shadow-panel);
+}
+
+[data-theme] .topbar {
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border-right-color: var(--line);
+}
+
+[data-theme] .topbar-brand span,
+[data-theme] .page-subtitle,
+[data-theme] .metric-card p,
+[data-theme] .panel-kicker,
+[data-theme] .nav-section-label,
+[data-theme] .admin-name,
+[data-theme] .muted-copy {
+  color: var(--muted);
+}
+
+[data-theme] .topnav button,
+[data-theme] .ghost-button,
+[data-theme] .icon-button {
+  color: var(--muted-strong);
+}
+
+[data-theme] .topnav button:hover,
+[data-theme] .topnav button.active,
+[data-theme] .icon-button:hover,
+[data-theme] .ghost-button:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--security-primary) 10%, transparent);
+  border-color: var(--line);
+}
+
+[data-theme] .hero-row h1,
+[data-theme] .panel-heading h2,
+[data-theme] .detail-heading h2,
+[data-theme] .device-row strong,
+[data-theme] .metric-value,
+[data-theme] .login-heading h2 {
+  color: var(--text);
+}
+
+[data-theme] .search-box input,
+[data-theme] .field input,
+[data-theme] .field textarea,
+[data-theme] .field select,
+[data-theme] .theme-switcher select {
+  color: var(--text);
+  background: var(--surface-raised);
+  border-color: var(--line-strong);
+}
+
+[data-theme] .event-table th,
+[data-theme] .event-table td,
+[data-theme] .device-list-head,
+[data-theme] .detail-item span {
+  color: var(--muted);
+  border-color: var(--line);
+}
+
+[data-theme] .event-table tbody tr:hover,
+[data-theme] .device-row:hover,
+[data-theme] .device-row.selected {
+  background: color-mix(in srgb, var(--security-primary) 8%, transparent);
+}
+
+[data-theme] .secondary-button,
+[data-theme] .filter-tab,
+[data-theme] .copy-button {
+  color: var(--text);
+  background: var(--surface-raised);
+  border-color: var(--line-strong);
+}
+
+[data-theme] .status-pill.online {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border-color: color-mix(in srgb, var(--green) 28%, transparent);
+}
+
+[data-theme] .status-pill.offline {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+  border-color: var(--line);
+}
+
+.theme-switcher select {
+  height: 34px;
+  max-width: 150px;
+  padding: 0 28px 0 10px;
+  color: var(--muted-strong);
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.theme-switcher select:focus-visible {
+  outline: 2px solid var(--security-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 760px) {
+  .theme-switcher select {
+    max-width: 112px;
+  }
+}

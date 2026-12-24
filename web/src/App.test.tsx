@@ -15,6 +15,13 @@ function jsonResponse(body: unknown, status = 200): Promise<Response> {
   return Promise.resolve(response(body, status));
 }
 
+function expectNoCredentialStorage() {
+  expect(localStorage.getItem("username")).toBeNull();
+  expect(localStorage.getItem("password")).toBeNull();
+  expect(localStorage.getItem("token")).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+}
+
 describe("Argus administrator console", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -54,8 +61,29 @@ describe("Argus administrator console", () => {
         body: expect.stringContaining('"username":"admin"')
       })
     );
-    expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
+    expectNoCredentialStorage();
+  });
+
+  it("switches skins without putting credentials in browser storage", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return jsonResponse({ username: "admin" });
+      if (url === "/api/v1/devices" || url.startsWith("/api/v1/events")) return jsonResponse([]);
+      return jsonResponse({}, 404);
+    });
+
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "运行态势总览" });
+    await userEvent.setup().selectOptions(
+      screen.getByRole("combobox", { name: "选择界面皮肤" }),
+      "siem"
+    );
+
+    expect(document.documentElement.dataset.theme).toBe("siem");
+    expect(localStorage.getItem("argus-theme")).toBe("siem");
+    expectNoCredentialStorage();
   });
 
   it("shows a clear error when the administrator password is wrong", async () => {
@@ -202,8 +230,7 @@ describe("Argus administrator console", () => {
     ).toBeInTheDocument();
     expect(within(dialog).getByText(/systemctl enable --now argus-agent/)).toBeInTheDocument();
     expect(commandText.textContent).not.toContain("enroll_secret_token");
-    expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
+    expectNoCredentialStorage();
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/v1/enrollment-tokens",
@@ -263,8 +290,7 @@ describe("Argus administrator console", () => {
       "href",
       "https://sec.tri.local/api/v1/auth/oidc/login"
     );
-    expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
+    expectNoCredentialStorage();
   });
 
   it("adds and deletes an internal destination rule with an audit reason", async () => {

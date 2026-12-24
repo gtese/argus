@@ -7,6 +7,7 @@ import "./argus-theme.css";
 import "./argus-light.css";
 import "./argus-situation.css";
 import "./shadcn-shell.css";
+import "./theme-skins.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

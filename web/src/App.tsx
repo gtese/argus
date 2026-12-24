@@ -16,6 +16,7 @@ import { UserWhitelistPage } from "./UserWhitelist";
 import { ContentFindingsPage, FingerprintsPage, RetentionPage } from "./Evidence";
 import { DiscoveryPage } from "./Discovery";
 import { EgressPage } from "./Egress";
+import { ThemeProvider, themeOptions, useTheme } from "./theme";
 import { Button } from "./components/ui/button";
 import { Badge } from "./components/ui/badge";
 import { Card } from "./components/ui/card";
@@ -55,6 +56,14 @@ import type {
 type AuthState = "checking" | "anonymous" | "authenticated" | "unavailable";
 
 export function App() {
+  return (
+    <ThemeProvider>
+      <AppContent />
+    </ThemeProvider>
+  );
+}
+
+function AppContent() {
   const [auth, setAuth] = useState<AuthState>("checking");
   const [user, setUser] = useState<SessionUser | null>(null);
   const [bootError, setBootError] = useState("");
@@ -286,6 +295,7 @@ function Console({
   user: SessionUser;
   onSignedOut: () => void;
 }) {
+  const { theme, setTheme } = useTheme();
   const [devices, setDevices] = useState<Device[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [telemetryEvents, setTelemetryEvents] = useState<EventRecord[]>([]);
@@ -501,6 +511,14 @@ function Console({
           </button>
         </nav>
         <div className="topbar-actions">
+          <label className="theme-switcher">
+            <span className="sr-only">选择界面皮肤</span>
+            <select aria-label="选择界面皮肤" onChange={(event) => setTheme(event.target.value as typeof theme)} value={theme}>
+              {themeOptions.map((option) => (
+                <option key={option.id} value={option.id}>{option.label}</option>
+              ))}
+            </select>
+          </label>
           <Button
             aria-label="刷新数据"
             className="icon-button"
