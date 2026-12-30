@@ -395,6 +395,7 @@ type Store interface {
 	ListEvents(context.Context, string, int) ([]EventRecord, error)
 	ListEventsPage(context.Context, EventQuery) ([]EventRecord, bool, error)
 	SummarizeRemoteTransfers(context.Context, RemoteSummaryQuery) (RemoteTransferSummary, error)
+	ListRemoteTransfers(context.Context, RemoteListQuery) (RemotePage, error)
 	WriteAudit(context.Context, AuditRecord) error
 	ListDestinationRules(context.Context) ([]DestinationRule, error)
 	CreateDestinationRule(context.Context, DestinationRule) (DestinationRule, error)

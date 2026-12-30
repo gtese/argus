@@ -1,0 +1,87 @@
+.remote-drill {
+  height: min(850px, calc(100dvh - 2rem));
+  grid-template-rows: auto auto auto minmax(160px, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.remote-drill:not(:has(form)) { grid-template-rows: auto auto minmax(160px, 1fr) auto; }
+.remote-drill header { padding-right: 42px; overflow-wrap: anywhere; }
+.rd-form {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.rd-form label { display: grid; gap: 5px; min-width: 0; color: var(--muted-strong); font-size: 12px; font-weight: 550; }
+.remote-drill :is(input, select) {
+  min-width: 0;
+  width: 100%;
+  height: 36px;
+  padding: 0 9px;
+  color: var(--text);
+  font-weight: 400;
+  font-size: 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.remote-drill :is(input, select, button):focus-visible { outline: 2px solid var(--security-focus); outline-offset: 1px; }
+.rd-toolbar, .rd-actions, .rd-modes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rd-toolbar > strong { margin-right: auto; font-size: 15px; }
+.rd-toolbar select { width: auto; }
+.rd-actions { align-self: end; justify-content: flex-end; }
+.rd-form .rd-actions button { flex: 1; padding-inline: 8px; font-size: 13px; }
+.rd-invalid { grid-column: 1/-1; color: var(--security-danger); }
+.rd-modes { gap: 2px; padding: 3px; background: var(--surface-soft); border-radius: 9px; }
+.rd-modes button { padding: 6px 16px; color: var(--muted-strong); border-radius: 7px; cursor: pointer; }
+.rd-modes button[aria-pressed=true] { background: var(--surface); color: var(--text); box-shadow: 0 1px 4px #0002; font-weight: 650; }
+.rd-modes button:disabled { opacity: .6; cursor: default; }
+.rd-scroll { overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 12px; }
+.rd-scroll > :is(p,div) { text-align: center; padding: 48px 10px; color: var(--muted-strong); }
+.rd-scroll table { width: 100%; min-width: 820px; border-spacing: 0; border-collapse: separate; font-size: 13px; color: var(--text); }
+.rd-scroll :is(th,td) { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); max-width: 220px; overflow-wrap: anywhere; }
+.rd-scroll th { position: sticky; top: 0; background: var(--surface-soft); color: var(--muted-strong); font-size: 12px; z-index: 1; }
+.rd-scroll :is(th, td:first-child, td:nth-last-child(2)) { white-space: nowrap; }
+.rd-scroll td:nth-last-child(2) { font-weight: 600; }
+.rd-scroll tbody tr:hover { background: var(--bg); }
+.rd-scroll td button { color: var(--text); }
+.rd-scroll td small, .rd-scroll td code { display: block; color: var(--muted-strong); font-size: 12px; }
+.rd-scroll td code { min-width: 105px; }
+footer.rd-toolbar { justify-content: space-between; color: var(--muted-strong); font-size: 12px; }
+@media (max-width: 1040px) {
+  .rd-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rd-form .rd-actions { grid-column: span 3; }
+}
+@media (max-width: 720px) {
+  .remote-drill { padding: 12px; }
+  .rd-form { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px; gap: 8px; }
+  .rd-form .rd-actions { grid-column: span 1; }
+  .rd-form .rd-actions svg { display: none; }
+  .rd-modes button { padding-inline: 10px; }
+  .remote-drill :is(input,select,button) { min-height: 40px; }
+}
+
+.remote-drill header :is(h2,p) { margin: 0; }
+.remote-drill header p { margin-top: 4px; }
+.remote-drill button { font-family: inherit; cursor: pointer; }
+.remote-drill button:where(:not(.border)) { border: 0; background: transparent; }
+.remote-drill button:disabled { cursor: default; }
+.remote-drill > button { color: var(--muted-strong); }
+.remote-drill > button:hover, .rd-scroll td button:hover { background: var(--surface-soft); }
+.rd-heading { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.rd-heading button, .rd-scroll td button { color: var(--security-primary-strong); font-weight: 600; }
+[data-theme="siem"] :is(.rd-heading button, .rd-scroll td button) { color: var(--security-focus); }
+.rd-form button[type="submit"] { background: var(--security-primary-strong); color: var(--security-primary-ink); }
+[data-theme="siem"] .rd-form button[type="submit"] { background: var(--security-primary); }
+.rd-form button[type="submit"]:hover { filter: brightness(.93); }
+.rd-modes button[aria-pressed="false"]:hover { background: var(--bg); }
+.rd-scroll td button { padding-inline: 8px; }
+@media (max-width: 520px) {
+  .rd-heading { gap: 4px; }
+  .rd-heading h2 { font-size: 16px; }
+  .rd-heading button { font-size: 12px; padding: 0; }
+}

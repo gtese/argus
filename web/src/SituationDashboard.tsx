@@ -1,4 +1,4 @@
-import { KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, api } from "./api";
 import { sanitizeEvidence } from "./Evidence";
@@ -26,6 +26,12 @@ import {
 import { useDialogFocus } from "./useDialogFocus";
 import type { AlertStreamItem, Device, EventRecord, InventoryView, RemoteTransferSummary } from "./types";
 
+import { ArrowUpRight } from "lucide-react";
+import { formatTimestamp, formatBytes } from "./postureFormat";
+import type { DrillMode, DrillScope } from "./RemoteDrill";
+
+const RemoteDrill = lazy(() => import("./RemoteDrill"));
+
 type DashboardID = "global" | "egress" | "remote" | "content" | "fleet";
 type FeedMode = "events" | "alerts" | "logs";
 type TimeRange = "1h" | "24h" | "7d" | "all";
@@ -44,6 +50,7 @@ type DetailSelection =
   | { type: "alert"; item: AlertStreamItem };
 
 type Kpi = {
+  drill?: DrillMode;
   label: string;
   value: string;
   detail: string;
@@ -137,34 +144,6 @@ function inTimeRange(value: string | undefined, range: TimeRange): boolean {
   if (!Number.isFinite(timestamp)) return false;
   const config = TIME_RANGES.find((entry) => entry.value === range);
   return timestamp >= Date.now() - (config?.duration || 0);
-}
-
-function formatTimestamp(value?: string): string {
-  if (!value) return "—";
-  const timestamp = parseTimestamp(value);
-  if (!Number.isFinite(timestamp)) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false
-  }).format(timestamp);
-}
-
-function formatBytes(value: unknown): string {
-  const bytes = Number(value);
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let amount = bytes;
-  let index = 0;
-  while (amount >= 1024 && index < units.length) {
-    amount /= 1024;
-    index += 1;
-  }
-  return `${amount.toFixed(1)} ${units[index - 1]}`;
 }
 
 function normalizedRisk(value?: string): RiskLevel {
@@ -360,7 +339,10 @@ export function SituationDashboard({
   const [query, setQuery] = useState("");
   const [focusDeviceId, setFocusDeviceId] = useState("");
   const [alerts, setAlerts] = useState<AlertStreamItem[]>([]);
-  const [remoteSummary, setRemoteSummary] = useState<RemoteTransferSummary | null>(null);
+  const [remoteSummary, setRemoteSummary] = useState<(RemoteTransferSummary & { since?: string }) | null>(null);
+  const [drill, setDrill] = useState<DrillScope | null>(null);
+  const summaryRequest = useRef(0);
+  const drillTrigger = useRef<HTMLButtonElement | null>(null);
   const [alertsUpdatedAt, setAlertsUpdatedAt] = useState("");
   const [streamPaused, setStreamPaused] = useState(false);
   const [streamWarning, setStreamWarning] = useState("");
@@ -388,17 +370,20 @@ export function SituationDashboard({
   }, [onSignedOut]);
 
   const loadRemoteSummary = useCallback(async () => {
+    const request = ++summaryRequest.current;
     const duration = TIME_RANGES.find((entry) => entry.value === timeRange)?.duration;
+    const since = duration ? new Date(Date.now() - duration).toISOString() : undefined;
     try {
       const payload = await api.remoteTransferSummary({
-        since: duration ? new Date(Date.now() - duration).toISOString() : undefined,
+        since,
         deviceId: serverFilter || undefined,
         risk: riskFilter,
         search: query
       });
+      if (request !== summaryRequest.current) return;
       setRemoteSummary(
         payload && typeof payload.sessions === "number" && Array.isArray(payload.activity)
-          ? payload
+          ? { ...payload, since }
           : null
       );
     } catch (cause) {
@@ -406,7 +391,7 @@ export function SituationDashboard({
         onSignedOut();
         return;
       }
-      setRemoteSummary(null);
+      if (request === summaryRequest.current) setRemoteSummary(null);
     }
   }, [onSignedOut, query, riskFilter, serverFilter, timeRange]);
 
@@ -792,16 +777,39 @@ export function SituationDashboard({
       </section>
 
       <section className="situation-kpi-grid" aria-label={`${activeDefinition.label}关键指标`}>
-        {kpis.map((kpi) => (
-          <article className={`situation-kpi situation-kpi--${kpi.tone}`} key={kpi.label}>
-            <div className="situation-kpi-icon">{kpi.icon}</div>
-            <div>
-              <span>{kpi.label}</span>
-              <strong>{loading ? "—" : kpi.value}</strong>
-              <small>{kpi.detail}</small>
-            </div>
-          </article>
-        ))}
+        {kpis.map(({ drill: mode, ...kpi }) => {
+          const content = (
+            <>
+              {mode && <ArrowUpRight className="remote-kpi-arrow" aria-hidden="true" size={18} />}
+              <div className="situation-kpi-icon">{kpi.icon}</div>
+              <div>
+                <span>{kpi.label}</span>
+                <strong>{loading ? "—" : kpi.value}</strong>
+                <small>{kpi.detail}</small>
+              </div>
+            </>
+          );
+          const style = `situation-kpi situation-kpi--${kpi.tone}`;
+          return mode ? (
+            <button key={kpi.label} className={style} type="button" aria-haspopup="dialog"
+              aria-label={`查看${kpi.label}明细 ${kpi.value}`}
+              onClick={(event) => {
+                drillTrigger.current = event.currentTarget;
+                const range = TIME_RANGES.find((entry) => entry.value === timeRange)!;
+                const until = remoteSummary?.generated_at || new Date().toISOString();
+                setDrill({
+                  mode, until, range: range.label,
+                  since: remoteSummary?.since ?? (range.duration ? new Date(Date.parse(until) - range.duration).toISOString() : ""),
+                  risk: riskFilter, riskLabel: riskFilter === "all" ? "全部等级" : SEVERITY_LABELS[riskFilter],
+                  server: serverFilter, search: query.trim()
+                });
+              }}>{content}</button>
+          ) : <article className={style} key={kpi.label}>{content}</article>;
+        })}
+        {drill && <Suspense fallback={<span role="status">正在打开回传明细…</span>}>
+          <RemoteDrill scope={drill} devices={devices} onSignedOut={onSignedOut}
+            onClose={() => { setDrill(null); drillTrigger.current?.focus(); }} />
+        </Suspense>}
       </section>
 
       <section className="situation-insights">
@@ -1062,19 +1070,19 @@ function buildKpis({
         .map((event) => eventAttributes(event).session_id || event.event_id || event.id));
       return [
         {
-          label: "确认回传", value: String(remoteSummary?.sessions ?? fallbackSessions),
+          drill: "session", label: "确认回传", value: String(remoteSummary?.sessions ?? fallbackSessions),
           detail: "按 SSH / SFTP / RDP 会话去重", tone: "red", icon: <CopyIcon />
         },
         {
-          label: "回传流量", value: formatBytes(remoteSummary?.bytes_out_delta ?? returnBytes),
+          drill: "bytes", label: "回传流量", value: formatBytes(remoteSummary?.bytes_out_delta ?? returnBytes),
           detail: "当前筛选范围内的回传字节增量", tone: "amber", icon: <ActivityIcon />
         },
         {
-          label: "涉及账号", value: String(remoteSummary?.accounts ?? fallbackAccounts),
+          drill: "account", label: "涉及账号", value: String(remoteSummary?.accounts ?? fallbackAccounts),
           detail: "发起回传的服务器账号", tone: "blue", icon: <KeyIcon />
         },
         {
-          label: "SSH / RDP",
+          drill: "protocol", label: "SSH / RDP",
           value: remoteSummary
             ? `${remoteSummary.ssh_sessions} / ${remoteSummary.rdp_sessions}`
             : `${fallbackSSH} / ${fallbackRDP}`,

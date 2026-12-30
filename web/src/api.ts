@@ -24,6 +24,7 @@ import type {
   DeploymentRecord,
   RetentionStatus,
   RemoteTransferSummary,
+  RemoteTransferPage,
   SavedCredential,
   ScanHost,
   ScanPolicy,
@@ -299,6 +300,9 @@ export const api = {
       `/api/v1/posture/remote-summary${params.size ? `?${params.toString()}` : ""}`
     );
   },
+
+  remoteTransfers: (params: URLSearchParams, signal: AbortSignal) =>
+    request<RemoteTransferPage>(`/api/v1/posture/remote-transfers?${params}`, { signal }),
 
   acknowledgeAlert: (id: string) =>
     request<AlertRecord | void>(

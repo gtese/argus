@@ -526,3 +526,22 @@ export type DeploymentRecord = {
   created_at?: string;
   updated_at?: string;
 };
+
+export type RemoteTransferRow = {
+  key: string;
+  last_at: string;
+  hostname: string;
+  account: string;
+  protocol: string;
+  target: string;
+  process: string;
+  files: string;
+  path: string;
+  file_count: number;
+  measured: boolean;
+  events: number;
+  sessions: number;
+  bytes: number;
+};
+
+export type RemoteTransferPage = { total: number; items: RemoteTransferRow[] };

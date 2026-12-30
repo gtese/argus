@@ -92,4 +92,35 @@ func TestRemoteTransferSummaryUsesCompleteSessionAndDeltaAggregates(t *testing.T
 	if summary.RawEvents != 0 || summary.Sessions != 0 || summary.BytesOutDelta != 0 {
 		t.Fatalf("medium-risk summary = %#v", summary)
 	}
+	endpoint := "/api/v1/posture/remote-transfers?"
+	for _, tc := range []struct {
+		params string
+		total  int
+		key    string
+		volume int64
+	}{
+		{"since=" + since + "&device_id=" + deviceID + "&risk=high&limit=1&offset=1", 2, "ssh-1", 3000},
+		{"sort=bytes&min_bytes=3000&max_bytes=3000&account=ALICE&process=sftp&protocol=ssh", 1, "ssh-1", 3000},
+		{"group=account&q=alice", 1, "alice", 3000},
+		{"group=protocol&sort=bytes", 2, "ssh", 3000},
+		{"group=event&session=ssh-1&min_bytes=3000", 2, events[1].ID, 2000},
+		{"risk=medium", 0, "", 0},
+		{"target=missing", 0, "", 0},
+	} {
+		resp := perform(t, env.admin, http.MethodGet, endpoint+tc.params, nil, map[string]string{"Cookie": cookie})
+		var page store.RemotePage
+		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&page) != nil || page.Total != tc.total || page.Items == nil ||
+			(tc.total > 0 && (len(page.Items) == 0 || page.Items[0].Key != tc.key || page.Items[0].Bytes != tc.volume)) {
+			t.Errorf("%s: %d %+v", tc.params, resp.StatusCode, page)
+		}
+	}
+	for _, params := range []string{"limit=0", "limit=101", "offset=-1", "group=event", "group=bad", "max_bytes=-1", "min_bytes=100&max_bytes=1", "sort=bogus", "until=bad", "since=bad", "device_id=invalid"} {
+		if resp := perform(t, env.admin, http.MethodGet, endpoint+params, nil, map[string]string{"Cookie": cookie}); resp.StatusCode != 400 {
+			t.Errorf("%s got %d", params, resp.StatusCode)
+		}
+	}
+	if resp := perform(t, env.admin, http.MethodGet, endpoint, nil, nil); resp.StatusCode != 401 {
+		t.Fatal(resp.StatusCode)
+	}
+
 }

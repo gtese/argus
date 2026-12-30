@@ -45,18 +45,17 @@ func emptyRemoteSummary(query RemoteSummaryQuery) RemoteTransferSummary {
 	}
 }
 
-func (s *Postgres) SummarizeRemoteTransfers(ctx context.Context, query RemoteSummaryQuery) (RemoteTransferSummary, error) {
-	until := query.Until
-	if until.IsZero() {
-		until = time.Now().UTC()
-	}
-	summary := emptyRemoteSummary(query)
-	if !remoteRiskMatches(query.Risk) {
-		return summary, nil
-	}
-	buildWhere := func(includeSince bool, activity bool) (string, []any) {
-		args := []any{string(v1.EventKindRemoteEgress)}
-		clauses := []string{`kind=$1`, `internal_only=false`, `NOT (
+const (
+	remoteAccountExpr  = `lower(split_part(coalesce(nullif(event_json->'actor'->>'username',''), nullif(event_json->'attributes'->>'account','')),'@',1))`
+	remoteSessionExpr  = `coalesce(nullif(event_json->'attributes'->>'session_id',''), event_id::text)`
+	remoteProtocolExpr = `coalesce(nullif(lower(event_json->'attributes'->>'protocol'),''), nullif(lower(event_json->'process'->>'executable'),''), '')`
+	remoteDeltaExpr    = `CASE WHEN (event_json->'attributes'->>'bytes_out_delta') ~ '^[0-9]+$'
+THEN (event_json->'attributes'->>'bytes_out_delta')::bigint END`
+)
+
+func remoteWhere(query RemoteSummaryQuery) (string, []any) {
+	args := []any{string(v1.EventKindRemoteEgress)}
+	clauses := []string{`kind=$1`, `internal_only=false`, `NOT (
 			(event_json->'attributes'->>'transfer_process'='rsync'
 			 AND coalesce(event_json->'attributes'->>'transfer_args','') <> ''
 			 AND coalesce(event_json->'attributes'->>'transfer_args','') NOT LIKE '%"--sender"%')
@@ -66,46 +65,49 @@ func (s *Postgres) SummarizeRemoteTransfers(ctx context.Context, query RemoteSum
 			OR (event_json->'attributes'->>'transfer_process' IN ('scp','scp-server')
 			 AND coalesce(event_json->'attributes'->>'transfer_args','') LIKE '%"-t"%')
 		)`}
-		if includeSince && !query.Since.IsZero() {
-			args = append(args, query.Since)
-			clauses = append(clauses, fmt.Sprintf(`collected_at >= $%d`, len(args)))
-		}
-		if activity {
-			args = append(args, summary.Activity[0].At)
-			clauses = append(clauses, fmt.Sprintf(`collected_at >= $%d`, len(args)))
-		}
-		if query.DeviceID != "" {
-			args = append(args, query.DeviceID)
-			clauses = append(clauses, fmt.Sprintf(`device_id=$%d::uuid`, len(args)))
-		}
-		if search := strings.TrimSpace(query.Search); search != "" {
-			args = append(args, search)
-			clauses = append(clauses, fmt.Sprintf(
-				`strpos(lower(hostname || ' ' || event_json::text), lower($%d)) > 0`, len(args)))
-		}
-		return strings.Join(clauses, " AND "), args
+	if !query.Since.IsZero() {
+		args = append(args, query.Since)
+		clauses = append(clauses, fmt.Sprintf(`collected_at >= $%d`, len(args)))
 	}
+	if !query.Until.IsZero() {
+		args = append(args, query.Until)
+		clauses = append(clauses, fmt.Sprintf(`collected_at <= $%[1]d AND received_at <= $%[1]d`, len(args)))
+	}
+	if query.DeviceID != "" {
+		args = append(args, query.DeviceID)
+		clauses = append(clauses, fmt.Sprintf(`device_id=$%d::uuid`, len(args)))
+	}
+	if search := strings.TrimSpace(query.Search); search != "" {
+		args = append(args, search)
+		clauses = append(clauses, fmt.Sprintf(
+			`strpos(lower(hostname || ' ' || event_json::text), lower($%d)) > 0`, len(args)))
+	}
+	return strings.Join(clauses, " AND "), args
+}
 
-	where, args := buildWhere(true, false)
-	accountExpr := `lower(split_part(coalesce(nullif(event_json->'actor'->>'username',''), nullif(event_json->'attributes'->>'account','')),'@',1))`
-	sessionExpr := `coalesce(nullif(event_json->'attributes'->>'session_id',''), event_id::text)`
-	protocolExpr := `coalesce(nullif(lower(event_json->'attributes'->>'protocol'),''), nullif(lower(event_json->'process'->>'executable'),''), '')`
+func (s *Postgres) SummarizeRemoteTransfers(ctx context.Context, query RemoteSummaryQuery) (RemoteTransferSummary, error) {
+	summary := emptyRemoteSummary(query)
+	if !remoteRiskMatches(query.Risk) {
+		return summary, nil
+	}
+	query.Until = summary.GeneratedAt
+	where, args := remoteWhere(query)
 	row := s.pool.QueryRow(ctx, `
 		SELECT count(*)::bigint,
-		       count(DISTINCT `+sessionExpr+`)::bigint,
-		       coalesce(sum(CASE
-		         WHEN (event_json->'attributes'->>'bytes_out_delta') ~ '^[0-9]+$'
-		         THEN (event_json->'attributes'->>'bytes_out_delta')::bigint ELSE 0 END), 0)::bigint,
-		       count(DISTINCT `+accountExpr+`) FILTER (WHERE `+accountExpr+` <> '')::bigint,
-		       count(DISTINCT `+sessionExpr+`) FILTER (WHERE `+protocolExpr+`='ssh')::bigint,
-		       count(DISTINCT `+sessionExpr+`) FILTER (WHERE `+protocolExpr+`='rdp')::bigint
+		       count(DISTINCT `+remoteSessionExpr+`)::bigint,
+		       coalesce(sum(`+remoteDeltaExpr+`), 0)::bigint,
+		       count(DISTINCT `+remoteAccountExpr+`) FILTER (WHERE `+remoteAccountExpr+` <> '')::bigint,
+		       count(DISTINCT `+remoteSessionExpr+`) FILTER (WHERE `+remoteProtocolExpr+`='ssh')::bigint,
+		       count(DISTINCT `+remoteSessionExpr+`) FILTER (WHERE `+remoteProtocolExpr+`='rdp')::bigint
 		FROM events WHERE `+where, args...)
 	if err := row.Scan(&summary.RawEvents, &summary.Sessions, &summary.BytesOutDelta,
 		&summary.Accounts, &summary.SSHSessions, &summary.RDPSessions); err != nil {
 		return RemoteTransferSummary{}, err
 	}
 
-	where, args = buildWhere(false, true)
+	query.Since = summary.Activity[0].At
+	where, args = remoteWhere(query)
+	args = append(args, query.Since)
 	rows, err := s.pool.Query(ctx, `
 		SELECT floor(extract(epoch FROM (collected_at - $`+fmt.Sprint(len(args))+`::timestamptz))/3600)::bigint AS bucket,
 		       count(*)::bigint
@@ -147,25 +149,13 @@ func (m *MemoryStore) SummarizeRemoteTransfers(_ context.Context, query RemoteSu
 	sshSessions := make(map[string]struct{})
 	rdpSessions := make(map[string]struct{})
 	accounts := make(map[string]struct{})
+	query.Until = sum.GeneratedAt
 	activityStart := sum.Activity[0].At
 	counts := make(map[int64]int64, 24)
 	for _, record := range m.events {
 		event := record.Event
-		if event.Kind != v1.EventKindRemoteEgress || record.Internal {
+		if !matchesRemote(record, query, search) {
 			continue
-		}
-		if v1.EventRemoteTransferDirection(event.Attributes) == v1.TransferDirectionInbound {
-			continue
-		}
-		if query.DeviceID != "" && event.DeviceID != query.DeviceID {
-			continue
-		}
-		if search != "" {
-			rawEvent, _ := json.Marshal(event)
-			encoded := event.Host.Hostname + " " + string(rawEvent)
-			if !strings.Contains(strings.ToLower(encoded), search) {
-				continue
-			}
 		}
 		sessionID := strings.TrimSpace(event.Attributes["session_id"])
 		if sessionID == "" {
@@ -193,7 +183,7 @@ func (m *MemoryStore) SummarizeRemoteTransfers(_ context.Context, query RemoteSu
 		if event.Actor != nil {
 			actor = event.Actor.Username
 		}
-		account := strings.ToLower(strings.SplitN(firstNonEmptyValue(event.Attributes["account"], actor), "@", 2)[0])
+		account := strings.ToLower(strings.SplitN(firstNonEmptyValue(actor, event.Attributes["account"]), "@", 2)[0])
 		if account != "" {
 			accounts[account] = struct{}{}
 		}
@@ -218,4 +208,28 @@ func firstNonEmptyValue(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func matchesRemote(record EventRecord, query RemoteSummaryQuery, search string) bool {
+	event := record.Event
+	if !query.Until.IsZero() && (event.CollectedAt.After(query.Until) || record.ReceivedAt.After(query.Until)) {
+		return false
+	}
+	if event.Kind != v1.EventKindRemoteEgress || record.Internal {
+		return false
+	}
+	if v1.EventRemoteTransferDirection(event.Attributes) == v1.TransferDirectionInbound {
+		return false
+	}
+	if query.DeviceID != "" && event.DeviceID != query.DeviceID {
+		return false
+	}
+	if search != "" {
+		rawEvent, _ := json.Marshal(event)
+		encoded := event.Host.Hostname + " " + string(rawEvent)
+		if !strings.Contains(strings.ToLower(encoded), search) {
+			return false
+		}
+	}
+	return true
 }

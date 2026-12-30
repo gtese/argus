@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SituationDashboard } from "./SituationDashboard";
@@ -269,4 +269,82 @@ describe("security situation dashboard", () => {
     );
     expect(screen.getByText("还没有受管服务器")).toBeInTheDocument();
   });
+
+  it("drills into all four metrics, combines filters and preserves the snapshot and page", async () => {
+    const user = userEvent.setup();
+    const calls: URLSearchParams[] = [];
+    const row = {
+      hostname: "srv-1", protocol: "ssh", target: "192.0.2.2", account: "alice", process: "sftp-server",
+      last_at: now, events: 8, sessions: 1, file_count: 2, measured: true, bytes: 3000000, files: "a.zip|b.zip", path: "/data/a.zip"
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://test.local");
+      if (url.pathname.endsWith("remote-summary")) return response(remoteSummary);
+      if (!url.pathname.endsWith("remote-transfers")) return response({ items: [] });
+      const params = url.searchParams;
+      calls.push(params);
+      const group = params.get("group");
+      const key = group === "account" ? "alice" : group === "protocol" ? "ssh" :
+        group === "event" ? "event-1" : params.get("offset") === "25" ? "s26" : "s01";
+      if (params.get("account") === "missing") return response({ total: 0, items: [] });
+      return response({ total: group === "session" ? 30 : 1, items: [{ ...row, key }] });
+    }));
+    renderDashboard();
+    await user.click(screen.getByRole("tab", { name: /回传审计/ }));
+    await user.selectOptions(screen.getByLabelText("态势时间范围"), "7d");
+    await user.selectOptions(screen.getByLabelText("态势服务器筛选"), "device-132");
+    await user.selectOptions(screen.getByLabelText("态势风险等级"), "high");
+    const button = (name: string | RegExp) => screen.findByRole("button", { name });
+    await user.click(await button(/查看确认回传明细 30/));
+    await screen.findByText("共 30 个会话");
+    const first = calls[0];
+    expect(first.get("until")).toBe(now);
+    expect(first.get("device_id")).toBe("device-132");
+    expect(first.get("risk")).toBe("high");
+    expect(Date.now() - Date.parse(first.get("since")!)).toBeGreaterThanOrEqual(7 * 86400000);
+    await user.type(screen.getByLabelText("账号"), "alice");
+    await user.selectOptions(screen.getByLabelText("协议"), "ssh");
+    await user.type(screen.getByLabelText("目标"), "192");
+    await user.type(screen.getByLabelText("文件名或路径"), ".zip");
+    await user.type(screen.getByLabelText("传输进程"), "sftp");
+    const min = screen.getByLabelText(/最小流量/);
+    await user.type(min, "5");
+    await user.type(screen.getByLabelText(/最大流量/), "4");
+    await user.click(await button("筛选"));
+    expect(screen.getByRole("alert")).toHaveTextContent("最小流量不能大于");
+    await user.clear(min);
+    await user.type(min, "1");
+    await user.click(await button("筛选"));
+    await waitFor(() => expect(Object.fromEntries(calls.at(-1)!)).toMatchObject({
+      group: "session", account: "alice", protocol: "ssh", target: "192", file: ".zip", process: "sftp",
+      min_bytes: "1048576", max_bytes: "4194304", offset: "0", until: now
+    }));
+    await user.click(await button("下一页"));
+    await user.click(await button("查看事件 s26"));
+    await screen.findByText("/data/a.zip");
+    expect(calls.at(-1)?.get("session")).toBe("s26");
+    await user.click(await button("返回会话"));
+    await button("查看事件 s26");
+    expect(calls.at(-1)?.get("offset")).toBe("25");
+    await user.click(await button("重置"));
+    await button("查看事件 s01");
+    expect(calls.at(-1)?.toString()).toBe(first.toString());
+    await user.type(screen.getByLabelText("账号"), "missing");
+    await user.click(await button("筛选"));
+    await screen.findByText(/没有符合条件的会话/);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    for (const [name, group, sort] of [["回传流量","session","bytes"],["涉及账号","account","time"],["SSH / RDP","protocol","time"]]) {
+      await user.click(await button(new RegExp("查看" + name + "明细")));
+      await screen.findByRole("table");
+      expect(calls.at(-1)?.get("sort")).toBe(sort);
+      expect(calls.at(-1)?.get("group")).toBe(group);
+      if (group !== "session") {
+        await user.click(await button(/查看会话 /));
+        await button("查看事件 s01");
+        expect(calls.at(-1)?.get(group)).toBe(group === "account" ? "alice" : "ssh");
+      }
+      await user.keyboard("{Escape}");
+    }
+  }, 15000);
 });

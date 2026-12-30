@@ -1004,3 +1004,22 @@ button.situation-feed-row:hover {
     transition: none;
   }
 }
+
+button.situation-kpi {
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.remote-kpi-arrow {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  color: var(--muted);
+}
+button.situation-kpi:is(:hover, :focus-visible) {
+  outline: 2px solid var(--security-focus);
+  outline-offset: 1px;
+}
+button.situation-kpi:is(:hover, :focus-visible) .remote-kpi-arrow {
+  color: var(--security-focus);
+}
